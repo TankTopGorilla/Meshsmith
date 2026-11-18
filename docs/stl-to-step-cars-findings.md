@@ -11,9 +11,9 @@ each) were deleted after measuring — regenerate with `Produce.cs` / `TessWrite
 
 | requirement | verdict |
 |---|---|
-| process in under 5 minutes | **reachable** — 0.5 s (tessellated) / 0.9 s (faceted) |
+| process in under 5 minutes | **reachable** — 0.5 s (tessellated) / 11 s (faceted, 10 % decimated) / 87 s (faceted, full resolution) |
 | resolve 90 % of the model | **reachable as "represented"** (100 % of triangles), **not as "editable CAD"** (ceiling ≈ 33 % of area) |
-| opens in SolidWorks | **only faceted BRep works**; AP242 tessellation is rejected outright |
+| opens in SolidWorks | **only faceted BRep carries the mesh**; AP242 tessellation is refused, and the seeded variant imports with zero triangles |
 | IGES | **cannot carry a mesh at all** — the writer crashes the kernel |
 
 ---
@@ -73,7 +73,7 @@ Real SolidWorks 2025 opens (each row is an actual `open_document`, not a predict
 |---|---|---|
 | `car_ap242_tessellated.step` | 81 × `TESSELLATED_SOLID` | **OPEN_FAILED** 2.6 s |
 | `car_ap242_seeded.step` | same + one analytic seed face | **opens** — but **empty** (re-saving it gives 1 `ADVANCED_FACE`: the seed face only) |
-| `hybrid_analytic_plus_tess.step` | analytic + tessellated face | **opens**, `faces=2` — the tessellated face is a graphics body, not a solid |
+| `hybrid_analytic_plus_tess.step` | analytic + tessellated face | *UNVERIFIED* — first open reported `faces=2`; a re-run did not complete in 140 s. Unresolved, not a pass |
 | `faceted_200_faces.step` | 200 planar BRep faces | **opens in 18 s**, `children=200`, re-exports **200 `ADVANCED_FACE`** |
 | `faceted_2000_faces.step` | 2,000 planar BRep faces | **opens in 4.5 s**, `children=2000`, re-exports as `PART` |
 | faceted, 20,000 faces | planar BRep, 95 MB | opens, **195 s** |

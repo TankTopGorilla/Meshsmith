@@ -14,9 +14,9 @@ code{font-family:ui-monospace,monospace;font-size:11.5px;color:var(--accent)}
 <tbody>
 <tr><td><code>car_ap242_tessellated.step</code></td><td>81 named TESSELLATED_SOLID, 225,933 tris</td><td>16.7 MB</td><td class="no">OPEN_FAILED · 2.6 s</td></tr>
 <tr><td><code>car_ap242_seeded.step</code></td><td>same + 1 analytic seed face</td><td>16.7 MB</td><td class="mid">opens, but re-saving yields 1 ADVANCED_FACE<br><small>the seed only — 0 triangles imported</small></td></tr>
-<tr><td><code>hybrid_analytic_plus_tess.step</code></td><td>analytic face + tessellated face</td><td>20.9 MB</td><td class="yes">opens, faces=2</td></tr>
+<tr><td><code>hybrid_analytic_plus_tess.step</code></td><td>analytic face + tessellated face</td><td>20.9 MB</td><td class="mid">unverified &mdash; re-run did not finish in 140 s</td></tr>
 <tr><td><code>faceted_200_faces.step</code></td><td>200 planar BRep faces</td><td>0.9 MB</td><td class="yes">opens, children=200, re-exports 200 ADVANCED_FACE</td></tr>
-<tr><td>faceted, 20,000 faces</td><td>planar BRep</td><td>95 MB</td><td class="mid">opens, 195 s</td></tr>
+<tr><td>faceted, 20,000 faces</td><td>planar BRep (AP214 195.1 s / AP242 192.6 s)</td><td>95 MB</td><td class="mid">opens, ~195 s</td></tr>
 <tr><td>faceted, 22,420 faces</td><td>10 % decimate, 5&deg; merge</td><td>113 MB</td><td class="no">still loading after 4 min</td></tr>
 <tr><td>IGES + tessellation</td><td>IGESControl_Writer.AddShape</td><td>—</td><td class="no">kernel crash (OCCT)</td></tr>
 </tbody></table>

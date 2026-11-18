@@ -17,7 +17,7 @@ completely differently:
 
 | reading | meaning | is it reachable on a car? |
 |---|---|---|
-| **90 % of the surface area represented in the file** | every triangle is in the STEP, most of it as editable faces | **yes — measured at 100 % / 0.5 s** |
+| **90 % of the surface area represented in the file** | every triangle is in the STEP, most of it as editable faces | **yes — measured at 100 % / 11 s** |
 | **90 % of the model as analytic CAD surfaces** (planes/cylinders you can dimension) | the mesh is *re-understood* as CAD | **no — measured ceiling ≈ 33 % area** |
 
 The second reading is the one people mean when they say "STL to STEP", and it is the one that
@@ -100,8 +100,8 @@ Then the acceptance test, in **SolidWorks 2025** on this machine, opening each f
 |---|---|---|
 | `solid_ap242_tess1.step` | pure `TESSELLATED_SOLID` | **OPEN_FAILED** (2.6 s) |
 | `v1_ap242_tesssolid.step` | pure, 81 parts | **OPEN_FAILED** (2.6 s) |
-| `s2_seed_parts.step` | tessellated + 1 analytic seed face | **opens** (assembly, `children=1`) |
-| `faceted_200.step` | 200 planar BRep faces | **opens**, `children=200`, re-exports 200 `ADVANCED_FACE` |
+| `s2_seed_parts.step` | tessellated + 1 analytic seed face | **opens** — but re-saving yields **1 `ADVANCED_FACE`** (the seed) and **0 of 225,933 triangles** |
+| `faceted_200.step` | 200 planar BRep faces | **opens in 18 s**, `children=200`, re-exports 200 `ADVANCED_FACE` |
 | `faceted_20000.step` | 20,000 planar BRep faces, 95 MB | opens in **195 s** (harness), SW usable |
 | IGES + tessellation | `IGESControl_Writer.AddShape(tessellated)` | **hard-crashes the OCCT kernel** |
 
