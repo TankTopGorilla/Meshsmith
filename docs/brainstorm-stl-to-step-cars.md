@@ -29,7 +29,7 @@ satisfies the first reading properly (still not a triangle soup), then what it c
 ## What the measurements say
 
 All numbers below are from this machine, on the real file. Scripts and outputs are in
-`%LOCALAPPDATA%/hermes/profiles/self-rewarding/cache/scratch/mesh/`.
+`docs/probes/` (scripts) — the multi-hundred-MB STEP outputs were deleted after measuring.
 
 ### 1. The target is not a mechanical part
 

@@ -1,8 +1,9 @@
 # Which STEP/IGES export can a car model actually be?
 
 Measured 2026-11-18 on `URAL-4320 Army.glb` from Sketchfab: **226,037 triangles, 81 named
-parts, 18 materials**. Every number below is from a real run on this machine; the scripts and
-the generated files are in `.hermes/probes/` next to this document. Nothing here is estimated.
+parts, 18 materials**. Every number below is from a real run on this machine; the scripts that
+produced it are in `docs/probes/`. Nothing here is estimated. The generated STEP files (16–297 MB
+each) were deleted after measuring — regenerate with `Produce.cs` / `TessWriter.cs`.
 
 ---
 
@@ -198,14 +199,9 @@ machinable car.
 
 | file | what it is |
 |---|---|---|
-| `car_ap242_tessellated.step` | all 81 parts, 0.48 s, exact |
-| `car_ap242_seeded.step` | same + analytic seed (opens in SW, but imports as an empty graphics body) |
-| `hybrid_analytic_plus_tess.step` | one analytic plane + the whole mesh |
-| `faceted_200_faces.step` | 200 planar faces (round-trip proven in SW) |
-| `car_faceted_5deg_10pct.step` | the shippable shape: 10 % decimation + 5° merge, 113 MB, 11 s |
-| `Produce2.cs` | the engine behind that file (decimate → facet → sew → unify → AP214) |
-| `TessWriter.cs` | the XDE writer that produces the seeded/tessellated files |
-| `SeedWriter.cs` | the seed-face experiment |
+| `TessWriter.cs` | the XDE writer: 81 named tessellated parts, 0.48 s, exact round trip |
+| `Produce.cs` | decimate → facet → sew → unify → AP214 (the 87 s / 11 s numbers) |
+| `SeedWriter.cs` | the analytic-seed experiment (proves the extra face does not carry the mesh) |
 | `tol_sweep.py`, `plane_cyl.py`, `components.py`, `merge_census.py` | the coverage measurements |
 | `sw_real.py`, `sw_usable.py` | the SolidWorks verdict harness |
 | `parts_to_stream.py` | GLB → named-part stream (glTF metres → mm) |
