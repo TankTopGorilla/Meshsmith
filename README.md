@@ -18,7 +18,7 @@ from disk and checked before the app calls it a success.
   app **warns on every FBX read** rather than guessing. Draco/meshopt-compressed glTF and points/lines
   fail with a named message instead of a stack trace.
 - **6 of 6** real test parts convert to a valid solid; 0 crashes.
-- `Meshsmith.Core` 150 tests, `Meshsmith.App` 159 tests.
+- `Meshsmith.Core` 154 tests, `Meshsmith.App` 159 tests.
 - **R1.2**, measured through the CLI: IKI KATLI MONT P1 and Part 2 now export **2,024 faces** (was
   2,784) as 8 solids at 96.8 % analytic coverage, `artifact=verified`; `pin.stl` is unchanged at
   4 faces, valid.

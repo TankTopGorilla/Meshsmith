@@ -11,7 +11,7 @@ import glob, os, re, struct, subprocess, sys, json, time
 import numpy as np
 
 CLI = r"src/Meshsmith.Cli/bin/Release/net8.0-windows7.0/Meshsmith.Cli.exe"
-STAGES = ["reading", "recognising", "building", "sewing", "writing", "verifying", "validating"]
+STAGES = ["reading", "decimating", "recognising", "building", "sewing", "writing", "verifying", "validating"]
 
 
 def tris(p):
