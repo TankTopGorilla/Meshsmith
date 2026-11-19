@@ -33,6 +33,7 @@ internal static class Program
         string? output = null, report = null, iges = null;
         bool verifyAll = false;
         bool decimate = false;
+        bool quiet = false;
         int decimateTarget = 60_000;
         var segmenter = Meshsmith.Core.Pipeline.SegmenterKind.Flood;
 
@@ -49,6 +50,7 @@ internal static class Program
                     case "--faces" when i + 1 < args.Length: report = args[++i]; break;
                     case "--verify": verifyAll = true; break;
                     case "--decimate": decimate = true; break;
+                    case "--quiet": quiet = true; break;
                     case "--decimate-target" when i + 1 < args.Length:
                         decimateTarget = int.Parse(args[++i], System.Globalization.CultureInfo.InvariantCulture);
                         break;
@@ -80,6 +82,18 @@ internal static class Program
             return 2;
         }
 
+        // Live progress. A conversion that prints nothing for twenty minutes is indistinguishable
+        // from a hang, and until now every line this CLI printed - `timings:` included - came out
+        // after Run returned. One line per report: the pipeline emits at most eight.
+        //
+        // `progress: ` is a prefix no consumer matches and these lines contain no `=` at all, so
+        // tools/corpus-run.py keeps selecting by `faces=` / `warn: ` / `artifactDetail=` and
+        // docs/probes/stage_profile.py keeps its `timings:` + `(\w+)=([\d.]+)s` parse unchanged.
+        void ShowStage(string stage, double fraction)
+        {
+            if (!quiet) Console.WriteLine($"progress: {stage} {Percent(fraction)}");
+        }
+
         Meshsmith.Core.Pipeline.ConversionResult result;
         try
         {
@@ -89,7 +103,8 @@ internal static class Program
                     VerifyFaceLimit = verifyAll ? int.MaxValue : 4000,
                     ForceDecimate = decimate,
                     DecimateTarget = decimateTarget,
-                    Segmenter = segmenter
+                    Segmenter = segmenter,
+                    Progress = ShowStage
                 });
         }
         catch (ArgumentException ex)
