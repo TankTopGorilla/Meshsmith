@@ -6,6 +6,10 @@ internal static class Program
     private static string Percent(double fraction) =>
         (fraction * 100).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "%";
 
+    /// <summary>The prefix of every live-progress line: matched by no consumer (tools/corpus-run.py
+    /// selects `faces=` / `warn: ` / `artifactDetail=`, stage_profile.py parses `timings:`).</summary>
+    private const string ProgressPrefix = "progress: ";
+
     private static int Main(string[] args)
     {
         NativeLoader.Configure();          // no Occt types in this method
@@ -89,9 +93,22 @@ internal static class Program
         // `progress: ` is a prefix no consumer matches and these lines contain no `=` at all, so
         // tools/corpus-run.py keeps selecting by `faces=` / `warn: ` / `artifactDetail=` and
         // docs/probes/stage_profile.py keeps its `timings:` + `(\w+)=([\d.]+)s` parse unchanged.
+        int seenDecile = -1;
         void ShowStage(string stage, double fraction)
         {
-            if (!quiet) Console.WriteLine($"progress: {stage} {Percent(fraction)}");
+            if (!quiet) Console.WriteLine($"{ProgressPrefix}{stage} {Percent(fraction)}");
+        }
+        void ShowBytes(double fraction)
+        {
+            if (quiet) return;
+
+            // StlReader reports every 256 triangles - 4,650 times on a 1.19 M-triangle part - so the
+            // line is printed once per 10 % of the file rather than once per report.
+            double read = double.IsFinite(fraction) ? Math.Clamp(fraction, 0.0, 1.0) : 0.0;
+            int decile = (int)(read * 10);
+            if (decile <= seenDecile) return;
+            seenDecile = decile;
+            Console.WriteLine($"{ProgressPrefix}reading {Percent(read)} of its bytes");
         }
 
         Meshsmith.Core.Pipeline.ConversionResult result;
@@ -104,7 +121,8 @@ internal static class Program
                     ForceDecimate = decimate,
                     DecimateTarget = decimateTarget,
                     Segmenter = segmenter,
-                    Progress = ShowStage
+                    Progress = ShowStage,
+                    ByteProgress = new SynchronousProgress(ShowBytes)
                 });
         }
         catch (ArgumentException ex)
@@ -154,5 +172,13 @@ internal static class Program
         Console.WriteLine($"step={output}");
         Console.WriteLine($"iges={iges}");
         return result.IsValidSolid ? 0 : 5;
+    }
+
+    /// <summary>Synchronous on purpose: <see cref="Progress{T}"/> posts to the thread pool, so its last
+    /// report can arrive after the conversion has finished and print in the middle of the result block.
+    /// The test-side InlineProgress is the same shape for the same reason.</summary>
+    private sealed class SynchronousProgress(Action<double> report) : IProgress<double>
+    {
+        public void Report(double value) => report(value);
     }
 }

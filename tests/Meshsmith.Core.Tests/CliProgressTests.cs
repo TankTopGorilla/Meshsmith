@@ -73,6 +73,44 @@ public class CliProgressTests
         }
     }
 
+    [Fact]
+    public void Byte_progress_is_printed_once_per_tenth_of_the_file_it_reads()
+    {
+        // 2,048 triangles / 102,484 bytes: StlReader reports every 256 triangles, so this fixture
+        // produces nine distinct deciles of its own rather than one report at each end.
+        string exe = Path.Combine(CliOutputDirectory(), "Meshsmith.Cli.exe");
+        Assert.True(File.Exists(exe), $"no CLI at {exe} - build the solution first");
+        string stl = Path.Combine(RepoRoot(), "fixtures", "washer_r30_r10_h10.stl");
+        string work = Path.Combine(Path.GetTempPath(), $"meshsmith-bytes-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(work);
+        try
+        {
+            var run = Run(exe, stl, Path.Combine(work, "out.step"), Array.Empty<string>());
+            Assert.Equal(0, run.Exit);
+
+            var byteLines = run.Stdout.Split('\n')
+                .Select(l => l.TrimEnd('\r'))
+                .Where(l => l.StartsWith($"{Progress}reading ", StringComparison.Ordinal)
+                         && l.Contains("of its bytes", StringComparison.Ordinal))
+                .ToList();
+
+            Assert.True(byteLines.Count >= 5, $"{byteLines.Count} byte lines:\n{run.Stdout}");
+            Assert.True(byteLines.Count <= 11, $"{byteLines.Count} byte lines - the 10 % throttle did not hold:\n{run.Stdout}");
+
+            // "progress: reading 12.6% of its bytes" -> 12.6
+            var percent = byteLines
+                .Select(l => double.Parse(l.Split(' ')[2].TrimEnd('%'),
+                                          System.Globalization.CultureInfo.InvariantCulture))
+                .ToList();
+            Assert.All(percent.Zip(percent.Skip(1)),
+                p => Assert.True(p.Second >= p.First, $"byte progress went backwards: {p.First} then {p.Second}"));
+        }
+        finally
+        {
+            try { Directory.Delete(work, true); } catch (IOException) { }
+        }
+    }
+
     // ---- helpers ---------------------------------------------------------------------------
     // Deliberately duplicated from DecimationOptionsTests / SegmenterOptionTests / PipelineImportTests:
     // those three already carry their own copy, and extracting a shared helper is a refactor no task
