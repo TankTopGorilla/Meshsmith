@@ -111,6 +111,40 @@ public class CliProgressTests
         }
     }
 
+    [Fact]
+    public void Quiet_suppresses_progress_and_keeps_every_parsed_line()
+    {
+        string exe = Path.Combine(CliOutputDirectory(), "Meshsmith.Cli.exe");
+        Assert.True(File.Exists(exe), $"no CLI at {exe} - build the solution first");
+        string stl = Path.Combine(RepoRoot(), "fixtures", "cube_10.stl");
+        string work = Path.Combine(Path.GetTempPath(), $"meshsmith-quiet-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(work);
+        try
+        {
+            var loud = Run(exe, stl, Path.Combine(work, "loud.step"), Array.Empty<string>());
+            var quiet = Run(exe, stl, Path.Combine(work, "quiet.step"), new[] { "--quiet" });
+
+            Assert.Equal(0, quiet.Exit);
+
+            // The flag does something...
+            Assert.Contains(loud.Stdout.Split('\n'), l => l.StartsWith(Progress, StringComparison.Ordinal));
+            Assert.DoesNotContain(quiet.Stdout.Split('\n'), l => l.StartsWith(Progress, StringComparison.Ordinal));
+
+            // ...and it changes nothing a caller parses: one of each, in the old shape.
+            var lines = quiet.Stdout.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
+            Assert.Single(lines.Where(l => l.StartsWith("faces=", StringComparison.Ordinal)));
+            Assert.Single(lines.Where(l => l.StartsWith("timings: ", StringComparison.Ordinal)));
+            Assert.Single(lines.Where(l => l.StartsWith("format=", StringComparison.Ordinal)));
+            Assert.Single(lines.Where(l => l.StartsWith("step=", StringComparison.Ordinal)));
+            Assert.Single(lines.Where(l => l.StartsWith("iges=", StringComparison.Ordinal)));
+            Assert.Contains(lines, l => l.StartsWith("faces=6 ", StringComparison.Ordinal));
+        }
+        finally
+        {
+            try { Directory.Delete(work, true); } catch (IOException) { }
+        }
+    }
+
     // ---- helpers ---------------------------------------------------------------------------
     // Deliberately duplicated from DecimationOptionsTests / SegmenterOptionTests / PipelineImportTests:
     // those three already carry their own copy, and extracting a shared helper is a refactor no task

@@ -28,6 +28,7 @@ internal static class Program
         Console.Error.WriteLine("       meshsmith convert <file.stl> [-o out.step] [--iges out.igs] [--faces report.json]");
         Console.Error.WriteLine("                        [--verify]   read the export back even for a big body (slow)");
         Console.Error.WriteLine("                        [--segmenter flood|ransac]   region producer (default flood)");
+        Console.Error.WriteLine("                        [--quiet]    no live progress lines on stdout (results unchanged)");
         return 2;
     }
 
