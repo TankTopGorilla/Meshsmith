@@ -88,6 +88,13 @@ public static class ConversionPipeline
             decimationDeviation = MeshDeviation(original, mesh, stride: 16);
 
             options.Progress?.Invoke("reading", 0.15);
+
+            // Its own mark. The reduction and the deviation it is measured by happen between the
+            // `reading` mark above and the `recognising` one below, so without this line their cost
+            // is charged to `recognising` - measured on a 24,000-triangle cylinder: recognising=0.07s
+            // plain, 0.98s decimated, same classifier both times. The key only exists when the branch
+            // fired, so a part below the threshold reports exactly the stages it reported before.
+            Mark("decimating");
         }
 
         var diag = mesh.Diagonal;
