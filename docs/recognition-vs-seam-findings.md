@@ -106,10 +106,53 @@ is proportional to the faces produced. But a *failed* sew costs **1.24 s per 1k 
 
 | requirement | measured | verdict |
 |---|---|---|
-| under 5 minutes | **26/26 parts**; p50 1.09 s, p90 13.02 s, max 68.13 s | **already met**, with 4.4× headroom |
+| under 5 minutes | **26/26 converted parts**: p50 1.09 s, p90 13.02 s, max 68.13 s | **met for parts that convert** |
+| under 5 minutes, failures included | 3 parts fail after 29–148 s; **1 part (1.19 M tris) hit the probe's 300 s cap** | **not met** |
 | resolve 90 % of the model | *not* met — 16/26 discarded their analytic body | **this is the gap** |
 
-Speed is not the problem. Accuracy-as-delivered is. And they have the same fix.
+Speed is not the problem *for parts that convert*. Accuracy-as-delivered is. And they have the same fix.
+
+**Correction to the wall-clock figure I first reported.** The earlier "164.7 s of 174.9 s (94.2 %)"
+counted only the **26 parts that converted**. The full 30-part sample is **707.0 s**, and the four
+failures account for **532.1 s** of it. The honest breakdown:
+
+| | seconds | share |
+|---|---|---|
+| shipped analytic geometry | **10.2 s** | 1.4 % |
+| built then discarded | 164.7 s | 23.3 % |
+| failed outright | 532.1 s | 75.3 % |
+
+**98.6 % of all wall clock produces nothing that reaches the file.**
+
+Two further facts: the three `rc=5` parts are not crashes — the CLI writes a **~20 MB STEP** and exits
+0 with `artifact=mismatch` ("the imported body fails the solid check"), so `corpus-run.py`'s
+`rc != 0` counts them as failures while the geometry is still delivered. And `rc` is not a reliable
+success signal there; read `artifact=` instead.
+
+### Second correction: the discard is NOT systematically expensive
+
+I first claimed discarding the analytic body is what makes parts slow. That is **wrong on the
+median** and I am retracting it. Fitting a cost model to the parts that *kept* their body
+(`t = 0.008079 · tris^0.80`, r = 0.894) and comparing (`docs/probes/failure_cost.py`):
+
+| verdict | n | median cost vs model |
+|---|---|---|
+| discarded its analytic body | 14 | **1.12×** |
+| kept it | 8 | 1.02× |
+
+The discard itself costs ~10 % extra, not 4×. What is real is a **scale problem**, visible only at the
+top end of the sample:
+
+| triangles | actual | predicted | over model |
+|---|---|---|---|
+| 1,512 | 2.62 s | 2.83 s | 0.93× |
+| 5,684 | 45.99 s | 8.15 s | **5.64×** |
+| 6,078 | 17.45 s | 8.60 s | 2.03× |
+| 12,767 | 68.13 s | 15.58 s | **4.37×** |
+
+Three parts carry almost all the excess. So the honest statement is: **speed is fine for small and
+medium parts and degrades sharply above ~5 k triangles** — roughly `tris^0.8` until something else
+takes over.
 
 ---
 
@@ -195,8 +238,33 @@ evidence. `seam_stitchable.py` should not be used.
 ## 6. Bottom line
 
 **Can geometry recognition make Meshsmith more accurate and faster?** No — not in any way that matters.
-Recognition is 0.5 % of runtime and it is already finding the surfaces. The accuracy and the speed are
-both being lost *downstream of a successful fit*, in a seam that fails to close and a fallback that
-throws away the work.
+Recognition is 1.8 % of runtime and it is already finding the surfaces. The accuracy is being lost
+*downstream of a successful fit*, in a seam that does not close and a fallback that throws the work
+away.
 
-Fix the seam. Then the number the tool reports will finally match what the tool does.
+### But the question exposed a bigger problem than either recognition or the seam
+
+The 5-minute target is **not** met across the corpus, and the failure mode is not slowness — it is
+**no feedback at all**:
+
+- The largest real shop part (**1,188,972 triangles**, 56.7 MB) ran **4 minutes with 0 bytes of
+  output** and was killed. A second attempt ran **23.6 minutes** and also produced no `faces=` line.
+- `DecimateAbove` is **200,000**, so this part must decimate to 60,000 before anything else happens —
+  meaning the time is spent before the pipeline's first stage completes and can be reported.
+- **The CLI prints nothing until the whole conversion finishes** (`Program.cs:118-138`; every value,
+  including `timings:`, is emitted after `Run` returns). A user watching a 20-minute conversion sees
+  a frozen tool with no stage, no percentage, no ETA.
+
+So the two real defects, in priority order, are:
+
+1. **No progress output on long conversions.** The pipeline already computes per-stage `Mark()`
+   timings (`ConversionPipeline.cs:40`) and already takes an `IProgress` callback — the CLI simply
+   never wires it to the console. This is close to free and it is what makes a 20-minute run usable.
+2. **The seam that discards a successful fit** (§5). Accuracy, and the reported-vs-delivered gap.
+
+Neither of them is geometry recognition. **Fix the seam and the feedback, in that order of value.
+Do not invest in more primitives** — it raises a number that is already discarded downstream, and it
+makes the one cheap stage more expensive.
+
+If a genuinely faster path is wanted later, the measured lever is `DecimateTarget`: R4 recorded that
+lowering 60 k → 20 k cuts the sew ~linearly. That is a knob, not an algorithm.
