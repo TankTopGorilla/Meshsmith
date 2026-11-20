@@ -268,3 +268,82 @@ makes the one cheap stage more expensive.
 
 If a genuinely faster path is wanted later, the measured lever is `DecimateTarget`: R4 recorded that
 lowering 60 k → 20 k cuts the sew ~linearly. That is a knob, not an algorithm.
+
+---
+
+## 7. Correction: the seam is a wire-topology defect, not a displaced boundary
+
+**Measured 2026-11-20 at `6cf9294`** with a read-only probe outside the repo
+(`.hermes/plans/briefs/task2-seam-probe.cs`), which reproduces the pipeline's build loop and its
+sew exactly — its baseline free-edge counts match the CLI's on every part.
+
+§5 above promoted "build the boundary from real mesh vertices" to the primary fix, on the strength of
+the tolerance sweep. **The sweep proved what the seam is *not* (a sub-tolerance displacement); it did
+not identify what it *is*.** Per-free-edge geometry does, and it displaces that recommendation.
+
+### 7.1 `faces=` never reported an analytic face count
+
+`ConversionResult.FaceCount` ← `sewed.Faces` ← `CountFaces(shape)` in `SolidBuilder.Sew`. When the
+analytic attempt fails and the pipeline rebuilds the part as facets, the *next* sew counts the
+**faceted** solid. On Body217-6 the pipeline builds **51** analytic faces and prints `faces=1116`,
+which is the faceted body (1512 triangles → 1116 after `UnifySameDomain`). That is why the row in §5
+is identical at all five tolerances: it is the same faceted solid, and would be identical even if the
+seam were perfect. Compare `faceted`, `kind` and `delivered_coverage` — never `faces` v `faceted`.
+`delivered_coverage` now exists for exactly this.
+
+### 7.2 There is one defect, not two
+
+`region_fallbacks` counts regions that **lost** a face during the build loop. `region_fallbacks=0` at
+2×–4× is correct and consistent: no region lost anything, the faces were built and then discarded
+wholesale by the fallback. There is no second, independent bug to find at the discard site — the
+discard is the seam's own consequence.
+
+### 7.3 The free edges are analytic↔analytic, and their owners' wires double back on themselves
+
+Per free edge, Body217-6 (probe, verbatim):
+
+```
+4 free edges, all length 0.9646
+  owner face: 4 wire edges, 8 vertex occurrences, 3 DISTINCT 3D points  <== self-touching wire
+  PARTNER   : dist=0.019686 = 0.97x fit-tol (0.0203) = 0.49x sewTol (0.0406)
+```
+
+- **4 of 4** free edges have a partner within `sewTol`. Zero are analytic↔faceted. So this is not a
+  fitted-vs-facet mismatch and not a gap.
+- The owning faces come from regions of **exactly 1 source triangle**, and the face is **203×** the
+  area of that triangle (3.371 from 0.0166). A 3-point loop reaches `CurveFitter2d.FitLoop` as 4
+  points because `UvProjector.Project` appends a closing point; on a sliver the run collapses and
+  `FaceBuilder.BuildWire` emits a **closed 4-edge wire over 3 distinct points** — a patch that
+  overlaps itself and cannot pair with anything at any tolerance.
+- Dropping those faces and re-sewing closes the body: `free 0, valid True, shells 1`.
+
+The defect is the **wire topology**, not the vertex coordinates. Measured across 280 corners of the 51
+analytic faces on this part, 62.9 % of wire corners are already exactly at a mesh vertex (≤1e-6) and
+94.3 % are within fit-tol — so rebuilding the wire *from* the mesh vertices (the §5 recommendation)
+would change the coordinates of the ~6 % that are not the problem, and would not remove the doubling.
+
+### 7.4 The two classes of part, and why no single fix covers both
+
+| part | analytic regions | of which 1-triangle | free edges | with partner in sewTol | no partner |
+|---|---|---|---|---|---|
+| Body217-6 | 47 | **36** | 4 | **4** | 0 |
+| Body328-1 | 104 | 55 | 231 | 101 | **130** |
+| clamp_body0 | 639 | 433 | 547 | 76 | **468** |
+| Ø200 wheel | 20 | **0** | 24 | **0** | **24** |
+
+- **Body217-6 is the degenerate-owner case.** Every offender is a fitted face from a 1-triangle region.
+  The smallest fix that removes them is to refuse to fit a face for a region that cannot carry one.
+- **clamp and the wheel are genuine gap cases.** clamp: 468 of 544 free edges have no partner within
+  `sewTol`, p50 gap 0.112 mm (9× tol), **max 9.45 mm (794× tol)**. Its offenders are 3-edge wires over
+  3 points — correctly-formed *facets*, not degenerate analytic faces. The wheel: 24 of 24 free edges
+  have **no** partner, p50 gap **81 mm** — three orders of magnitude beyond any tolerance, and it has
+  zero 1-triangle regions, so the degenerate-region guard cannot touch it. *(§5/A2 of the subplan
+  predicted "coincident" for the wheel; the measured answer is 24/24 with no partner. Reported as
+  measured.)*
+- **Body18-5 is unmeasured.** The probe dies with a native `AccessViolationException` (process death,
+  no managed catch) inside `BRepGProp`/sew on this part. Treat it as hazardous; do not let a probe run
+  on it block a measurement.
+
+**Consequence for the plan:** "bridge the seam / loosen the sew" stays dead. "Build the wire from mesh
+vertices" is demoted — measured to move nothing on the parts that fail. The live fix is to stop
+*emitting* the degenerate fitted face, and it fixes exactly the Body217-6 class.
