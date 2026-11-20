@@ -22,6 +22,13 @@ public static class ConversionPipeline
     /// "crumb" in the codebase instead of two that can disagree.</summary>
     private const int UsableFaceTriangles = 16;
 
+    /// <summary>Below this a region cannot carry a fitted face: its boundary loop is 3 points,
+    /// UvProjector closes it to 4, and the wire doubles back on itself. Measured on Body217-6
+    /// (docs/recognition-vs-seam-findings.md §7): area 3.371 from a 0.0166 triangle, 4 wire edges over
+    /// 3 distinct points, and one such face failed the sew for the whole body. Two triangles share an
+    /// edge and trim cleanly.</summary>
+    private const int MinTrianglesForFittedFace = 2;
+
     public static ConversionResult Run(string stlPath, ConversionOptions options,
                                        CancellationToken cancellationToken = default)
     {
@@ -188,6 +195,19 @@ public static class ConversionPipeline
             foreach (var t in region.Triangles) triangleRegion[t] = id;
 
             if (region.Primitive is FacetedPrimitive)
+            {
+                AddFaceted(id, counted: false);
+                continue;
+            }
+
+            // A fitted face needs a boundary it can actually trim. A one-triangle region has a 3-point
+            // loop, UvProjector closes it to 4, and the wire doubles back on itself - measured on
+            // Body217-6 as area 3.371 from a 0.0166 triangle (203x) with 4 edges over 3 distinct
+            // points. Such a face cannot sew at ANY tolerance (it is a self-overlapping patch, not a
+            // displaced boundary) and one of them discarded 51 analytic faces for the whole body.
+            // Facet these regions instead. `counted: false` matches the branch above: nothing was
+            // lost, so region_fallbacks keeps counting only real losses.
+            if (region.Triangles.Length < MinTrianglesForFittedFace)
             {
                 AddFaceted(id, counted: false);
                 continue;
