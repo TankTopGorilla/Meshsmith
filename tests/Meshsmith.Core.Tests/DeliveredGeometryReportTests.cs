@@ -142,7 +142,60 @@ public class DeliveredGeometryReportTests
         Assert.Equal(0.0, old.Summary.UsableFaceShare);
     }
 
+    [Fact]
+    public void Recognition_can_succeed_and_deliver_nothing_so_the_two_numbers_must_disagree()
+    {
+        // The honesty property, pinned. A cylinder side wall with no caps: the classifier recognises
+        // the wall completely (coverage 1.0), but no closed solid can be sewn from an open shell, so
+        // every analytic face is discarded and the export is the exact faceted solid.
+        // Measured at 08b6ec0: coverage=1.0, faceted=256/256, faces=256, kind=faceted_fallback.
+        var mesh = SyntheticMeshes.CylinderSide(20, 30, 128, 1);
+        Assert.Equal(256, mesh.TriangleCount);
+
+        string stl = WriteStl(mesh);
+        var result = ConversionPipeline.Run(stl, new ConversionOptions { KeepTemporaryFiles = true });
+
+        // Recognition says everything.
+        Assert.Equal(1.0, result.ReconCoverage, 6);
+
+        // Delivery says nothing. If a future change makes this open shell sew, both assertions fail
+        // loudly and the case must be re-measured - that is the point: the pair is the contract.
+        Assert.Equal(256, result.FacetedTriangles);
+        Assert.Equal(0.0, result.DeliveredCoverage);
+        Assert.Equal("faceted_fallback", result.Kind);
+
+        // And the ordering can never invert: delivered can never exceed recognised.
+        Assert.True(result.DeliveredCoverage <= result.ReconCoverage);
+
+        // The size signal agrees that nothing usable was delivered.
+        Assert.Equal(1.0, result.TrianglesPerFace, 6);   // 256 triangles / 256 faces
+        Assert.Equal(0.0, result.UsableFaceShare);
+
+        File.Delete(stl);
+    }
+
     // ---- helpers ---------------------------------------------------------------
+
+    private static string WriteStl(MeshData mesh)
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"delivered-{Guid.NewGuid():N}.stl");
+        using var stream = File.Create(path);
+        using var w = new BinaryWriter(stream);
+        w.Write(new byte[80]);
+        w.Write((uint)mesh.TriangleCount);
+        for (int t = 0; t < mesh.TriangleCount; t++)
+        {
+            var n = mesh.Normal(t);
+            w.Write((float)n.X); w.Write((float)n.Y); w.Write((float)n.Z);
+            for (int k = 0; k < 3; k++)
+            {
+                var p = mesh.V(t, k);
+                w.Write((float)p.X); w.Write((float)p.Y); w.Write((float)p.Z);
+            }
+            w.Write((ushort)0);
+        }
+        return path;
+    }
 
     private static string Run(string exe, string input, string output)
     {
