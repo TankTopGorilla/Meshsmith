@@ -16,6 +16,12 @@ public static class ConversionPipeline
 {
     private static readonly object OcctGate = new();
 
+    /// <summary>A delivered face aggregating fewer triangles than this is a crumb, not a face. 16 is
+    /// PrimitiveClassifier.MinPieceTriangles - the floor that already exists for exactly this reason
+    /// ("the coverage metric cannot tell that from recognition"). Reusing it keeps one definition of
+    /// "crumb" in the codebase instead of two that can disagree.</summary>
+    private const int UsableFaceTriangles = 16;
+
     public static ConversionResult Run(string stlPath, ConversionOptions options,
                                        CancellationToken cancellationToken = default)
     {
@@ -372,6 +378,16 @@ public static class ConversionPipeline
                                 $"the reduction moved the surface by {decimationDeviation:0.##}x the fit " +
                                 "tolerance - detail was erased; lower DecimateTarget if the fits suffer");
 
+        // What the export actually kept. faceRecords is final by now: both fallback paths rebuilt it
+        // (:277, :319) and every mesh triangle sits in exactly one record, so the summed areas ARE
+        // the body's surface area. No new data is needed for this: FaceRecord already carries Area
+        // and SourceTriangles, populated by Record() (Area = region.Area, SourceTriangles =
+        // region.Triangles.Length) and by AddFaceted (mesh.Area(t), SourceTriangles = 1).
+        double meshArea = faceRecords.Sum(f => f.Area);
+        double usableArea = faceRecords.Where(f => f.SourceTriangles >= UsableFaceTriangles)
+                                       .Sum(f => f.Area);
+        double usableFaceShare = meshArea <= 0 ? 0 : usableArea / meshArea;
+
         var doc = new FacesDocument
         {
             Tolerance = tol,
@@ -462,6 +478,7 @@ public static class ConversionPipeline
             ElapsedSeconds = sw.Elapsed.TotalSeconds,
             FacetedTriangles = facetedTriangles,
             ReconCoverage = recon.Coverage,
+            UsableFaceShare = usableFaceShare,
             RegionFallbacks = regionFallbacks,
             Edges = doc.Summary.Edges,
             TriangleCount = mesh.TriangleCount,

@@ -1,0 +1,131 @@
+using System.Diagnostics;
+using Meshsmith.Core.Mesh;
+using Meshsmith.Core.Pipeline;
+using Meshsmith.Core.Tests.Fixtures;
+using Xunit;
+
+namespace Meshsmith.Core.Tests;
+
+/// <summary>
+/// The report must describe what SURVIVED to the STEP, not what the classifier recognised.
+/// recon_coverage is computed at classify time (RecognitionStats.Compute) and a recognised region
+/// can still be thrown away by the sew or the solid check, so the two numbers can disagree
+/// completely - measured: clamp_body0 57.9 % recognised, 0 % delivered. These tests pin the
+/// honest number and the size signal that area coverage cannot see.
+/// </summary>
+public class DeliveredGeometryReportTests
+{
+    [Fact]
+    public void Delivered_coverage_is_the_complement_of_the_faceted_share()
+    {
+        var result = ConversionPipeline.Run(StlFixtures.WriteWasher(30, 10, 10, 256),
+                                            new ConversionOptions { KeepTemporaryFiles = true });
+
+        Assert.Equal(2048, result.TriangleCount);
+        Assert.Equal(0, result.FacetedTriangles);
+        Assert.Equal(1.0, result.DeliveredCoverage, 6);
+        Assert.Equal(1.0, result.ReconCoverage, 6);      // agree only when nothing was discarded
+    }
+
+    [Fact]
+    public void Triangles_per_face_is_zero_when_there_is_no_face()
+    {
+        // The guard matters: an empty body must not divide by zero, and 0 is the honest answer.
+        var result = new ConversionResult
+        {
+            StepPath = "", IgesPath = "", FacesPath = "",
+            FaceCount = 0, SolidCount = 0, IsValidSolid = false,
+            Volume = 0, SurfaceDeviation = 0, FitTolerance = 0, ElapsedSeconds = 0,
+            FacetedTriangles = 0, Edges = 0, TriangleCount = 100, Kind = "prismatic",
+            Artifact = Meshsmith.Core.Export.ArtifactCheck.Skipped("test")
+        };
+        Assert.Equal(0.0, result.TrianglesPerFace);
+    }
+
+    [Fact]
+    public void Triangles_per_face_is_triangles_over_faces()
+    {
+        var result = ConversionPipeline.Run(StlFixtures.WriteCylinder(20, 30, 256),
+                                            new ConversionOptions { KeepTemporaryFiles = true });
+
+        Assert.Equal(1024, result.TriangleCount);
+        Assert.Equal(3, result.FaceCount);
+        Assert.Equal(1024.0 / 3.0, result.TrianglesPerFace, 6);
+    }
+
+    [Fact]
+    public void Usable_face_share_counts_only_faces_of_at_least_sixteen_triangles()
+    {
+        // A washer is 4 faces of 512 triangles: every face is a real patch, so all the area is usable.
+        var washer = ConversionPipeline.Run(StlFixtures.WriteWasher(30, 10, 10, 256),
+                                            new ConversionOptions { KeepTemporaryFiles = true });
+        Assert.Equal(1.0, washer.UsableFaceShare, 6);
+
+        // The cube is 12 triangles over 6 faces of 2: no face reaches the 16-triangle floor, so
+        // NONE of its area is usable. That is correct by definition and is the documented reason
+        // this field must be read next to tris_per_face and TriangleCount.
+        var cube = ConversionPipeline.Run(StlFixtures.WriteCube(10),
+                                          new ConversionOptions { KeepTemporaryFiles = true });
+        Assert.Equal(0.0, cube.UsableFaceShare);
+    }
+
+    [Fact]
+    public void The_cli_summary_line_reports_delivered_coverage_and_face_size()
+    {
+        string exe = Path.Combine(CliOutputDirectory(), "Meshsmith.Cli.exe");
+        Assert.True(File.Exists(exe), $"no CLI at {exe} - build the solution first");
+
+        string work = Path.Combine(Path.GetTempPath(), $"meshsmith-delivered-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(work);
+        try
+        {
+            string raw = Run(exe, StlFixtures.WriteCylinder(20, 30, 256), Path.Combine(work, "c.step"));
+            var line = raw.Split('\n').FirstOrDefault(l => l.StartsWith("faces=", StringComparison.Ordinal));
+            Assert.True(line is not null, "the CLI printed no faces= line:\n" + raw);
+
+            // Invariant culture on both sides: a Turkish machine writes 341,33 and the gate greps 341.33.
+            Assert.Contains("delivered=100.0%", line);
+            Assert.Contains("tris_per_face=341.33", line);
+            Assert.Contains("usable=100.0%", line);
+        }
+        finally
+        {
+            try { Directory.Delete(work, true); } catch (IOException) { }
+        }
+    }
+
+    // ---- helpers ---------------------------------------------------------------
+
+    private static string Run(string exe, string input, string output)
+    {
+        var start = new ProcessStartInfo(exe)
+        {
+            WorkingDirectory = Path.GetDirectoryName(exe)!,
+            UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        start.ArgumentList.Add("convert");
+        start.ArgumentList.Add(input);
+        start.ArgumentList.Add("-o");
+        start.ArgumentList.Add(output);
+
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("no CLI process");
+        string stdout = process.StandardOutput.ReadToEnd();
+        string stderr = process.StandardError.ReadToEnd();
+        process.WaitForExit(600_000);
+        return stdout + stderr;
+    }
+
+    /// <summary>The CLI's own output directory, found above the test binary by the solution marker.</summary>
+    private static string CliOutputDirectory()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Meshsmith.slnx")))
+            directory = directory.Parent;
+        if (directory is null) throw new InvalidOperationException("Meshsmith.slnx not found above " + AppContext.BaseDirectory);
+
+        var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
+        return Path.Combine(directory.FullName, "src", "Meshsmith.Cli", "bin", configuration,
+                            "net8.0-windows7.0");
+    }
+}

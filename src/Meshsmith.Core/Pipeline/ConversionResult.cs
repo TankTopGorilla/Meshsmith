@@ -20,11 +20,33 @@ public sealed class ConversionResult
     public required int TriangleCount { get; init; }
     public required string Kind { get; init; }
 
-    /// <summary>Share of triangles the classifier turned into analytic surfaces (0..1).</summary>
+    /// <summary>Share of triangles the classifier turned into analytic surfaces (0..1). This is a
+    /// statement about recognition, NOT about the export: a recognised region can still be discarded
+    /// by the sew or the solid check. Read <see cref="DeliveredCoverage"/> for what shipped.</summary>
     public double ReconCoverage { get; init; }
 
     /// <summary>Regions that fell back to facets for a reason of their own.</summary>
     public int RegionFallbacks { get; init; }
+
+    /// <summary>Share of triangles that actually reached the STEP as analytic surface (0..1) - the
+    /// complement of <see cref="FacetedTriangles"/>. This is the honest coverage. Measured on
+    /// clamp_body0: ReconCoverage 57.9 %, DeliveredCoverage 0 %. Derived, not stored, so it cannot
+    /// drift away from the two counts it is made of.</summary>
+    public double DeliveredCoverage =>
+        TriangleCount == 0 ? 0 : 1.0 - (double)FacetedTriangles / TriangleCount;
+
+    /// <summary>Input triangles per delivered face. 2-3 is a real analytic face; ~1 means every
+    /// triangle got its own face and nothing was merged. Which face count this divides by is the
+    /// document's own: here it is <see cref="FaceCount"/> (the sewed body), in report.json it is
+    /// output_faces. Derived, so it always recomputes from the two numbers beside it.</summary>
+    public double TrianglesPerFace => FaceCount == 0 ? 0 : (double)TriangleCount / FaceCount;
+
+    /// <summary>Share of the delivered surface AREA that sits in faces aggregating at least 16 source
+    /// triangles (0..1) - the size signal coverage cannot see. 16 is
+    /// <c>PrimitiveClassifier.MinPieceTriangles</c>, the floor that already exists to refuse 1..15
+    /// triangle crumbs. Measured: washer 1.0, clamp_body0 0.0. A 12-triangle cube scores 0.0 by
+    /// definition (no face reaches 16), so read it next to <see cref="TrianglesPerFace"/>.</summary>
+    public double UsableFaceShare { get; init; }
 
     /// <summary>What the written STEP contains, read back from disk.</summary>
     public required ArtifactCheck Artifact { get; init; }

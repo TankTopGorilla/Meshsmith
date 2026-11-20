@@ -6,6 +6,11 @@ internal static class Program
     private static string Percent(double fraction) =>
         (fraction * 100).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "%";
 
+    /// <summary>Same rule as <see cref="Percent"/>: an interpolated ":0.00" would use the current
+    /// culture and print 341,33 here.</summary>
+    private static string Fixed(double value) =>
+        value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+
     /// <summary>The prefix of every live-progress line: matched by no consumer (tools/corpus-run.py
     /// selects `faces=` / `warn: ` / `artifactDetail=`, stage_profile.py parses `timings:`).</summary>
     private const string ProgressPrefix = "progress: ";
@@ -156,10 +161,16 @@ internal static class Program
 
         Console.WriteLine("timings: " + string.Join("  ",
             result.Timings.Select(kv => $"{kv.Key}={kv.Value:0.00}s")));
+        // coverage= is what the classifier RECOGNISED; delivered= is what reached the STEP. They
+        // differ whenever a recognised region is discarded by the sew or the solid check, and only
+        // the second one describes the file the user just got.
         Console.WriteLine($"faces={result.FaceCount} solids={result.SolidCount} valid={result.IsValidSolid} " +
                           $"volume={result.Volume:F3} deviation={result.SurfaceDeviation:F6} " +
                           $"tol={result.FitTolerance:F4} faceted={result.FacetedTriangles} " +
                           $"coverage={Percent(result.ReconCoverage)} " +
+                          $"delivered={Percent(result.DeliveredCoverage)} " +
+                          $"tris_per_face={Fixed(result.TrianglesPerFace)} " +
+                          $"usable={Percent(result.UsableFaceShare)} " +
                           $"region_fallbacks={result.RegionFallbacks} " +
                           $"artifact={result.Artifact.Status.ToString().ToLowerInvariant()} " +
                           $"time={result.ElapsedSeconds:F2}s");
