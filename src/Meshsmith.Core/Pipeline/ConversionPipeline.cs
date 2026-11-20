@@ -336,21 +336,73 @@ public static class ConversionPipeline
             // single-body path, where a closed-but-invalid analytic shell must still fall back.
             if (!sewed.IsValid && (!perBodyRebuilt || sewed.FreeEdges > 0))
             {
-                warnings.Add(sewed.FreeEdges > 0
-                    ? $"analytic faces could not be sewn ({sewed.FreeEdges} free edges); " +
-                      "exported the exact faceted solid instead"
-                    : "the analytic body did not pass the solid check; " +
-                      "exported the exact faceted solid instead");
+                // Before discarding the whole analytic body, try to keep the faces that never took part
+                // in a bad seam and facet only the regions that own a free edge. The per-component
+                // salvage above cannot help a single-body part (clamp_body0 is one component whose sew
+                // is invalid, so anyKept&&anyDropped never opens), and the naive fallback below facets
+                // every region of every body. A crack inside one body still cannot be faceted away, so
+                // this remains all-or-nothing per REGION and the survivor is only kept when it is a
+                // valid closed solid - a partial body that does not close is worse than the exact
+                // facets, which always do.
+                var blamed = FreeEdgeRegions(sewed, regions, mesh, sewTol);
+                if (blamed.Count > 0 && blamed.Count < regions.Count)
+                {
+                    var salvaged = new List<TopoDS_Face>();
+                    for (int r = 0; r < regions.Count; r++)
+                        if (!blamed.Contains(r) && regionFaces[r] is { } keptFaces) salvaged.AddRange(keptFaces);
+                        else salvaged.AddRange(FacetedBuilder.Build(mesh, regions[r].Triangles));
 
-                faces.Clear();
-                faceRecords.Clear();
-                triangleFace = Enumerable.Repeat(-1, mesh.TriangleCount).ToArray();
-                facetedTriangles = 0;
+                    var attempt = SolidBuilder.SewRobust(salvaged, sewTol, unify: !closedFaces);
+                    if (attempt.IsValid && attempt.FreeEdges == 0)
+                    {
+                        faces.Clear();
+                        faceRecords.Clear();
+                        triangleFace = Enumerable.Repeat(-1, mesh.TriangleCount).ToArray();
+                        facetedTriangles = 0;
+                        regionFallbacks = 0;
 
-                for (int i = 0; i < regions.Count; i++) AddFaceted(i, counted: false);
+                        for (int r = 0; r < regions.Count; r++)
+                        {
+                            if (!blamed.Contains(r) && regionFaces[r] is { } keptFaces2)
+                            {
+                                int faceId = faceRecords.Count;
+                                faces.AddRange(keptFaces2);
+                                foreach (var t in regions[r].Triangles) triangleFace[t] = faceId;
+                                faceRecords.Add(Record(faceId, regions[r], mesh));
+                            }
+                            else
+                            {
+                                AddFaceted(r, counted: false);
+                            }
+                        }
 
-                options.Progress?.Invoke("sewing", 0.85);
-                sewed = SolidBuilder.SewRobust(faces, sewTol, unify: !closedFaces);
+                        options.Progress?.Invoke("sewing", 0.85);
+                        sewed = SolidBuilder.SewRobust(faces, sewTol, unify: !closedFaces);
+                        perBodyRebuilt = true;
+
+                        warnings.Add($"kept {regions.Count - blamed.Count} analytic regions; " +
+                                     $"{blamed.Count} faceted where the seam did not close");
+                    }
+                }
+
+                if (!sewed.IsValid && (!perBodyRebuilt || sewed.FreeEdges > 0))
+                {
+                    warnings.Add(sewed.FreeEdges > 0
+                        ? $"analytic faces could not be sewn ({sewed.FreeEdges} free edges); " +
+                          "exported the exact faceted solid instead"
+                        : "the analytic body did not pass the solid check; " +
+                          "exported the exact faceted solid instead");
+
+                    faces.Clear();
+                    faceRecords.Clear();
+                    triangleFace = Enumerable.Repeat(-1, mesh.TriangleCount).ToArray();
+                    facetedTriangles = 0;
+
+                    for (int i = 0; i < regions.Count; i++) AddFaceted(i, counted: false);
+
+                    options.Progress?.Invoke("sewing", 0.85);
+                    sewed = SolidBuilder.SewRobust(faces, sewTol, unify: !closedFaces);
+                }
             }
         }
 
@@ -546,6 +598,108 @@ public static class ConversionPipeline
         }
         return Math.Max((max - min).Length, 1e-9);
     }
+
+    /// <summary>The regions whose faces own a free edge after sewing - i.e. the ones a per-region
+    /// salvage must re-facet. Attribution is by EDGE GEOMETRY, not by identity or area:
+    /// BRepBuilderAPI_Sewing copies faces, so IsSame against the pre-sew face does not survive it
+    /// (measured), and this wrapper's BRepGProp.SurfaceProperties binds to LinearProperties and
+    /// returns the PERIMETER rather than the area (BRepTests records the same trap), so an area map
+    /// would silently blame the wrong faces. Endpoint distance needs neither properties nor a
+    /// Bnd_Box probe, so it cannot raise the native AccessViolationException those can.
+    /// </summary>
+    private static HashSet<int> FreeEdgeRegions(SolidResult sewed, IReadOnlyList<ClassifiedRegion> regions,
+                                                MeshData mesh, double sewTol)
+    {
+        var blamed = new HashSet<int>();
+
+        // Walk the sewn shape once. An edge used by exactly one face is a seam that did not join; a
+        // degenerate edge is a polar artefact, not a failed seam, so it never counts.
+        var edges = new List<TopoDS_Edge>();
+        var useCount = new List<int>();
+        var faceEdges = new List<List<int>>();
+        var fx = new TopExp_Explorer(sewed.Shape, TopAbs_ShapeEnum.TopAbs_FACE);
+        while (fx.More)
+        {
+            var face = (TopoDS_Face)fx.Current;
+            var ids = new List<int>();
+            var ea = new TopExp_Explorer(face, TopAbs_ShapeEnum.TopAbs_EDGE);
+            while (ea.More)
+            {
+                var e = (TopoDS_Edge)ea.Current;
+                int at = -1;
+                for (int i = 0; i < edges.Count; i++) if (edges[i].IsSame(e)) { at = i; break; }
+                if (at < 0) { at = edges.Count; edges.Add(e); useCount.Add(1); }
+                else useCount[at]++;
+                ids.Add(at);
+                ea.Next();
+            }
+            faceEdges.Add(ids);
+            fx.Next();
+        }
+
+        bool IsFree(int i) => useCount[i] == 1 && !BRep_Tool.Degenerated(edges[i]);
+
+        if (!Enumerable.Range(0, edges.Count).Any(IsFree)) return blamed;
+
+        // Region grid: every mesh vertex a region owns, bucketed on cells of one sew tolerance. Endpoints
+        // are looked up in a 3x3x3 neighbourhood, so a point sitting exactly on a cell boundary still
+        // finds its vertex.
+        double cell = Math.Max(sewTol, 1e-9);
+        var regionVerts = new List<Vec3>[regions.Count];
+        var owner = new Dictionary<(long, long, long), int>();
+        for (int r = 0; r < regions.Count; r++)
+        {
+            var verts = new List<Vec3>(regions[r].Triangles.Length * 3);
+            foreach (var t in regions[r].Triangles)
+                foreach (var p in new[] { mesh.V0(t), mesh.V1(t), mesh.V2(t) })
+                {
+                    verts.Add(p);
+                    owner[Cell(p, cell)] = r;
+                }
+            regionVerts[r] = verts;
+        }
+
+        int RegionAt(Vec3 p)
+        {
+            var (cx, cy, cz) = Cell(p, cell);
+            int best = -1;
+            double bestDist = sewTol;
+            for (long dx = -1; dx <= 1; dx++)
+                for (long dy = -1; dy <= 1; dy++)
+                    for (long dz = -1; dz <= 1; dz++)
+                        if (owner.TryGetValue((cx + dx, cy + dy, cz + dz), out int r))
+                            foreach (var q in regionVerts[r])
+                            {
+                                double d = (q - p).Length;
+                                if (d <= bestDist) { bestDist = d; best = r; }
+                            }
+            return best;
+        }
+
+        for (int f = 0; f < faceEdges.Count; f++)
+        {
+            if (!faceEdges[f].Any(IsFree)) continue;
+
+            // Blame the regions this face's free edges sit on. A face with no attributable region is
+            // left alone: guessing would re-facet a healthy region and lose its analytic surface.
+            foreach (int i in faceEdges[f])
+            {
+                if (!IsFree(i)) continue;
+                var curve = BRep_Tool.Curve(edges[i], out double t0, out double t1);
+                if (curve is null) continue;
+                foreach (var p in new[] { Vec3.From(curve.Value(t0)), Vec3.From(curve.Value(t1)) })
+                {
+                    int r = RegionAt(p);
+                    if (r >= 0) blamed.Add(r);
+                }
+            }
+        }
+
+        return blamed;
+    }
+
+    private static (long, long, long) Cell(Vec3 p, double size) =>
+        ((long)Math.Floor(p.X / size), (long)Math.Floor(p.Y / size), (long)Math.Floor(p.Z / size));
 
     private static double MeanRadius(MeshData mesh, ClassifiedRegion region)
     {
