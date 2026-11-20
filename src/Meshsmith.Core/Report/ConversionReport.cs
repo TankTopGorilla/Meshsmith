@@ -8,6 +8,11 @@ public sealed class ConversionReport
     [JsonPropertyName("output_faces")] public int OutputFaces { get; set; }
     [JsonPropertyName("surface_types")] public Dictionary<string, int> SurfaceTypes { get; set; } = new();
     [JsonPropertyName("faceted_triangles")] public int FacetedTriangles { get; set; }
+
+    /// <summary>The triangle count delivered_coverage is measured against. report.json carried no
+    /// total before, so the honest coverage could not be derived on this type - adding the
+    /// denominator is what keeps the new number derived instead of stored.</summary>
+    [JsonPropertyName("triangles")] public int Triangles { get; set; }
     [JsonPropertyName("fit_tolerance")] public double FitTolerance { get; set; }
     [JsonPropertyName("surface_deviation")] public double SurfaceDeviation { get; set; }
 
@@ -16,6 +21,23 @@ public sealed class ConversionReport
     [JsonPropertyName("decimate_from_triangles")] public int DecimateFromTriangles { get; set; }
     [JsonPropertyName("decimate_deviation")] public double DecimateDeviation { get; set; }
     [JsonPropertyName("recon_coverage")] public double ReconCoverage { get; set; }
+
+    /// <summary>Share of triangles that reached the STEP as analytic surface - the complement of
+    /// faceted_triangles/triangles. Derived, so a hand-edited value cannot lie: the stored key is
+    /// ignored on read and recomputed. Measured on clamp_body0: recon_coverage 0.579, this 0.0.</summary>
+    [JsonPropertyName("delivered_coverage")]
+    public double DeliveredCoverage => Triangles == 0 ? 0 : 1.0 - (double)FacetedTriangles / Triangles;
+
+    /// <summary>Input triangles per delivered face (output_faces, this document's own face count).
+    /// ~1 means nothing was merged; 2-3 is a real analytic face.</summary>
+    [JsonPropertyName("tris_per_face")]
+    public double TrianglesPerFace => OutputFaces == 0 ? 0 : (double)Triangles / OutputFaces;
+
+    /// <summary>Share of AREA in faces of at least 16 source triangles - the size signal coverage
+    /// cannot see. 16 is PrimitiveClassifier.MinPieceTriangles. Stored: this type holds no per-face
+    /// data, so the pipeline computes it from the face records while they are in scope.</summary>
+    [JsonPropertyName("usable_face_share")] public double UsableFaceShare { get; set; }
+
     [JsonPropertyName("region_fallbacks")] public int RegionFallbacks { get; set; }
     [JsonPropertyName("warnings")] public List<string> Warnings { get; set; } = new();
 

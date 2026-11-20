@@ -94,6 +94,28 @@ public class DeliveredGeometryReportTests
         }
     }
 
+    [Fact]
+    public void The_report_json_carries_the_delivered_numbers_and_derives_coverage()
+    {
+        var report = new Meshsmith.Core.Report.ConversionReport
+        {
+            Triangles = 5076, FacetedTriangles = 5076, OutputFaces = 3788, UsableFaceShare = 0.0
+        };
+
+        // Derived: the complement of the faceted share, recomputed from the fields beside it.
+        Assert.Equal(0.0, report.DeliveredCoverage);
+        Assert.Equal(5076.0 / 3788.0, report.TrianglesPerFace, 6);
+
+        string json = System.Text.Json.JsonSerializer.Serialize(report);
+        foreach (string key in new[] { "triangles", "delivered_coverage", "tris_per_face", "usable_face_share" })
+            Assert.Contains($"\"{key}\"", json);
+
+        // A report that shipped nothing analytic must never read as covered.
+        Assert.Equal(0.0, report.DeliveredCoverage);
+        report.FacetedTriangles = 0;
+        Assert.Equal(1.0, report.DeliveredCoverage);
+    }
+
     // ---- helpers ---------------------------------------------------------------
 
     private static string Run(string exe, string input, string output)

@@ -439,11 +439,13 @@ public static class ConversionPipeline
                     ["SPHERE"] = doc.Summary.Spheres
                 },
                 FacetedTriangles = facetedTriangles,
+                Triangles = mesh.TriangleCount,
                 FitTolerance = tol,
                 SurfaceDeviation = deviation,
                 DecimateFromTriangles = decimationFrom,
                 DecimateDeviation = decimationDeviation,
                 ReconCoverage = recon.Coverage,
+                UsableFaceShare = usableFaceShare,
                 RegionFallbacks = regionFallbacks,
                 Warnings = warnings.Concat(read.Warnings).ToList(),
                 ArtifactStatus = artifact.Status.ToString(),
