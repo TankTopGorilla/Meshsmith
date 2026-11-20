@@ -347,3 +347,97 @@ would change the coordinates of the ~6 % that are not the problem, and would not
 **Consequence for the plan:** "bridge the seam / loosen the sew" stays dead. "Build the wire from mesh
 vertices" is demoted — measured to move nothing on the parts that fail. The live fix is to stop
 *emitting* the degenerate fitted face, and it fixes exactly the Body217-6 class.
+
+---
+
+## 8. The fix, measured
+
+Two changes, both in `ConversionPipeline.cs`, one commit each. **Neither touches recognition**: the
+`coverage=` column is byte-identical before and after on every part. Every gain below is in what
+*shipped*, which is what `delivered=` measures.
+
+**B1 — a 1-triangle region cannot carry a fitted face** (`MinTrianglesForFittedFace = 2`, with
+`AddFaceted(counted: false)` so `region_fallbacks` keeps counting only real losses). §7.3 is the
+mechanism: the 3-point loop arrives at `CurveFitter2d.FitLoop` as 4 points and the emitted wire
+doubles back on itself.
+
+**B2 — keep the analytic regions a failed seam did not blame.** When the analytic body will not sew,
+blame the regions whose faces own a free edge, re-facet only those, and keep the result **only if it
+is a valid closed solid**. Attribution is by edge-endpoint distance against the region's own mesh
+vertices — deliberately not `IsSame` (does not survive `BRepBuilderAPI_Sewing`) and not area (this
+wrapper's `BRepGProp.SurfaceProperties` binds to `LinearProperties` and returns the **perimeter**).
+
+### The before/after table
+
+Measured through the CLI, no `--decimate` (so no `decimating=` key exists in either column; every
+part here is far under `DecimateAbove = 200,000`). `free` is the sewer's own count from the warning
+line, `0` where it printed no warning.
+
+| part | kind before → after | faceted before → after | **delivered before → after** | tris/face before → after | usable before → after | valid before → after | free before → after |
+|---|---|---|---|---|---|---|---|
+| **Body217-6** | faceted_fallback → **prismatic** | 1512 → **392** | **0.0 % → 74.1 %** | 1.35 → **3.71** | 0.0 % → **91.8 %** | True → True | **4 → 0** |
+| **Ø200 wheel** | faceted_fallback → **prismatic** | 1340 → **572** | **0.0 % → 57.3 %** | 3.96 → **2.26** | 0.0 % → **68.6 %** | True → True | **24 → 0** |
+| clamp_body0 | faceted_fallback → faceted_fallback | 5076 → 5076 | 0.0 % → 0.0 % | 1.34 → 1.34 | 0.0 % → 0.0 % | True → True | 547 → 509 |
+| Body328-1 | faceted_fallback → faceted_fallback | 7914 → 7914 | 0.0 % → 0.0 % | 1.00 → 1.00 | 0.0 % → 0.0 % | False → False | 231 → 210 |
+| Body18-5 | faceted_fallback → faceted_fallback | 10012 → 10012 | 0.0 % → 0.0 % | 1.00 → 1.00 | 0.0 % → 0.0 % | False → False | 124 → 128 |
+| cylinder_r20_h30 | prismatic → prismatic | 0 → 0 | **100.0 % → 100.0 %** | 341.33 → 341.33 | 100 % → 100 % | True → True | 0 → 0 |
+| cone_r30_r10_h20 | prismatic → prismatic | 0 → 0 | **100.0 % → 100.0 %** | 341.33 → 341.33 | 100 % → 100 % | True → True | 0 → 0 |
+| washer_r30_r10_h10 | prismatic → prismatic | 0 → 0 | **100.0 % → 100.0 %** | 512.00 → 512.00 | 100 % → 100 % | True → True | 0 → 0 |
+
+**The three fixtures are byte-identical**: `faces=3 / 3 / 4`, `faceted=0`, `valid=True`,
+`artifact=verified`, and the same volume to three decimals (37698.691 / 27226.897 / 25132.461). The
+gate holds.
+
+### What each part actually did
+
+- **Body217-6 — fixed.** 36 of its 47 analytic regions were 1 triangle. Facetting exactly those
+  removes both self-touching faces, the body sews clean (`free 4 → 0`), and the analytic body ships:
+  `faceted 1512 → 392`, `delivered 0.0 % → 74.1 %`, `tris_per_face 1.35 → 3.71`. The 392 remaining
+  faceted triangles are the 11 legitimate 1-triangle regions plus the parts of the mesh that were
+  never recognised. Volume 35922.878 → 35966.223 (**+0.12 %** vs the faceted body — the fitted planes
+  now sit where they were fitted instead of where the facets were).
+- **Ø200 wheel — fixed, and this was not predicted.** §7.4 called it a gap case (`24 of 24` free
+  edges with no partner, p50 81 mm) and concluded the degenerate-region guard could not reach it —
+  which is true: it has **zero** 1-triangle regions. It fell to **B2** instead. The wheel is 29
+  regions; B1 had left 27 of them with a face, and keeping those 27 while faceting the 2 that owned
+  the free edges closes the body: `free 24 → 0`, `faceted 1340 → 572`, `delivered 0.0 % → 57.3 %`,
+  `kind` → `prismatic`, `artifact=verified`.
+  **Caveat, stated rather than buried:** `deviation` rises 0.060 → 0.151 mm (**0.9× → 2.3× tol**).
+  It is not a measurement artefact — the total surface area is identical in both states (214811.5),
+  so the analytic faces replace facets over the same area, and every kept face's own fit residual is
+  ≤ 0.91× tol. The excess is concentrated at the seam where the 2 faceted regions meet the 27
+  analytic ones. The old output had **zero** analytic geometry and so could not show it. This is a
+  real accuracy cost against the old file on this part, and a later task should look at it.
+- **clamp_body0 — unchanged, and that is the honest result.** B1 removes 38 free edges (547 → 509)
+  and B2 attempts the salvage, but the survivor is still not a valid closed solid, so the exact
+  faceted solid is exported exactly as before. §7.4 explains why: 468 of its 544 free edges have no
+  partner within `sewTol`, max gap **9.45 mm = 794× tol**. That is a crack in the geometry, not a
+  topology that can be re-shared. `faceted` stays 5076.
+- **Body328-1 — unchanged.** Free 231 → 210, still invalid, still exports facets. It also still
+  reports `artifact=mismatch`, which is a **different** defect (the written STEP does not re-import
+  to the same body) and is out of scope here.
+- **Body18-5 — unchanged, and slightly worse on free edges** (124 → 128). B1 facets 40 1-triangle
+  regions, which removes their degenerate faces but exposes 4 more free edges from regions that were
+  previously covered. `delivered` stays 0.0 % because the body still does not close. Net: no harm to
+  the output, no gain. 90 of its 124 free edges have no partner within `sewTol` (max 0.819 mm).
+
+### Timing — an observation, not a claim
+
+Body217-6 got **faster** because the discard path is no longer walked: `sewing 1.46 s → 0.53 s`,
+`total 2.88 s → 1.78 s`. The wheel got **slower** (`total 2.24 s → 3.61 s`) because B2 adds a salvage
+sew before the fallback it still has to do on the 2 blamed regions. clamp went 28.09 s → 32.15 s for
+the same reason, on a part that gains nothing. **The salvage costs one extra sew on every part that
+reaches it and only pays off when its survivor is valid.** On clamp and Body328 that is pure cost
+(≈ 4 s and ≈ 3 s). If that matters, the cheap guard is to skip the attempt when the blamed fraction
+is large — but that is a tuning decision, not part of this fix, and it is not measured.
+
+### What is still broken
+
+1. **clamp_body0 and Body328-1** — genuine gaps (9.45 mm and 1.03 mm) that no tolerance or topology
+   change closes. They need a mesh-repair or bridging strategy, which §5 measured as not working at
+   16× tol on the seam class it tested.
+2. **Body18-5** — mixed, and the probe's native `AccessViolationException` on this part makes it the
+   most expensive of the four to investigate.
+3. **`artifact=mismatch` on Body328-1 and Body18-5** — the written STEP does not re-import to the
+   same body. Independent of the seam, untouched here.
+4. **The wheel's 2.3× tol deviation** — new, caused by B2 keeping a body with a real crack in it.
