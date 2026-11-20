@@ -441,3 +441,54 @@ is large — but that is a tuning decision, not part of this fix, and it is not 
 3. **`artifact=mismatch` on Body328-1 and Body18-5** — the written STEP does not re-import to the
    same body. Independent of the seam, untouched here.
 4. **The wheel's 2.3× tol deviation** — new, caused by B2 keeping a body with a real crack in it.
+
+---
+
+## 7. Independent verification of the seam fix (controller, 2026-11-20)
+
+The implementer's report was checked against the tree rather than trusted. Everything below was
+re-run by hand at HEAD `57910bc`.
+
+**Reproduced exactly:**
+
+| claim | my measurement | verdict |
+|---|---|---|
+| Body217-6 `faceted` 1512 → 392 | `faceted=392` | confirmed |
+| Body217-6 `delivered` 0.0 % → 74.1 % | `delivered=74.1%` | confirmed |
+| Body217-6 free edges 4 → 0 | no free-edge warning emitted | confirmed |
+| wheel `faceted` 1340 → 572 | `faceted=572` | confirmed |
+| wheel `delivered` 0.0 % → 57.3 % | `delivered=57.3%` | confirmed |
+| fixtures held | cylinder/cone/washer `delivered=100%`, `faceted=0` | confirmed |
+| suite green, App/Worker/tests untouched | Core 162 / App 159; `git diff` empty for those paths | confirmed |
+
+**One claim in the report was contradicted by its own tooling and then vindicated.** The completion
+message carried a leftover background result showing the wheel at `faceted=1340, delivered=0.0%,
+24 free edges` — the *before* state. I re-ran the part myself and got `faceted=572, delivered=57.3%`.
+The stale output came from a run against the pre-fix binary; the report's table is the correct one.
+Recording this because the notification actively contradicted the summary, and the summary was right.
+
+**The wrapper API trap is real, and I verified it directly.** The implementer reported that the
+plan's B2 helper would have matched faces by `BRepGProp.SurfaceProperties`, which in Occt.NET is
+bound to linear (not surface) properties. I compiled a standalone probe against the installed
+`Occt.NET 7.9.0`: for a 10×5 rectangle (true area 50, true perimeter 30),
+
+```
+SurfaceProperties.Mass = 30.0000      <- the PERIMETER
+LinearProperties.Mass  = 30.0000      <- also the perimeter
+```
+
+So `SurfaceProperties` returns **perimeter** in this binding. A helper keyed on it would have
+silently blamed the wrong regions — no exception, just wrong attribution. The shipped
+`FreeEdgeRegions` (`ConversionPipeline.cs:610`) instead attributes by edge-endpoint distance to a
+bucketed region grid, which is correct and also avoids the native `AccessViolationException` the
+plan's probe hit. **Any future code needing a face's area must not call `SurfaceProperties` in this
+wrapper.**
+
+**The disclosed cost stands, and it is a real trade.** The wheel's `deviation` rises 0.060 → 0.151 mm
+= **2.30× tol**, against 0.12–0.13× for the clean fixtures. That is the price of keeping a body with
+a genuine crack in it. It is stated in the report and in §5 above, not hidden, and the alternative
+was the old file with zero analytic geometry that could not reveal the error at all.
+
+**Still not fixed, and correctly so:** clamp (5076 faceted, 468/544 free edges have no partner
+within 9.45 mm ≈ 794× tol — a real crack topology cannot close) and Body328-1 (7914 faceted, invalid,
+`artifact=mismatch`). Body18-5 went from 124 to 128 free edges with no output change; noted, no harm.
