@@ -116,6 +116,32 @@ public class DeliveredGeometryReportTests
         Assert.Equal(1.0, report.DeliveredCoverage);
     }
 
+    [Fact]
+    public void The_faces_json_summary_carries_the_delivered_numbers()
+    {
+        var doc = new Meshsmith.Core.Report.FacesDocument
+        {
+            Summary = new Meshsmith.Core.Report.Summary
+            {
+                Faces = 4, Triangles = 2048, FacetedTriangles = 0, ReconCoverage = 1.0,
+                UsableFaceShare = 1.0
+            }
+        };
+        string json = System.Text.Json.JsonSerializer.Serialize(doc).Replace(" ", "");
+        Assert.Contains("\"delivered_coverage\":1", json);
+        Assert.Contains("\"tris_per_face\":512", json);
+        Assert.Contains("\"usable_face_share\":1", json);
+
+        // An OLD faces.json (schema 1, no new keys) still deserialises, and derives 0 from 0/0
+        // rather than throwing or dividing by zero.
+        var old = System.Text.Json.JsonSerializer.Deserialize<Meshsmith.Core.Report.FacesDocument>(
+            "{\"schema\":1,\"summary\":{\"faces\":0,\"triangles\":0,\"faceted_triangles\":0}}");
+        Assert.NotNull(old);
+        Assert.Equal(0.0, old!.Summary.DeliveredCoverage);
+        Assert.Equal(0.0, old.Summary.TrianglesPerFace);
+        Assert.Equal(0.0, old.Summary.UsableFaceShare);
+    }
+
     // ---- helpers ---------------------------------------------------------------
 
     private static string Run(string exe, string input, string output)

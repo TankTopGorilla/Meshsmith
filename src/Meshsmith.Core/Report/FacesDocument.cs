@@ -60,6 +60,22 @@ public sealed class Summary
     [JsonPropertyName("region_fallbacks")] public int RegionFallbacks { get; set; }
     [JsonPropertyName("edges")] public int Edges { get; set; }
 
+    // The delivered numbers. Additive, like the R3/R4 keys above: a faces.json written before them
+    // still deserialises, and the derived pair recomputes to 0 from 0/0 instead of dividing by zero.
+    /// <summary>Share of triangles that reached the STEP as analytic surface - the complement of
+    /// faceted_triangles/triangles. Derived, so it can never disagree with the counts beside it.</summary>
+    [JsonPropertyName("delivered_coverage")]
+    public double DeliveredCoverage => Triangles == 0 ? 0 : 1.0 - (double)FacetedTriangles / Triangles;
+
+    /// <summary>Input triangles per delivered face. ~1 means every triangle got its own face.</summary>
+    [JsonPropertyName("tris_per_face")]
+    public double TrianglesPerFace => Faces == 0 ? 0 : (double)Triangles / Faces;
+
+    /// <summary>Share of AREA in faces of at least 16 source triangles. Faces carry their own
+    /// source_triangles, so a reader can recompute this from the "faces" array in this same file.
+    /// Stored because this type has no per-face list (that lives on FacesDocument).</summary>
+    [JsonPropertyName("usable_face_share")] public double UsableFaceShare { get; set; }
+
     // R4: present only when a decimation ran, 0 otherwise - the R3 rule, so every faces.json written
     // before decimation existed still deserialises.
     [JsonPropertyName("decimate_from_triangles")] public int DecimateFromTriangles { get; set; }

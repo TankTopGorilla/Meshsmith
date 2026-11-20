@@ -407,6 +407,7 @@ public static class ConversionPipeline
                 ReconCoverage = recon.Coverage,
                 RegionFallbacks = regionFallbacks,
                 Edges = CountEdges(sewed.Shape),
+                UsableFaceShare = usableFaceShare,
                 DecimateFromTriangles = decimationFrom,
                 DecimateDeviation = decimationDeviation
             }
