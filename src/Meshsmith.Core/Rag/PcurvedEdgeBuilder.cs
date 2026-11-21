@@ -22,6 +22,19 @@ namespace Meshsmith.Core.Rag;
 /// </summary>
 public static class PcurvedEdgeBuilder
 {
+    /// <summary>
+    /// Tolerance handed to <c>BRepLib.BuildCurves3d</c>. It is NOT optional: the default overload
+    /// re-derives the 3D curve from the pcurve by approximation and lands **1.475e-6** off on an
+    /// r=20 circle - 15x looser than the 1e-7 sew this whole feature exists to reach, so a body of
+    /// such edges cannot close at 1e-7 no matter how the faces are arranged. Measured on the same
+    /// half-arc:
+    ///     default    radial error 1.475e-6
+    ///     1e-7       radial error 6.052e-9
+    ///     1e-9       radial error 5.891e-10
+    /// 1e-9 leaves three decades of headroom under the sew tolerance.
+    /// </summary>
+    public const double CurveTolerance = 1e-9;
+
     /// <summary>An edge on <paramref name="surface"/> between two parameters of an exact 3D curve.</summary>
     public static TopoDS_Edge EdgeOn(Geom_Surface surface, Geom_Curve curve, double t0, double t1)
     {
@@ -67,7 +80,9 @@ public static class PcurvedEdgeBuilder
 
         // Mandatory (fact 12): a pcurve-only edge has no 3D curve, and BRep_Tool.Curve then reports
         // a [0,0] span with empty endpoints - which downstream topology walks read as degenerate.
-        BRepLib.BuildCurves3d(wire.Wire);
+        // The tolerance is mandatory too: the default overload approximates and is 1.475e-6 off,
+        // which is looser than the sew this feature targets. See CurveTolerance.
+        BRepLib.BuildCurves3d(wire.Wire, CurveTolerance);
 
         if (!wire.IsDone)
             throw new InvalidOperationException($"band wire failed: {wire.Error}");

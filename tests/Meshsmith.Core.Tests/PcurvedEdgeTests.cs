@@ -103,4 +103,45 @@ public class PcurvedEdgeTests
         Assert.Equal(0.0, end.Y, 6);
         Assert.Equal(0.0, end.Z, 6);
     }
+
+    [Fact]
+    public void A_band_wire_rebuilt_3d_curves_are_tighter_than_the_sew_tolerance()
+    {
+        // THE CROSS-PHASE DEFECT THIS PINS. BRepLib.BuildCurves3d's DEFAULT overload re-derives the
+        // 3D curve from the pcurve by approximation and lands 1.475e-6 off an r=20 circle - 15x
+        // looser than the 1e-7 sew this feature exists to reach. A body built from such edges cannot
+        // close at 1e-7 however its faces are arranged. Measured on an exact half-arc:
+        //     default -> radial max 1.475e-6
+        //     1e-7    -> radial max 6.052e-9
+        //     1e-9    -> radial max 5.891e-10
+        // BandWire must therefore pass CurveTolerance. This test fails if it reverts to the default.
+        var cyl = Cylinder();
+        var wire = PcurvedEdgeBuilder.BandWire(cyl, u0: 0, u1: Math.PI, v0: 0, v1: 10);
+
+        int examined = 0;
+        var ex = new TopExp_Explorer(wire, TopAbs_ShapeEnum.TopAbs_EDGE);
+        while (ex.More)
+        {
+            var edge = (TopoDS_Edge)ex.Current;
+            var c3 = BRep_Tool.Curve(edge, out double f, out double l);
+            if (c3 is not null && l > f)
+            {
+                // Every point of a cylinder band edge lies ON the r=20 cylinder.
+                for (int k = 0; k <= 16; k++)
+                {
+                    double t = f + (l - f) * k / 16.0;
+                    var p = c3.Value(t);
+                    double radial = Math.Abs(Math.Sqrt(p.X * p.X + p.Y * p.Y) - 20.0);
+                    Assert.True(radial <= 1e-8,
+                        $"edge {examined} departs from the r=20 cylinder by {radial:E3} at sample {k} - " +
+                        "looser than 1e-8, so BuildCurves3d ran without CurveTolerance " +
+                        $"(the default overload measures 1.475e-6). Examined {examined} edges.");
+                }
+                examined++;
+            }
+            ex.Next();   // unconditional: a continue that skips this is an infinite native loop
+        }
+
+        Assert.True(examined >= 4, $"only {examined} band edges carried a 3D curve; expected 4");
+    }
 }
