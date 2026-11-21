@@ -1,3 +1,4 @@
+using System.Globalization;
 using Occt;
 
 namespace Meshsmith.Core.Export;
@@ -57,6 +58,62 @@ public static class ArtifactVerifier
             faces, solids, volume, delta, valid,
             (problems.Count == 0 ? "ok" : string.Join("; ", problems)) + regrouped);
     }
+
+    /// <summary>
+    /// What the file contains when the body is an OPEN analytic shell.
+    ///
+    /// <para>Area, never volume: an open body's volume is not merely wrong, it is SIGN-UNSTABLE across
+    /// a round trip (measured on the salvaged Body11 body: +10015.24 in memory, -11575.65 read back),
+    /// so a volume comparison rejects every open shell. Area survives the same trip.</para>
+    ///
+    /// <para>The area is read from <see cref="TopoDS_Shape.Area"/>, not from
+    /// <c>BRepGProp.SurfaceProperties</c>: on this binding (Occt.NET 7.9.0) SurfaceProperties returns
+    /// the PERIMETER - it agrees with LinearProperties to the digit, measured at 4.0 against an area of
+    /// 1.0 on a unit quad. BRepTests.cs:46 and ConversionPipeline.cs:645 record the same trap.</para>
+    ///
+    /// <para>The solid check is deliberately not part of the verdict: an open shell is expected to fail
+    /// it, and that is what the caller opted into by choosing this method.</para>
+    /// </summary>
+    public static ArtifactCheck VerifySurfaceModel(string path, int expectedFaces, double expectedArea)
+    {
+        TopoDS_Shape shape;
+        try
+        {
+            if (!TryRead(path, out shape))
+                return new ArtifactCheck(ArtifactStatus.Mismatch, 0, 0, 0, 0, false,
+                    "the file contains no transferable shape");
+        }
+        catch (Exception ex)
+        {
+            return new ArtifactCheck(ArtifactStatus.Mismatch, 0, 0, 0, 0, false,
+                $"could not read the file back: {ex.Message}");
+        }
+
+        int faces = Count(shape, TopAbs_ShapeEnum.TopAbs_FACE);
+        int solids = Count(shape, TopAbs_ShapeEnum.TopAbs_SOLID);
+        double area = shape.Area;
+        bool valid = new BRepCheck_Analyzer(shape).IsValid();
+
+        double delta = expectedArea > 1e-9
+            ? Math.Abs(area - expectedArea) / expectedArea * 100
+            : Math.Abs(area) > 1e-9 ? 100 : 0;
+
+        var problems = new List<string>();
+        if (faces != expectedFaces)
+            problems.Add($"faces {faces} but the body had {expectedFaces}");
+        if (delta > VolumeTolerancePercent)
+            problems.Add(Format($"area {area:F3} but the body was {expectedArea:F3} ({delta:F2} %)"));
+
+        return new ArtifactCheck(
+            problems.Count == 0 ? ArtifactStatus.Verified : ArtifactStatus.Mismatch,
+            faces, solids, 0, delta, valid,
+            problems.Count == 0
+                ? Format($"ok (open shell: area matched to {delta:F4} %, volume not compared, solid check not required)")
+                : string.Join("; ", problems));
+    }
+
+    /// <summary>This box is tr-TR, where an interpolated ":F3" emits a decimal comma.</summary>
+    private static string Format(FormattableString s) => s.ToString(CultureInfo.InvariantCulture);
 
     private static bool TryRead(string path, out TopoDS_Shape shape)
     {
