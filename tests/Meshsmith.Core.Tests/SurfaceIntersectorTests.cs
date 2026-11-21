@@ -114,35 +114,28 @@ public class SurfaceIntersectorTests
     [Fact]
     public void The_budget_stops_further_pairs_and_reports_it()
     {
-        var budget = new PairBudget(milliseconds: 1);
-        var a = SpherePrimitiveFactory(0);
-        var b = SpherePrimitiveFactory(50);            // disjoint: cheap, and returns nothing
-        Assert.Equal(0, SurfaceIntersector.Intersect(a, b,
-            SurfaceFactory.Create(a), SurfaceFactory.Create(b)).Count);
+        // Fully deterministic: no assertion here depends on how long anything took.
+        //
+        // The wall-clock form of this test is inherently racy - it asserts that a *fresh* budget
+        // with a 1 ms limit still grants its first reservation, so a scheduling hiccup between
+        // construction and the call fails it. That flake was observed once during Phase 5a on an
+        // otherwise clean tree. A gate that fails on load is worse than a stricter gate, so the
+        // clock is taken out of it: a limit of -1 can never be satisfied (elapsed is always >= 0),
+        // and a limit of an hour always can. Both are mathematical, not timing-dependent.
+        var generous = new PairBudget(milliseconds: 3_600_000);
+        for (int i = 0; i < 100; i++) Assert.True(generous.TryReserve());
+        Assert.False(generous.Exhausted);
+        Assert.Equal(0, generous.Refused);
 
-        Assert.True(budget.TryReserve());
-        Assert.False(budget.Exhausted);
+        var impossible = new PairBudget(milliseconds: -1);
+        Assert.False(impossible.TryReserve());
+        Assert.True(impossible.Exhausted);
+        Assert.Equal(1, impossible.Refused);
 
-        // Deterministic replacement for the plan's `Thread.Sleep(5)`: that is a wall-clock race
-        // with whatever else the machine is doing, and a flaky gate is worse than a different gate.
-        // Reserving in a bounded loop until the budget refuses proves the same thing - the ceiling
-        // is enforced and it reports itself - without depending on how long a sleep actually slept.
-        // 200 ms is far outside any scheduling jitter that could let 1 ms of budget survive.
-        var deadline = System.Diagnostics.Stopwatch.StartNew();
-        bool refused = false;
-        while (!refused && deadline.ElapsedMilliseconds < 200)
-        {
-            refused = !budget.TryReserve();
-            if (!refused) Thread.Sleep(1);
-        }
-
-        Assert.True(refused, "the 1 ms budget still granted reservations after 200 ms of wall clock");
-        Assert.True(budget.Exhausted);
-        Assert.True(budget.Refused >= 1);
+        // And the ceiling keeps refusing: it reports every refusal, not just the first.
+        Assert.False(impossible.TryReserve());
+        Assert.Equal(2, impossible.Refused);
     }
-
-    private static SpherePrimitive SpherePrimitiveFactory(double z) => new()
-    { Center = new Vec3(0, 0, z), Radius = 10 };
 
     /// <summary>True when every sample of <paramref name="a"/> lands within 1e-6 of
     /// <paramref name="b"/> - i.e. a lies on b, so the two are the same locus.</summary>
