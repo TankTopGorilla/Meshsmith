@@ -65,8 +65,9 @@ Same answer on both parts, so this is not a Body328-1 quirk.
 The first run of Test F reported **"blamed regions = 2"** for Body328-1, where Test C had found
 **20**. That gap was mine, not the geometry's:
 
-- Test F passed `unify: false` while the pipeline passes `unify: !closedFaces` (on). Rebuilding with
-  `unify: true` changed nothing in the conclusion.
+- Test F passed `unify: false` while the pipeline passes `unify: !closedFaces` (on). Re-running with
+  `unify: true` produced **identical numbers** — 231 → 213 free edges, 7.8 %, `blamedRegions=2`,
+  `valid=False` in both states. So the unify flag is not what makes the counts thin; the mapping is.
 - The real problem: my sewn-face → built-face mapping uses nearest face centroid, and after
   `UnifySameDomain` rebuilds faces that mapping silently fails. Instrumenting it showed
   **130 of the 231 free-edge face references had no built partner.**
