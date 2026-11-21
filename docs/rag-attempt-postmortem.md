@@ -3,7 +3,10 @@
 **Verdict: FAILED as a quality programme.** The mechanism was built, proven, and delivered
 **zero improvement in delivered coverage on every part tested.** It ships disabled.
 
-**Date:** 2026-11-21 · **Tree:** `f2c8b60` → `a492757` · **Suite:** 162 → 186 (all green)
+**Date:** 2026-11-21 · **Tree:** `f2c8b60` → `eaa2056` (clean) · **Suite:** Core 162 → 186, App 159 → 159
+— **Core 186/186 and App 159/159, both green, verified by a full `dotnet test Meshsmith.slnx` on the
+final tree.** No pre-existing test was modified, skipped or deleted; the App suite's unchanged count
+is the evidence that nothing outside `Meshsmith.Core` moved.
 **Scale:** 19 commits, 2,494 lines added / 8 removed across 23 files, 7 phases, 24 new tests in
 7 new test files, every phase mutation-gated.
 
@@ -184,6 +187,16 @@ Ordered by measured leverage, not by interest.
 behaviour: verified by driving five fixtures through the pre-change and post-change CLI with the
 flag off — `faces=` lines identical, and STEP files differing only in the `FILE_NAME` timestamp
 (SHA-256 identical with that line filtered).
+
+**Final gate, run on `eaa2056`:** `dotnet test Meshsmith.slnx` →
+
+```
+Passed!  - Failed: 0, Passed: 159, Skipped: 0, Total: 159  - Meshsmith.App.Tests.dll
+Passed!  - Failed: 0, Passed: 186, Skipped: 0, Total: 186  - Meshsmith.Core.Tests.dll
+```
+
+App is 159 before and after — the untouched project is the control that says the flag-off path
+really did not change behaviour.
 
 New code: `src/Meshsmith.Core/Rag/` (8 files, 1,307 lines), 24 tests across 7 test files, plus
 `docs/rag-fit-extend-intersect-findings.md` (16 measured facts about the OCCT binding) and
