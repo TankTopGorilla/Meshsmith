@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows7.0</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>IntsProbe</AssemblyName>
+    <NoWarn>$(NoWarn);SYSLIB0044;CA1416</NoWarn>
+    <!-- docs/probes holds many standalone probe sources; do not glob them all into this probe. -->
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="ints_probe.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Direct reference (not just via the ProjectReference) so the package's build/ targets copy
+         the OCCT natives into bin/occt/x64. Transitively they are not imported. -->
+    <PackageReference Include="Occt.NET" Version="7.9.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="C:/Users/Berke/Desktop/Meshsmith/src/Meshsmith.Core/Meshsmith.Core.csproj" />
+  </ItemGroup>
+</Project>
