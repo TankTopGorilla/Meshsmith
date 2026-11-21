@@ -1,0 +1,49 @@
+# RAG fit-extend-intersect — measured findings
+
+> Measured 2026-11-21 from `f2c8b60`. Reproduce with `dotnet run --project docs/probes/IntsProbe.csproj`.
+> Facts 10-14 are traps: read them before writing face-construction code.
+
+## The binding's real capabilities — measured, not assumed
+
+Each of these was verified by reflection over
+`~/.nuget/packages/occt.net/7.9.0/lib/net8.0-windows7.0/x64/Occt.NET.dll` and by running code.
+**Read this table before writing a line: three of the items are traps that cost the whole feature if
+missed.**
+
+| # | Fact | Evidence |
+|---|---|---|
+| 1 | `GeomAPI_IntSS` **exists**: `new GeomAPI_IntSS(Geom_Surface, Geom_Surface, double)`, `.IsDone`, `.NbLines`, `.Line(int)` (1-based) | compiled and ran |
+| 2 | It returns **`Geom_BezierCurve`**, never `Geom_Circle` — exact (radial error **3.553e-15** over 200 samples) but not analytic | probe A |
+| 3 | **No extension step is needed.** `IntSS` intersects the *infinite* analytic surfaces, so "slightly extended" is free | plane at z=5 cut a cylinder that spans 0..10 |
+| 4 | `IntSS(a,b)` ≡ `IntSS(b,a)`: identical spans, **0.000e+00** point-set distance over 16×64 samples | probe A |
+| 5 | Zero intersections is **not an error**: parallel planes → `IsDone=True, NbLines=0`; coincident planes → `0`; sphere×cylinder that miss → `0` | probe C, D |
+| 6 | `IntSS(cyl, cyl)` returns **3** lines where 2 curves exist — one closed + two open duplicates, all on both surfaces to 2e-9 → **a dedupe filter is mandatory** | probe B |
+| 7 | **`BRepBuilderAPI_MakeEdge` has NO two-pcurve constructor** in this binding. Edges cannot be shared between two faces; the body must be **sewn**. | reflection: 5-arg `(Geom2d_Curve, Geom_Surface, Geom2d_Curve, Geom_Surface, …)` ABSENT |
+| 8 | **TRAP:** `GeomProjLib.Curve2d(c, t0, t1, s)` returns the pcurve over the **FULL** curve span — its `FirstParameter`/`LastParameter` are *not* `t0..t1`. Trimming at the pcurve's own parameters yields the whole curve. | probe: asked for `(0, π)`, reported `[0, 6.2832]` |
+| 9 | `Value(t)` on that pcurve **shares the 3D curve's parameter domain** (u=t verified at 9 sample points), so the correct trim is the **original** `t0..t1` | probe 11 |
+| 10 | **`MakeFace(surface, wire)` DOES trim a curved surface** — a quarter cylinder band came out **628.3185** vs the exact `π·20·10 = 628.3185` | probe 16(a) |
+| 11 | …but **only if every wire edge carries a pcurve on that same surface.** Plain 3D seam lines (`MakeEdge(gp_Pnt, gp_Pnt)`) give **area 0.0000, valid=False** | probe 6, probe 10 |
+| 12 | `MakeEdge(2dCurve, surface, t0, t1)` builds an edge with **no 3D curve** — `BRepLib.Curve(edge, …)` returns span `[0,0]`. **`BRepLib.BuildCurves3d(wire)` is required.** | probe 11 |
+| 13 | `MakeFace(existingFace, wire)` (trim-by-wire) returns **area 0** — do not use it | probe 12 |
+| 14 | **`BRepAlgoAPI_Splitter` is unusable**: `SetArguments`/`SetTools` don't exist (they are properties `Arguments`/`Tools`), and with those `Build()` returns `IsDone=False` and `.Shape` throws `NullReferenceException` | probe 16(b) |
+| 15 | End-to-end **`free=0, shells=1, valid=True` at sew tolerance `1e-7`** (vs the pipeline's `max(2·tol, 1e-3)`) | probe 18 |
+| 16 | `NativeLoader.Configure()` must be called from a method that touches **no Occt types** — violating it reproduces the repo's own `FileNotFoundException` | probe 1 failed exactly this way |
+
+**Cost per pair** (200 reps, warmed): plane×plane 0.003 ms · plane×cyl 0.006 · plane×sphere 0.009 ·
+cyl×sphere 0.004 · cyl×torus 0.054 · cyl×cyl 3.15 · **plane×torus 3.73** · **torus×torus 184**.
+A 300-pair part is ~15 ms — except torus×torus, which is the one pair needing a budget.
+
+## Raw probe output
+
+`dotnet run --project docs/probes/IntsProbe.csproj -v q`, from `f2c8b60`:
+
+```
+1) IsDone=True NbLines=1 type=Geom_BezierCurve radialError=3.553E-015
+2) symmetryWorst=0.000E+000 (0 means one call per pair)
+3) parallel IsDone=True NbLines=0 | coincident IsDone=True NbLines=0
+4) cycNbLines=3 (2 curves exist -> dedupe required)
+5) Curve2d asked (0,pi) reported=[0.0000,6.2832] (trim at the ORIGINAL t0..t1, not this)
+6) quarterBand IsDone=True area=628.3185 (exact 628.3185)
+```
+
+Lines 1-5 are facts 1, 4, 5, 6 and 8 respectively; line 6 is facts 10-12 in one shot.
