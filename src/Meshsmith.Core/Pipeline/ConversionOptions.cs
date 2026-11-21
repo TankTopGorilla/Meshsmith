@@ -58,6 +58,24 @@ public sealed class ConversionOptions
     /// <summary>Which segmenter turns the mesh into regions.</summary>
     public SegmenterKind Segmenter { get; init; } = SegmenterKind.Flood;
 
+    /// <summary>
+    /// Build each analytic face from the exact intersection of its neighbours' surfaces instead of
+    /// from the mesh boundary. Off by default and byte-identical when off, so it is the rollback
+    /// lever as well as the feature switch - the same contract <see cref="Segmenter"/> has.
+    ///
+    /// On, a region whose analytic neighbours clip cleanly gets an exact face and the body sews at
+    /// <see cref="Rag.RagBuilder.SewTolerance"/> instead of <c>max(2*tol, 1e-3)</c>. Any region
+    /// that cannot be assembled falls back to the mesh-boundary path individually, so the flag can
+    /// never make a part worse than it is today.
+    /// </summary>
+    public bool RagTrim { get; init; }
+
+    /// <summary>Wall-clock ceiling for the pairwise intersection stage, in milliseconds. Measured
+    /// costs span 0.003 ms (plane x plane) to 184 ms (torus x torus), so a face-count limit would
+    /// be blind to the one pair that matters. Pairs the budget refuses keep the mesh-boundary
+    /// faces; the report names how many.</summary>
+    public double RagBudgetMilliseconds { get; init; } = 5_000;
+
     public Action<string, double>? Progress { get; init; }
 }
 

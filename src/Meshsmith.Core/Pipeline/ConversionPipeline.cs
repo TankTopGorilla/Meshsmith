@@ -128,18 +128,32 @@ public static class ConversionPipeline
         if (regions.Count == 0) throw new InvalidOperationException("no regions recognised");
         var recon = RecognitionStats.Compute(mesh, regions);
 
+        // Moved up from the face-building block below: the RAG pass reads it. MeshTopology.Build is a
+        // pure function of the mesh and nothing between here and its old position touches the mesh,
+        // so this is the same statement slightly earlier, not a different one.
+        var topo = MeshTopology.Build(mesh);
+
         options.Progress?.Invoke("building", 0.55);
         var faces = new List<TopoDS_Face>(regions.Count);
         var faceRecords = new List<FaceRecord>(regions.Count);
         var regionFaces = new List<TopoDS_Face>?[regions.Count];   // null => this region is faceted
         var triangleRegion = Enumerable.Repeat(-1, mesh.TriangleCount).ToArray();   // index into regions
         var triangleFace = Enumerable.Repeat(-1, mesh.TriangleCount).ToArray();     // id in faces.json
-        var topo = MeshTopology.Build(mesh);
 
         // The reader's own warnings travel in ImportWarnings: they are about the input file (a unit
         // assumption changes every number downstream), and keeping the two lists apart is what stops
         // the CLI printing each one twice.
         var warnings = new List<string>();
+
+        // The RAG pass is a face PRODUCER, not a replacement: it either hands back faces for a
+        // region or says nothing about it. Everything below is unchanged for regions it skips.
+        // `options.RagTrim` is the ONLY gate, exactly as Segmenter is: off, ragPlan is null, every
+        // branch below that reads it is dead, and the run issues the identical calls it issued before
+        // the flag existed.
+        var ragPlan = options.RagTrim
+            ? Rag.RagBuilder.Build(mesh, topo, regions, tol, options.RagBudgetMilliseconds, cancellationToken)
+            : null;
+        if (ragPlan?.Describe() is { } ragNote) warnings.Add(ragNote);
 
         var health = MeshHealth.Measure(mesh, topo);
         if (!health.IsWatertight)
@@ -215,6 +229,18 @@ public static class ConversionPipeline
 
             int faceId = faceRecords.Count;
 
+            // Prefer the exact-intersection faces when the RAG pass produced them. `ragPlan` is null
+            // unless the flag is on, so this branch is dead on a flag-off conversion.
+            if (ragPlan is not null && ragPlan.Faces.TryGetValue(id, out var ragFaces))
+            {
+                int ragFaceId = faceRecords.Count;
+                faces.AddRange(ragFaces);
+                regionFaces[id] = ragFaces;
+                foreach (int t in region.Triangles) triangleFace[t] = ragFaceId;
+                faceRecords.Add(Record(ragFaceId, region, mesh));
+                continue;
+            }
+
             try
             {
                 var surface = SurfaceFactory.Create(region.Primitive);
@@ -271,7 +297,21 @@ public static class ConversionPipeline
 
         Mark("building");
         options.Progress?.Invoke("sewing", 0.75);
-        var sewTol = Math.Max(2 * tol, 1e-3);
+        // A body of exact-intersection faces is coincident at the seams by construction, so it
+        // closes at Precision::Confusion. A body of mesh-boundary faces still needs the tolerance
+        // its fit residual demands. Measured: 1e-7 closes the former; 1e-3 is what the latter needs.
+        //
+        // The condition is ALL analytic regions assembled, not merely one: a body that is part exact
+        // and part mesh-boundary cannot close at 1e-7, because the mesh faces are trimmed to their
+        // fit residual (up to 0.017 on a 64-segment washer) and can never meet an exact band that
+        // tightly. Measured on WriteWasher(30,10,10,64): 1 of 3 regions assembles, `> 0` picks 1e-7,
+        // and the body sews to 136 free edges and falls back to fully faceted - DeliveredCoverage
+        // 0.75 -> 0.00, i.e. the flag made the part worse, which its whole contract forbids.
+        var ragBody = ragPlan is not null && ragPlan.AssembledRegions > 0
+                      && ragPlan.AssembledRegions == ragPlan.AnalyticRegions;
+        var sewTol = ragBody
+            ? Rag.RagBuilder.SewTolerance
+            : Math.Max(2 * tol, 1e-3);
         var sewed = SolidBuilder.SewRobust(faces, sewTol, unify: !closedFaces);
 
         if (!sewed.IsValid)
