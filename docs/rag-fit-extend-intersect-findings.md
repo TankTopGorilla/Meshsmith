@@ -56,3 +56,37 @@ A 300-pair part is ~15 ms — except torus×torus, which is the one pair needing
 ```
 
 Lines 1-5 are facts 1, 4, 5, 6 and 8 respectively; line 6 is facts 10-12 in one shot.
+
+## Execution outcome (2026-11-21) — what running the whole program actually produced
+
+Nineteen commits, 2,460 lines, suite 162 → 186. Every phase was mutation-gated, and **the mutations
+found a real test defect in three of the five phases that had one.**
+
+**The plan's own measured facts were wrong five times, each corrected by compiling or running:**
+
+| plan claim | measured reality |
+|---|---|
+| fact 6: `IntSS(cyl,cyl)` returns duplicates | 3 lines for 3 **distinct** loci (`x=+20` split into two half-arcs) |
+| `Geom_Curve.IsClosed` is trustworthy | **systematic false negative** — `False` on a real circle (ends 4.9e-15 apart) |
+| fact 8: the pcurve *wrapper* carries the trim | the **arguments** carry it; the wrapper is inert (`MakeEdge` re-trims) |
+| `readonly` assignable from a shared `Build` | **CS0191** — not allowed; fields must drop `readonly` |
+| a 5,000 ms budget never fires | fires on `clamp_body0`; the pass costs **163 s** unbounded |
+| `BuildCurves3d` with no tolerance is fine | default overload approximates at **1.475e-6** — 15× looser than the 1e-7 sew |
+
+**Two of those were cross-phase defects that would have silently broken later work:** the
+`BuildCurves3d` tolerance made Phase 5b's gate unpassable, and it was a latent bug in already-
+committed Phase 4 code.
+
+**The feature ships OFF, on measured grounds** — see `docs/rag-phase7-measurement.md`. Delivered
+coverage does not move on any part, because `clamp_body0` reaches only 47.5 % of its area as
+analytic regions before the RAG pass runs, and 56 of its 206 RAG nodes have no analytic neighbour.
+Where it does apply, the geometry is slightly better (washer radius 29.999749 exact vs 30.000000327
+fitted; deviation −11 %), but it costs more time than it saves (cube 0.58 s → 6.53 s).
+
+**What this program proved, positively:** `GeomAPI_IntSS` → clipped arcs → pcurved edges → trimmed
+face → a body that sews closed at **1e-7** with `FreeEdges == 0`, exact area and exact volume. That
+was the plan's open question and it is now answered yes, with a test that fails on the specific
+planning bug (band area 936.637 instead of 1256.637).
+
+**What it disproved:** that better assembly can raise delivered coverage when recognition is the
+ceiling. That is the same conclusion `quality-research-report.md` §4 reached from the other side.
