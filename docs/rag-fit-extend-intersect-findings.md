@@ -1,7 +1,13 @@
 # RAG fit-extend-intersect — measured findings
 
-> Measured 2026-11-21 from `f2c8b60`. Reproduce with `dotnet run --project docs/probes/IntsProbe.csproj`.
-> Facts 10-14 are traps: read them before writing face-construction code.
+> Measured 2026-11-21 from `f2c8b60`. Facts 10-14 are traps: read them before writing face-construction code.
+>
+> **Reproducibility, stated honestly.** `dotnet run --project docs/probes/IntsProbe.csproj`
+> reproduces facts **1, 4, 5, 6, 8** (lines 1-5) and facts **10, 11, 12** (line 6). The other rows
+> were measured by throwaway probes during the planning session and are **not** in the tree — the
+> `Evidence` column says which. Treat an unreproduced row as a strong lead to re-measure, not as a
+> proven fact: facts 3, 7, 9, 13, 14, 15 and 16 are all one small probe away, and fact 14 in
+> particular (`BRepAlgoAPI_Splitter` unusable) is the kind of claim that costs a day if wrong.
 
 ## The binding's real capabilities — measured, not assumed
 
