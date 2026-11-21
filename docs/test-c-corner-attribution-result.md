@@ -102,7 +102,14 @@ Concretely:
    the blamed regions are 70.8 % sharp-bounded against a 24.9 % baseline. That is a clean signal.
 2. **Body328-1 / Body18-5 need a different diagnosis.** Their blamed regions are gently bounded, so the
    question becomes why an 18.7 mm part is being fitted at 0.0037 mm — the absolute tolerance, not the
-   corner policy. The tolerance-policy item already queued as **P1-T1** targets exactly this.
+   corner policy.
+
+   > **REFUTED 2026-11-21 by Test D** (`docs/test-d-tolerance-sweep-result.md`). The tolerance sweep on
+   > Body328-1 gives **0.0 % delivered at 1×, 2×, 4× and 8×** while runtime grows **9.8×**
+   > (54.8 s → 539.2 s). The part is completely insensitive to fit tolerance, so the tolerance policy is
+   > **not** its fix. Four mechanisms are now ruled out for this part: resolution, mesh defects, corner
+   > sharpness, and tolerance. What remains is the fitted face's own boundary — see Test D §"What is
+   > actually known about Body328-1".
 3. **Do not treat "free edges" as one defect** in any future report. Splitting by part revealed two
    mechanisms; a single aggregate number would have averaged them into noise.
 
