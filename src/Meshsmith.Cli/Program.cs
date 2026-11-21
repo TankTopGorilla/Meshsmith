@@ -33,6 +33,7 @@ internal static class Program
         Console.Error.WriteLine("       meshsmith convert <file.stl> [-o out.step] [--iges out.igs] [--faces report.json]");
         Console.Error.WriteLine("                        [--verify]   read the export back even for a big body (slow)");
         Console.Error.WriteLine("                        [--segmenter flood|ransac]   region producer (default flood)");
+        Console.Error.WriteLine("                        [--rag]      build faces from exact surface intersections (off by default)");
         Console.Error.WriteLine("                        [--quiet]    no live progress lines on stdout (results unchanged)");
         return 2;
     }
@@ -43,6 +44,7 @@ internal static class Program
         string? output = null, report = null, iges = null;
         bool verifyAll = false;
         bool decimate = false;
+        bool rag = false;
         bool quiet = false;
         int decimateTarget = 60_000;
         var segmenter = Meshsmith.Core.Pipeline.SegmenterKind.Flood;
@@ -60,6 +62,7 @@ internal static class Program
                     case "--faces" when i + 1 < args.Length: report = args[++i]; break;
                     case "--verify": verifyAll = true; break;
                     case "--decimate": decimate = true; break;
+                    case "--rag": rag = true; break;
                     case "--quiet": quiet = true; break;
                     case "--decimate-target" when i + 1 < args.Length:
                         decimateTarget = int.Parse(args[++i], System.Globalization.CultureInfo.InvariantCulture);
@@ -127,6 +130,7 @@ internal static class Program
                     ForceDecimate = decimate,
                     DecimateTarget = decimateTarget,
                     Segmenter = segmenter,
+                    RagTrim = rag,
                     Progress = ShowStage,
                     ByteProgress = new SynchronousProgress(ShowBytes)
                 });
