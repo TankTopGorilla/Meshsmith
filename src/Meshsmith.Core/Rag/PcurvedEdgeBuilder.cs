@@ -6,10 +6,15 @@ namespace Meshsmith.Core.Rag;
 /// The only measured-correct way to put an exact intersection curve onto a face in this binding.
 /// Two facts drive every line:
 ///
-/// 1. GeomProjLib.Curve2d ignores the (t0, t1) it is given and returns the pcurve over the FULL
-///    curve span - its own FirstParameter/LastParameter are that full span. The pcurve shares the
-///    3D curve's parameter domain, so the trim must use the ORIGINAL t0..t1. Trimming at the
-///    pcurve's reported range produces the whole curve and silently gives the wrong face.
+/// 1. THE ARGUMENTS CARRY THE TRIM, not the wrapper. GeomProjLib.Curve2d ignores the (t0, t1) it is
+///    given and returns the pcurve over the FULL curve span, so its own FirstParameter/
+///    LastParameter are that full span and must never be used as the trim. The pcurve shares the
+///    3D curve's parameter domain, so the trim is the ORIGINAL t0..t1.
+///    Measured subtlety: BRepBuilderAPI_MakeEdge(pcurve, surface, p1, p2) RE-TRIMS the basis to
+///    (p1, p2), so a Geom2d_TrimmedCurve wrapper around it is inert - wrapper spans of 2*pi, pi,
+///    pi/2 and bare all store an identical pcurve when the arguments agree. So the danger is not a
+///    mismatched wrapper; it is passing pcurve.FirstParameter/LastParameter AS the arguments, which
+///    silently yields the whole circle (measured span 6.283185 instead of pi) and a wrong face.
 /// 2. BRepBuilderAPI_MakeEdge has no two-pcurve constructor here, so an edge cannot be shared by
 ///    two faces; each face gets its own edge and the body is sewn. What makes that work is that
 ///    both edges lie on the same exact 3D curve, so the sew finds coincident edges rather than a
