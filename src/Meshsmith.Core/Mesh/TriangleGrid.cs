@@ -4,13 +4,33 @@ namespace Meshsmith.Core.Mesh;
 
 public sealed class TriangleGrid
 {
-    private readonly MeshData _mesh;
-    private readonly (Vec3 Min, Vec3 Max) _bounds;
-    private readonly double _cell;
-    private readonly int _nx, _ny, _nz;
-    private readonly List<int>?[] _cells;
+    private MeshData _mesh;
+    private (Vec3 Min, Vec3 Max) _bounds;
+    private double _cell;
+    private int _nx, _ny, _nz;
+    private List<int>?[] _cells;
 
-    public TriangleGrid(MeshData mesh)
+    public TriangleGrid(MeshData mesh) => Build(mesh);
+
+    /// <summary>The same acceleration structure restricted to one region's triangles, so
+    /// "distance to this region" is a real question instead of a probe of the whole part.</summary>
+    public TriangleGrid(MeshData mesh, IReadOnlyList<int> triangles)
+    {
+        var subset = new MeshData
+        {
+            Vertices = mesh.Vertices,
+            Indices = triangles.SelectMany(t => new[] { mesh.Indices[t * 3], mesh.Indices[t * 3 + 1], mesh.Indices[t * 3 + 2] })
+                               .ToArray()
+        };
+        Build(subset);
+    }
+
+    /// <summary>
+    /// The grid construction itself, shared by both constructors. The fields are not `readonly` for
+    /// exactly this reason: C# forbids assigning a readonly field from an instance method (CS0191),
+    /// even one only reachable from a constructor. Nothing outside a constructor ever calls this.
+    /// </summary>
+    private void Build(MeshData mesh)
     {
         _mesh = mesh;
         _bounds = mesh.Bounds();
