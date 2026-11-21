@@ -79,7 +79,12 @@ def main() -> int:
               f"del={rec.get('delivered')} {rec.get('secs')}s", file=sys.stderr)
 
     with open(a.out, "w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+        # A FIXED schema. Taking fieldnames from rows[0] crashes when that row happens to be a
+        # TIMEOUT or an error, which carry fewer keys than a converted part - measured: the first
+        # run died in writerows with "fields not in fieldnames: coverage, faces, ...".
+        fieldnames = ["path", "rag", "rc", "faces", "delivered", "coverage", "valid",
+                      "kind_note", "secs"]
+        w = csv.DictWriter(fh, fieldnames=fieldnames, extrasaction="ignore")
         w.writeheader()
         w.writerows(rows)
     print(f"wrote {a.out} ({len(rows)} rows)")
