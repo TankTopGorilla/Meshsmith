@@ -20,8 +20,12 @@ public sealed class RagPlan
         : $"rag: {AssembledRegions.ToString(System.Globalization.CultureInfo.InvariantCulture)}" +
           $"/{AnalyticRegions.ToString(System.Globalization.CultureInfo.InvariantCulture)}" +
           " analytic regions from exact intersections" +
+          // REGIONS, not pairs. TryReserve is called once per region (RagBuilder:57), so this count
+          // is regions the budget refused to start - measured on clamp_body0 as "199 pairs over
+          // budget" when 199 REGIONS had been skipped. Naming the wrong unit makes a reader think
+          // 199 surface pairs were expensive when no pair was ever attempted.
           (PairsRefused > 0
-              ? $", {PairsRefused.ToString(System.Globalization.CultureInfo.InvariantCulture)} pairs over budget"
+              ? $", {PairsRefused.ToString(System.Globalization.CultureInfo.InvariantCulture)} regions over the time budget"
               : "");
 }
 
@@ -51,6 +55,15 @@ public static class RagBuilder
         foreach (int region in rag.Nodes)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            // A region with no analytic neighbour has nothing to intersect: its boundary can only
+            // come from the mesh, which is what the face builder already does. Skipping it here is
+            // not an optimisation, it is the definition - and it is most of a real part. Measured on
+            // clamp_body0: 56 of 206 nodes have degree 0 and 75 have degree 1, and 0 and 1 of each
+            // group assembled respectively. Without this guard those regions are still *attempted*
+            // (RagFaceAssembler returns null after doing the work), which is where a large share of
+            // the pass's cost goes.
+            if (!rag.Neighbours(region).Any()) continue;
 
             // Reserve BEFORE the work, so a part that has already spent its budget does not spend
             // more of it - the point of a ceiling is that it bounds the stage, not that it reports.
