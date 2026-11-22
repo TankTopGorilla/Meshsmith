@@ -456,15 +456,25 @@ public static class ConversionPipeline
                         sewed = SolidBuilder.SewRobust(faces, sewTol, unify: !closedFaces);
                         perBodyRebuilt = true;
 
+                        // The re-sew decides whether the claim survives. Reported AFTER it, because the
+                        // earlier warning was written before knowing: on the R2Drum fixture the salvage
+                        // sews to 128 free edges, the all-faceted fallback then runs and produces a
+                        // perfectly VALID closed solid, and announcing "exported an open analytic shell"
+                        // for that body both contradicted the fallback's own message and marked a good
+                        // faceted solid as not-a-solid (exit 5 instead of 0).
+                        bool finalOpen = !usable && sewed.FreeEdges > 0;
+                        admittedOpenShell = finalOpen;
+
                         warnings.Add(usable
                             ? $"kept {regions.Count - blamed.Count} analytic regions; " +
                               $"{blamed.Count} faceted where the seam did not close"
-                            : $"exported an OPEN analytic shell: kept {regions.Count - blamed.Count} " +
-                              $"analytic regions, {blamed.Count} faceted, {attempt.FreeEdges} free " +
-                              "edges remain (watertight=false); pass --strict-solid to require a " +
-                              "closed solid");
-
-                        admittedOpenShell = !usable;
+                            : finalOpen
+                                ? $"exported an OPEN analytic shell: kept {regions.Count - blamed.Count} " +
+                                  $"analytic regions, {blamed.Count} faceted, {sewed.FreeEdges} free " +
+                                  "edges remain (watertight=false); pass --strict-solid to require a " +
+                                  "closed solid"
+                                : $"kept {regions.Count - blamed.Count} analytic regions; " +
+                                  $"{blamed.Count} faceted where the seam did not close");
                     }
                 }
 
@@ -531,8 +541,12 @@ public static class ConversionPipeline
         if (artifact.Status == Export.ArtifactStatus.Mismatch)
             warnings.Add($"the written STEP does not match the converted body: {artifact.Detail}");
 
+        // `closed` describes the CONVERSION, not the geometry: it is false only when an open analytic
+        // shell was actually admitted. Keying it on `sewed.FreeEdges == 0` instead mislabels the
+        // ordinary faceted fallback for an open input mesh (R2Drum: 128 free edges, valid=True) as an
+        // admitted open shell, and its note contradicted the fallback's own warning.
         var verdict = SolidVerdict.Decide(bodyValid, artifact,
-                                          closed: sewed.FreeEdges == 0,
+                                          closed: !admittedOpenShell,
                                           freeEdges: sewed.FreeEdges,
                                           requireClosedSolid: options.RequireClosedSolid);
         if (verdict.Note is not null) warnings.Add(verdict.Note);

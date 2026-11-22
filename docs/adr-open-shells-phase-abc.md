@@ -162,7 +162,39 @@ reported area is exactly zero would be a claim, not a result.
 3. Only then re-run Gate 1. Until the face inflation is explained, `delivered` must stay 0 % for this
    part.
 
-## 9. Recommended next step
+## 9. Two wiring defects the suite caught after Phase C
+
+Both were mine, both found by the corpus sweep and the existing suite rather than by my own tests —
+recorded because they are the kind of thing a green filtered run hides.
+
+**(a) A valid faceted solid was reported as an "open analytic shell".** `admittedOpenShell` was set
+from `!usable` *before* the all-faceted fallback ran, so on `SyntheticMeshes.R2Drum` — an **open input
+mesh** (128 open edges) that correctly falls back to exact facets and produces a **valid** body — the
+pipeline emitted two contradictory warnings and, worse, `IsValidSolid = verdict.Valid &&
+!admittedOpenShell` marked that good solid as not-a-solid. `SegmenterOptionTests` asserts exit 0 and
+got **5**.
+
+The fix is ordering: the re-sew decides. `bool finalOpen = !usable && sewed.FreeEdges > 0;`
+`admittedOpenShell` is read *after* the fallback, and the warning is chosen after it too. Flood on the
+drum is now `valid=True open=False accepted=True`; Ransac is `valid=False open=True accepted=True
+del=26.7%`, which is a genuine open shell.
+
+**(b) `closed:` was keyed on geometry, not on the conversion.** `SolidVerdict.Decide(..., closed:
+sewed.FreeEdges == 0, ...)` described the *shape* rather than what the pipeline did. An ordinary
+faceted fallback over an open input has free edges and is perfectly valid, so it was routed into the
+open-shell branch and told it had been admitted as one. Now `closed: !admittedOpenShell` — false only
+when a shell was actually admitted.
+
+**(c) Pre-existing, unrelated: Body308-1 crashes the CLI.** `T1196_ASMB - Body308-1.STL` dies with
+`System.AccessViolationException` inside `ShapeUpgrade_UnifySameDomain.Build()`, called from
+`SolidBuilder.Sew`. Native AVs are uncatchable in .NET, and `SewRobust` calls `Sew` up to **four**
+times per part (1×, 2×, 4×, 8× tolerance), so it is four chances to die. Measured **before** Phase C:
+it crashed identically in all three sweep runs (`rc=3221225477` = `0xC0000005`).
+**The App is already protected** — `WorkerConversionService` runs the pipeline in `Meshsmith.Worker.exe`,
+so a crash kills the child, not the window. Only the CLI is exposed. This is a `process-isolation`
+job for the CLI (or a guard in `Sew`), and it is not caused by the open-shell work.
+
+## 10. Recommended next step
 
 1. **Keep Phases A-C** — the export and verification machinery is correct, reviewed, tested, and
    dormant-but-ready. Rollback stays available via `RequireClosedSolid`.
