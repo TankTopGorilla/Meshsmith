@@ -22,6 +22,15 @@ public static class ConversionPipeline
     /// "crumb" in the codebase instead of two that can disagree.</summary>
     private const int UsableFaceTriangles = 16;
 
+    /// <summary>
+    /// How far a body's surface area may exceed the mesh it came from before the body is rejected as
+    /// unsound. A fitted face re-parameterises the same surface the mesh sampled, and a faceted
+    /// region contributes exactly its triangles' area, so a healthy body's area tracks the mesh's.
+    /// Measured: the exact faceted body is 1.0000x its mesh; the unsound analytic body on Body11-1 is
+    /// 5.74x. 1.5x tolerates fit slop and still refuses the inflated case outright.
+    /// </summary>
+    private const double MaxAreaInflation = 1.5;
+
     /// <summary>Below this a region cannot carry a fitted face: its boundary loop is 3 points,
     /// UvProjector closes it to 4, and the wire doubles back on itself. Measured on Body217-6
     /// (docs/recognition-vs-seam-findings.md §7): area 3.371 from a 0.0166 triangle, 4 wire edges over
@@ -173,6 +182,7 @@ public static class ConversionPipeline
         bool closedFaces = false;     // a region used ClosedFaceBuilder: its patches must NOT be merged
                                       // back into one doubly-periodic face (measured: the merged face
                                       // writes an empty STEP)
+        bool admittedOpenShell = false;   // the export is an open analytic shell, not a solid
 
         // A region that was never analytic, or one OCCT refuses to trim, becomes one face per triangle.
         void AddFaceted(int regionId, bool counted = true)
@@ -393,7 +403,33 @@ public static class ConversionPipeline
                         else salvaged.AddRange(FacetedBuilder.Build(mesh, regions[r].Triangles));
 
                     var attempt = SolidBuilder.SewRobust(salvaged, sewTol, unify: !closedFaces);
-                    if (attempt.IsValid && attempt.FreeEdges == 0)
+
+                    // The salvage is a real improvement even when it does not close: it keeps 72.6 %
+                    // of Body11's surface analytic against 0 % for the all-faceted fallback. It is
+                    // accepted when it reduced the free edges and the caller has not demanded a
+                    // closed solid; otherwise the old all-or-nothing rule stands, because an open
+                    // body used to be strictly worse than exact facets.
+                    //
+                    // The AREA SANITY GUARD is what makes "improvement" mean something. Free-edge
+                    // count alone cannot see the failure that matters: a body can close its seams and
+                    // still be made of faces that are individually wrong. Measured on Body11-1 - the
+                    // admitted body had 7,811.91 of surface against a mesh ground truth of 1,360.06
+                    // (5.74x), with ONE face at 1,869.06, larger than the whole part. Admitting that
+                    // ships editable geometry that is worse than facets: it looks analytic, measures
+                    // 71 % "delivered", and is dimensionally meaningless. Fitted faces re-parameterise
+                    // the same surface as the mesh, so a sound body's area tracks the mesh area; a
+                    // faceted region contributes exactly its triangle area. 1.5x is generous for fit
+                    // slop and still catches the 5.74x case by a wide margin.
+                    double meshAreaTruth = 0;
+                    for (int t = 0; t < mesh.TriangleCount; t++) meshAreaTruth += mesh.Area(t);
+                    double attemptArea = SurfaceArea(attempt.Shape);
+                    bool areaSane = AreaIsSane(attemptArea, meshAreaTruth);
+
+                    bool improved = attempt.FreeEdges < sewed.FreeEdges || attempt.IsValid;
+                    bool usable = attempt.IsValid && attempt.FreeEdges == 0;
+                    bool admitOpen = improved && areaSane && !options.RequireClosedSolid;
+
+                    if (usable || admitOpen)
                     {
                         faces.Clear();
                         faceRecords.Clear();
@@ -420,12 +456,24 @@ public static class ConversionPipeline
                         sewed = SolidBuilder.SewRobust(faces, sewTol, unify: !closedFaces);
                         perBodyRebuilt = true;
 
-                        warnings.Add($"kept {regions.Count - blamed.Count} analytic regions; " +
-                                     $"{blamed.Count} faceted where the seam did not close");
+                        warnings.Add(usable
+                            ? $"kept {regions.Count - blamed.Count} analytic regions; " +
+                              $"{blamed.Count} faceted where the seam did not close"
+                            : $"exported an OPEN analytic shell: kept {regions.Count - blamed.Count} " +
+                              $"analytic regions, {blamed.Count} faceted, {attempt.FreeEdges} free " +
+                              "edges remain (watertight=false); pass --strict-solid to require a " +
+                              "closed solid");
+
+                        admittedOpenShell = !usable;
                     }
                 }
 
-                if (!sewed.IsValid && (!perBodyRebuilt || sewed.FreeEdges > 0))
+                // An admitted open shell is the FINAL answer: this fallback exists to replace a body
+                // that is worse than exact facets, and the salvage above has already established that
+                // this one is better. Re-faceting here would ship 100 % facets while the result and the
+                // export both still describe an open analytic shell - the one outcome the whole change
+                // must never produce.
+                if (!admittedOpenShell && !sewed.IsValid && (!perBodyRebuilt || sewed.FreeEdges > 0))
                 {
                     warnings.Add(sewed.FreeEdges > 0
                         ? $"analytic faces could not be sewn ({sewed.FreeEdges} free edges); " +
@@ -450,7 +498,16 @@ public static class ConversionPipeline
 
         Mark("sewing");
         var stepPath = Path.Combine(work, "part.step");
-        StepExporter.Write(sewed.Shape, stepPath);
+        if (admittedOpenShell)
+        {
+            // A shell model, not a solid: writing the raw shape would claim MANIFOLD_SOLID_BREP.
+            StepExporter.WriteSurfaceModel(
+                FacesOf(sewed.Shape), stepPath);
+        }
+        else
+        {
+            StepExporter.Write(sewed.Shape, stepPath);
+        }
 
         var igesPath = Path.Combine(work, "part.igs");
         IgesExporter.Write(sewed.Shape, igesPath);
@@ -464,18 +521,24 @@ public static class ConversionPipeline
         var artifact =
             !options.VerifyArtifacts
                 ? ArtifactCheck.Skipped("artifact verification is switched off")
-                : overTheLimit && bodyValid
-                    ? ArtifactCheck.Skipped(
-                        $"{sewed.Faces} faces is above the {options.VerifyFaceLimit}-face verification limit")
-                    : ArtifactVerifier.Verify(stepPath, sewed.Faces, sewed.Shells, sewed.Volume);
+                : admittedOpenShell
+                    ? ArtifactVerifier.VerifySurfaceModel(stepPath, sewed.Faces, SurfaceArea(sewed.Shape))
+                    : overTheLimit && bodyValid
+                        ? ArtifactCheck.Skipped(
+                            $"{sewed.Faces} faces is above the {options.VerifyFaceLimit}-face verification limit")
+                        : ArtifactVerifier.Verify(stepPath, sewed.Faces, sewed.Shells, sewed.Volume);
 
         if (artifact.Status == Export.ArtifactStatus.Mismatch)
             warnings.Add($"the written STEP does not match the converted body: {artifact.Detail}");
 
-        var verdict = SolidVerdict.Decide(bodyValid, artifact);
+        var verdict = SolidVerdict.Decide(bodyValid, artifact,
+                                          closed: sewed.FreeEdges == 0,
+                                          freeEdges: sewed.FreeEdges,
+                                          requireClosedSolid: options.RequireClosedSolid);
         if (verdict.Note is not null) warnings.Add(verdict.Note);
 
-        if (sewed.FreeEdges > 0) warnings.Insert(0, $"{sewed.FreeEdges} free edges after sewing");
+        if (sewed.FreeEdges > 0 && !admittedOpenShell)
+            warnings.Insert(0, $"{sewed.FreeEdges} free edges after sewing");
 
         Mark("verifying");
         options.Progress?.Invoke("validating", 0.90);
@@ -585,7 +648,10 @@ public static class ConversionPipeline
             FacesPath = facesPath,
             FaceCount = sewed.Faces,
             SolidCount = sewed.Shells,
-            IsValidSolid = verdict.Valid,
+            IsValidSolid = verdict.Valid && !admittedOpenShell,
+            IsOpenShell = admittedOpenShell,
+            FreeEdges = sewed.FreeEdges,
+            Accepted = verdict.Valid,
             Timings = timings,
             Volume = sewed.Volume,
             SurfaceDeviation = deviation,
@@ -810,6 +876,39 @@ public static class ConversionPipeline
             }
         };
     }
+
+    /// <summary>The body's own faces, for the surface-model export. An open shell is written as a
+    /// SHELL_BASED_SURFACE_MODEL built from these, because the raw shape would be transferred as a
+    /// MANIFOLD_SOLID_BREP - a claim the body cannot support.
+    /// </summary>
+    private static IEnumerable<TopoDS_Face> FacesOf(TopoDS_Shape shape)
+    {
+        var explorer = new TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_FACE);
+        while (explorer.More)
+        {
+            yield return (TopoDS_Face)explorer.Current;
+            explorer.Next();
+        }
+    }
+
+    /// <summary>Surface area of a body, for the open-shell artifact check.</summary>
+    private static double SurfaceArea(TopoDS_Shape shape) => shape.Area;
+    // NOT BRepGProp.SurfaceProperties: on this binding it returns the PERIMETER (LinearProperties).
+    // Measured 4.0 on a unit quad whose area is 1.0. See BRepTests.cs:46 / ConversionPipeline.cs:645.
+
+    /// <summary>
+    /// Whether a candidate body's surface area is plausible for the mesh it came from. The guard is
+    /// one-sided on purpose: a body smaller than its mesh is ordinary (regions fall back to facets,
+    /// trimming removes area), while a body LARGER than its mesh by a wide margin can only be
+    /// mis-fitted faces. Returns true when nothing can be concluded (no measurable mesh area), so a
+    /// degenerate input never causes a rejection.
+    ///
+    /// <para>Public rather than internal because this is a property of the conversion contract worth
+    /// asserting directly: <c>OpenShellPipelineTests</c> pins the exact 1.5x boundary on the measured
+    /// Body11 numbers, which a pipeline-level test could only observe indirectly.</para>
+    /// </summary>
+    public static bool AreaIsSane(double bodyArea, double meshArea) =>
+        meshArea <= 1e-9 || bodyArea <= meshArea * MaxAreaInflation;
 
     private static int CountEdges(TopoDS_Shape shape)
     {

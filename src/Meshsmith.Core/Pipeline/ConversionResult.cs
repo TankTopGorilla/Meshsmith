@@ -48,6 +48,19 @@ public sealed class ConversionResult
     /// definition (no face reaches 16), so read it next to <see cref="TrianglesPerFace"/>.</summary>
     public double UsableFaceShare { get; init; }
 
+    /// <summary>True when the export is an OPEN analytic shell: analytic faces survived, but they do
+    /// not enclose a volume. Deliberate, not a defect - see <see cref="ConversionOptions.RequireClosedSolid"/>.
+    /// Reported separately from <see cref="IsValidSolid"/> so nothing downstream mistakes it for a solid.</summary>
+    public bool IsOpenShell { get; init; }
+
+    /// <summary>Free edges left after the final sew. 0 for a watertight result.</summary>
+    public int FreeEdges { get; init; }
+
+    /// <summary>Whether this conversion counts as a success under the options it was run with. Distinct
+    /// from <see cref="IsValidSolid"/>: an admitted open shell is accepted but is not a solid. The CLI
+    /// exit code follows this, and so should any caller.</summary>
+    public bool Accepted { get; init; }
+
     /// <summary>What the written STEP contains, read back from disk.</summary>
     public required ArtifactCheck Artifact { get; init; }
 

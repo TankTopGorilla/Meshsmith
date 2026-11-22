@@ -19,6 +19,15 @@ public sealed class ConversionOptions
     /// <c>--verify</c> when the file matters more than the wait.</summary>
     public int VerifyFaceLimit { get; init; } = 4000;
 
+    /// <summary>
+    /// Refuse an open analytic shell; always ship a closed solid or the exact facets. Off by default
+    /// because the alternative is worse for the user: on Body11-1 the body is 97.6 % recognised and the
+    /// salvage keeps 72.6 % of the surface as editable faces, which today is discarded for 100 % facets.
+    /// On, the pipeline reproduces its previous output exactly - the same rollback contract
+    /// <see cref="RagTrim"/> and <see cref="Segmenter"/> already honour.
+    /// </summary>
+    public bool RequireClosedSolid { get; init; }
+
     /// <summary>Drop degenerates and duplicates, fix winding and close small holes before fitting.
     /// On by default; the report always says what was changed.</summary>
     public bool RepairMesh { get; init; } = true;
