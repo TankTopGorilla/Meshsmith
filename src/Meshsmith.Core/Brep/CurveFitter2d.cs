@@ -10,16 +10,32 @@ public static class CurveFitter2d
 {
     /// <summary>
     /// Fits a CLOSED uv loop (first point == last point) at corners (turn angle above
-    /// cornerDeg) and returns one segment per run. Callers must close the loop first.
+    /// cornerDeg, or where <paramref name="forcedCorners"/> marks a topological region junction)
+    /// and returns one segment per run. Callers must close the loop first.
     /// </summary>
-    public static List<Segment2d> FitLoop(IReadOnlyList<(double U, double V)> loop, double uvTol, double cornerDeg)
+    public static List<Segment2d> FitLoop(
+        IReadOnlyList<(double U, double V)> loop, double uvTol, double cornerDeg,
+        IReadOnlyList<bool>? forcedCorners = null)
     {
         if (loop.Count < 3) throw new ArgumentException("loop too short");
 
+        bool hasForced = forcedCorners is not null && forcedCorners.Count == loop.Count;
+
         // drop duplicate consecutive points; the caller has already closed the loop
         var clean = new List<(double U, double V)> { loop[0] };
+        var cleanForced = hasForced ? new List<bool> { forcedCorners![0] } : null;
         for (int i = 1; i < loop.Count; i++)
-            if (Dist2(loop[i], clean[^1]) > uvTol * uvTol * 0.01) clean.Add(loop[i]);
+        {
+            if (Dist2(loop[i], clean[^1]) > uvTol * uvTol * 0.01)
+            {
+                clean.Add(loop[i]);
+                cleanForced?.Add(forcedCorners![i]);
+            }
+            else if (cleanForced is not null && forcedCorners![i])
+            {
+                cleanForced[^1] = true;
+            }
+        }
         if (clean.Count < 4) throw new ArgumentException("degenerate loop");
 
         double cosLimit = Math.Cos(cornerDeg * Math.PI / 180.0);
@@ -37,7 +53,7 @@ public static class CurveFitter2d
             double la = Math.Sqrt(ax * ax + ay * ay), lb = Math.Sqrt(bx * bx + by * by);
             double cos = la < 1e-12 || lb < 1e-12 ? 1 : (ax * bx + ay * by) / (la * lb);
 
-            if (cos < cosLimit)
+            if ((cleanForced is not null && cleanForced[i]) || cos < cosLimit)
             {
                 runs.Add(current);
                 current = new List<(double U, double V)> { here };

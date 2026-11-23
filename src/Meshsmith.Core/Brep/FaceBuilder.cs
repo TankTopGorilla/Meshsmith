@@ -8,7 +8,8 @@ public static class FaceBuilder
 {
     public static List<TopoDS_Face> Build(Geom_Surface surface, Primitive prim,
                                     IReadOnlyList<(double U, double V)[]> uvLoops,
-                                    double uvTol, Vec3 samplePoint, Vec3 sampleNormal)
+                                    double uvTol, Vec3 samplePoint, Vec3 sampleNormal,
+                                    IReadOnlyList<bool[]>? forcedCorners = null)
     {
         if (uvLoops.Count == 0) throw new InvalidOperationException("face has no boundary");
 
@@ -18,7 +19,11 @@ public static class FaceBuilder
             return BuildPeriodicBand(prim, uvLoops, samplePoint, sampleNormal);
 
         var wires = new List<TopoDS_Wire>();
-        foreach (var loop in uvLoops) wires.Add(BuildWire(surface, loop, uvTol));
+        for (int i = 0; i < uvLoops.Count; i++)
+        {
+            var fc = forcedCorners is not null && i < forcedCorners.Count ? forcedCorners[i] : null;
+            wires.Add(BuildWire(surface, uvLoops[i], uvTol, fc));
+        }
 
         // Outer wire = largest |signed area| in parameter space; ensure CCW, holes CW.
         var order = Enumerable.Range(0, uvLoops.Count)
@@ -106,9 +111,10 @@ public static class FaceBuilder
         return result;
     }
 
-    private static TopoDS_Wire BuildWire(Geom_Surface surface, (double U, double V)[] loop, double uvTol)
+    private static TopoDS_Wire BuildWire(Geom_Surface surface, (double U, double V)[] loop, double uvTol,
+                                         bool[]? forcedCorners = null)
     {
-        var segments = CurveFitter2d.FitLoop(loop, uvTol, cornerDeg: 20);
+        var segments = CurveFitter2d.FitLoop(loop, uvTol, cornerDeg: 20, forcedCorners);
         if (segments.Count == 0) throw new InvalidOperationException("empty boundary");
 
         // One shared vertex per segment boundary, so neighbouring edges meet on the SAME vertex.

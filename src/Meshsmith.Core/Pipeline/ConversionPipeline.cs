@@ -212,11 +212,13 @@ public static class ConversionPipeline
         }
 
         for (int id = 0; id < regions.Count; id++)
+            foreach (var t in regions[id].Triangles) triangleRegion[t] = id;
+
+        for (int id = 0; id < regions.Count; id++)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
             var region = regions[id];
-            foreach (var t in region.Triangles) triangleRegion[t] = id;
 
             if (region.Primitive is FacetedPrimitive)
             {
@@ -254,7 +256,7 @@ public static class ConversionPipeline
             try
             {
                 var surface = SurfaceFactory.Create(region.Primitive);
-                var loops = BoundaryLoops.Extract(mesh, topo, region.Triangles);
+                var loops = BoundaryLoops.ExtractWithCorners(mesh, topo, region.Triangles, triangleRegion);
                 var sampleTri = region.Triangles.OrderByDescending(mesh.Area).First();
                 var samplePoint = mesh.Centroid(sampleTri);
                 var sampleNormal = mesh.Normal(sampleTri);
@@ -275,14 +277,23 @@ public static class ConversionPipeline
                 else
                 {
                     var uv = new List<(double U, double V)[]>(loops.Count);
+                    var forcedCorners = new List<bool[]>(loops.Count);
                     foreach (var loop in loops)
                     {
-                        var pts = loop.Select(i => mesh.Vertices[i]).ToArray();
-                        uv.Add(UvProjector.Project(surface, pts));
+                        var pts = loop.Vertices.Select(i => mesh.Vertices[i]).ToArray();
+                        var projected = UvProjector.Project(surface, pts);
+                        uv.Add(projected);
+
+                        // UvProjector appends the closing copy of vertex 0 at [^1].
+                        var fc = new bool[projected.Length];
+                        Array.Copy(loop.Corners, fc, Math.Min(loop.Corners.Length, fc.Length));
+                        if (fc.Length > 0 && loop.Corners.Length > 0) fc[^1] = loop.Corners[0];
+                        forcedCorners.Add(fc);
                     }
 
                     var uvTol = UvProjector.UvTolerance(region.Primitive, tol, MeanRadius(mesh, region));
-                    built = FaceBuilder.Build(surface, region.Primitive, uv, uvTol, samplePoint, sampleNormal);
+                    built = FaceBuilder.Build(surface, region.Primitive, uv, uvTol, samplePoint, sampleNormal,
+                                              forcedCorners);
                 }
 
                 faces.AddRange(built);
