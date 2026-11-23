@@ -288,3 +288,63 @@ job for the CLI (or a guard in `Sew`), and it is not caused by the open-shell wo
 4. **Find the mis-fit at its source.** The largest face on Body11 is 1 869.06 mm² inside a 1 360.06 mm²
    part — that is not fit slop, that is a face built on the wrong surface or an un-clipped loop. That
    is now the highest-value bug in the project, and it is a *fitting* bug, not a sewing one.
+
+---
+
+## 11. Resolution: the 24 free edges, the `UnifySameDomain` AV, and Phase D (2026-11-23)
+
+Inspecting the 24 remaining free edges on `Body11-1` directly overturned the §8a hypothesis: the
+adjacent planes were **not** drifting apart in a planar cascade. Every pair of free edges shared exact
+endpoints (to `0.0001–0.0002 mm`), while their midpoints diverged by **`0.2627 mm`**.
+
+### Root cause of the 24 free edges (`ce2bb25`)
+
+On a chamfered hex flat (e.g., Region 3), the chamfer curve meets the `6.0828 mm` flat top edge
+(shared with Region 58) at **11.5°** — below `CurveFitter2d`'s `20°` angle-corner threshold. Because
+`FitLoop` only split on angle turns, it merged the left chamfer, the straight top edge, and the right
+chamfer into a single run and fitted an `r = 17.744 mm` circle through the endpoints (the straight
+edge has no intermediate vertices, so vertex residual was 0). That circle's chord sagitta is
+`17.744 - sqrt(17.744² - 3.0414²) = 0.2626 mm` — matching the measured `0.2627 mm` midpoint gap to
+0.0001 mm — while Region 58 fitted the same edge as a straight `Geom2d_Line`.
+
+**Fix:** `BoundaryLoops.ExtractWithCorners` marks every vertex where the neighbouring region changes
+(`prevNbReg != nextNbReg`) and rotates the loop to start on a junction when one exists.
+`CurveFitter2d.FitLoop` and `FaceBuilder.Build` accept `forcedCorners`, splitting runs at topological
+region junctions even when the UV turn angle is below 20°. Pinned and mutation-proven by
+`RegionJunctionCornerTests`.
+
+**Effect on `Body11-1`:** free edges **24 → 0**, faces **638 → 71**, `valid=True`, `watertight=True`,
+`volume=1963.224` (vs `1961.964` faceted, +0.064%), `area=1360.74` (`1.0005×` mesh),
+`deviation=0.009210`, **`delivered` 0.0 % → 96.4 %**, `usable=98.4 %`, `artifact=verified`, 0 warnings,
+1.37 s. It closes as a **valid manifold solid**, not even requiring open-shell admission.
+
+### Root cause of the `ShapeUpgrade_UnifySameDomain` AV (`f93c383`)
+
+With region-junction splitting in place, `Body374-1`'s salvaged 431-face body passed
+`BRepCheck_Analyzer.IsValid()` and hit the same native `AccessViolationException` (`0xC0000005`) in
+`ShapeUpgrade_UnifySameDomain.Build()` previously recorded on `Body308-1` (§9c).
+
+`BRepBuilderAPI_Sewing` can leave split/merged edges with 2D pcurves and a null 3D curve handle;
+`ShapeUpgrade_UnifySameDomain.Build()` dereferences the 3D curve unchecked. Calling
+`BRepLib.BuildCurves3d(shape)` immediately before `ShapeUpgrade_UnifySameDomain.Build()` in
+`SolidBuilder.Sew` eliminated the AV on both `Body308-1` (`48.4 %` delivered) and `Body374-1`
+(`31.2 %` delivered). Both still exit `5` (`valid=False`) honestly because their STEP read-back volume
+differs by `1.66 %` / `1.61 %` (above the `0.5 %` verifier ceiling).
+
+### Phase D completion
+
+| commit | item |
+|---|---|
+| `f335e6e` | CLI: `--strict-solid`, `watertight=/free_edges=/open_shell=/accepted=` report, exit code from `Accepted` (`CliOpenShellTests`) |
+| `570e39d` | Pipeline: non-manifold `INPUT DEFECT` triage + honest non-manifold fallback wording (`NonManifoldTriageTests`; verified on `Body35-1`) |
+| `6c57527` | App UI: `MainViewModel.IsValid` keyed on `Accepted`; `ValidityText` reports `OPEN SHELL (N FREE EDGES)` (`OpenShellValidityTests`) |
+
+### Final Gate Results (2026-11-23)
+
+| gate | target | measured | verdict |
+|---|---|---|---|
+| **Gate 1** — `Body11-1` `delivered` | ≥ 65 % | **96.4 %** (`71` faces, closed `valid=True`, `artifact=verified`) | **PASS** |
+| **Gate 2** — `--strict-solid` | closed solid / rollback preserved | `Body11-1 --strict-solid` delivers identical closed valid solid (`96.4 %`, `rc=0`) | **PASS** |
+| **Gate 3** — 25-part sample median `delivered` | ≥ 60 % | **33.6 % → 95.4 %** (mean `43.2 % → 69.9 %`, zeros `9 → 2`, crashes `1 → 0`) | **PASS** |
+| **Gate 4** — full suite | Core ≥ 191, App ≥ 159 | Core **207 / 207**, App **160 / 160**, **0 failed** | **PASS** |
+| **Gate 5** — SolidWorks import | manual | not yet run (needs user / SolidWorks session) | **pending manual check** |
