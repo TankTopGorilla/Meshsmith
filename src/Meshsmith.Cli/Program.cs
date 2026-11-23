@@ -34,6 +34,7 @@ internal static class Program
         Console.Error.WriteLine("                        [--verify]   read the export back even for a big body (slow)");
         Console.Error.WriteLine("                        [--segmenter flood|ransac]   region producer (default flood)");
         Console.Error.WriteLine("                        [--rag]      build faces from exact surface intersections (off by default)");
+        Console.Error.WriteLine("                        [--strict-solid]  refuse an open shell; require a closed solid");
         Console.Error.WriteLine("                        [--quiet]    no live progress lines on stdout (results unchanged)");
         return 2;
     }
@@ -45,6 +46,7 @@ internal static class Program
         bool verifyAll = false;
         bool decimate = false;
         bool rag = false;
+        bool strictSolid = false;
         bool quiet = false;
         int decimateTarget = 60_000;
         var segmenter = Meshsmith.Core.Pipeline.SegmenterKind.Flood;
@@ -63,6 +65,7 @@ internal static class Program
                     case "--verify": verifyAll = true; break;
                     case "--decimate": decimate = true; break;
                     case "--rag": rag = true; break;
+                    case "--strict-solid": strictSolid = true; break;
                     case "--quiet": quiet = true; break;
                     case "--decimate-target" when i + 1 < args.Length:
                         decimateTarget = int.Parse(args[++i], System.Globalization.CultureInfo.InvariantCulture);
@@ -131,6 +134,7 @@ internal static class Program
                     DecimateTarget = decimateTarget,
                     Segmenter = segmenter,
                     RagTrim = rag,
+                    RequireClosedSolid = strictSolid,
                     Progress = ShowStage,
                     ByteProgress = new SynchronousProgress(ShowBytes)
                 });
@@ -178,6 +182,8 @@ internal static class Program
                           $"region_fallbacks={result.RegionFallbacks} " +
                           $"artifact={result.Artifact.Status.ToString().ToLowerInvariant()} " +
                           $"time={result.ElapsedSeconds:F2}s");
+        Console.WriteLine($"watertight={result.IsValidSolid} free_edges={result.FreeEdges} " +
+                          $"open_shell={result.IsOpenShell} accepted={result.Accepted}");
         Console.WriteLine($"format={result.SourceFormat}");
         Console.WriteLine($"units=\"{result.UnitNote}\"");
         if (result.DecimateFromTriangles > 0)
@@ -187,7 +193,7 @@ internal static class Program
             Console.WriteLine($"artifactDetail={result.Artifact.Detail}");
         Console.WriteLine($"step={output}");
         Console.WriteLine($"iges={iges}");
-        return result.IsValidSolid ? 0 : 5;
+        return result.Accepted ? 0 : 5;
     }
 
     /// <summary>Synchronous on purpose: <see cref="Progress{T}"/> posts to the thread pool, so its last
