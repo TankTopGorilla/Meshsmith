@@ -165,9 +165,13 @@ public static class ConversionPipeline
         if (ragPlan?.Describe() is { } ragNote) warnings.Add(ragNote);
 
         var health = MeshHealth.Measure(mesh, topo);
-        if (!health.IsWatertight)
-            warnings.Add($"the mesh is not watertight: {health.OpenEdges} open edges and " +
-                         $"{health.NonManifoldEdges} edges shared by more than two triangles - " +
+        if (health.NonManifoldEdges > 0)
+            warnings.Add($"INPUT DEFECT: {health.NonManifoldEdges} edges are shared by more than two " +
+                         "triangles (non-manifold). No sewing or surface fit can close a non-manifold " +
+                         "shell - repair the input mesh; measured on Body35, which fails at 9 free " +
+                         "edges however the body is sewn");
+        else if (!health.IsWatertight)
+            warnings.Add($"the mesh is not watertight: {health.OpenEdges} open edges - " +
                          "the export will carry those holes");
         else if (health.Bodies > 1)
             warnings.Add($"the mesh holds {health.Bodies} separate bodies");
@@ -496,11 +500,14 @@ public static class ConversionPipeline
                 // must never produce.
                 if (!admittedOpenShell && !sewed.IsValid && (!perBodyRebuilt || sewed.FreeEdges > 0))
                 {
-                    warnings.Add(sewed.FreeEdges > 0
-                        ? $"analytic faces could not be sewn ({sewed.FreeEdges} free edges); " +
-                          "exported the exact faceted solid instead"
-                        : "the analytic body did not pass the solid check; " +
-                          "exported the exact faceted solid instead");
+                    warnings.Add(health.NonManifoldEdges > 0
+                        ? $"input mesh is non-manifold ({health.NonManifoldEdges} non-manifold edges, " +
+                          $"{sewed.FreeEdges} free edges); exported the exact faceted triangles instead"
+                        : sewed.FreeEdges > 0
+                            ? $"analytic faces could not be sewn ({sewed.FreeEdges} free edges); " +
+                              "exported the exact faceted solid instead"
+                            : "the analytic body did not pass the solid check; " +
+                              "exported the exact faceted solid instead");
 
                     faces.Clear();
                     faceRecords.Clear();
