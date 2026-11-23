@@ -209,6 +209,40 @@ sew stage to reveal it.
 3. Accept a wider sew tolerance for admitted open shells only. Cheapest, but it hides the gap rather
    than closing it, and 0.5886 mm on a 10 mm feature is not a tolerance — it is a modelling error.
 
+## 8b. Crumb filtering: measured, promising, and NOT shipped
+
+The next attempted fix was to exclude the 36 tiny `SpherePrimitive` scraps (1–4 triangles, 0.18–0.52 mm²)
+that produce the 0.12–0.15 mm sliver faces. **It was implemented, measured, and reverted.** The
+numbers are recorded because the direction is still plausible but the implementation is not settled.
+
+**What it achieved.** Adding a crumb floor after `MergeSameSurface`/`SplitByConnectivity`:
+coverage **97.6 % → 87.9 %** (the nonsense spheres are gone) and deviation **0.0059 → 0.0030**.
+Recognition genuinely improved and the body got more accurate.
+
+**Why it was not kept.**
+
+1. **`delivered` did not move: 0.0 % both ways.** The 24 free edges survive, so the part still falls
+   back to exact facets. A change that lowers the recognised ceiling without raising delivery is a
+   regression by this project's own metric.
+2. **It broke two second-chance contracts.** `Second_chance_never_lowers_coverage` (clamp coverage
+   asserted ≥ 0.55) and `The_two_torus_fixture_gets_no_torus_from_the_second_pass` both failed. The
+   floor interferes with regions the second-chance pass legitimately recovers.
+3. **The obvious variant is worse.** Filtering at *grow* time instead dropped `clamp_body0`'s
+   coverage from **0.579 to 0.434**.
+4. **An absolute floor of 16 is destructive.** It collapsed a 12-triangle cube from six planes to
+   **one** (measured), because a cube's faces are 2 triangles each.
+
+**Also corrected here:** an earlier run of this experiment reported `delivered = 78.2 %` on Body11-1.
+That number came from a build where the filter ran at grow time in a different ordering; on
+re-measurement with the filter placed after merge/split the part returns to 0.0 %. **The 78.2 % is
+retracted** — it is not reproducible at any crumb-floor value from 1 to 16 (59 regions at every
+setting), and the commit history does not contain it.
+
+**What would make this work.** The crumb filter needs to run *between* second chance and the merge,
+or `SplitByConnectivity` needs to be taught not to re-promote a dropped triangle into its own region.
+Neither is a small change, and neither is justified until the 24-free-edge problem — which is
+independent of crumbs — is understood, because that is what actually blocks delivery.
+
 ## 9. Two wiring defects the suite caught after Phase C
 
 Both were mine, both found by the corpus sweep and the existing suite rather than by my own tests —
