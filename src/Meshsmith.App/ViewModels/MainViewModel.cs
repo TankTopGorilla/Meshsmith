@@ -223,8 +223,12 @@ public sealed class MainViewModel : ObservableObject
 
     // ── result ───────────────────────────────────────────────────────
     public bool HasResult => _result is not null;
-    public bool IsValid => _result?.IsValidSolid == true;
-    public string ValidityText => _result is null ? "NO RESULT" : IsValid ? "VALID SOLID" : "NOT VALID";
+    public bool IsValid => _result?.Accepted == true;
+    public string ValidityText => _result is null
+        ? "NO RESULT"
+        : _result.IsOpenShell
+            ? $"OPEN SHELL ({_result.FreeEdges} FREE EDGES)"
+            : _result.IsValidSolid ? "VALID SOLID" : "NOT VALID";
     public string FacesText => _result is null ? "—" : Format.Count(_result.FaceCount);
     public string SolidsText => _result is null ? "—" : Format.Count(_result.SolidCount);
     public string VolumeText => _result is null ? "—" : Format.Volume(_result.Volume);

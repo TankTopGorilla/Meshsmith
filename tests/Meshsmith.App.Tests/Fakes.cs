@@ -98,6 +98,7 @@ internal static class Results
         FaceCount = 4,
         SolidCount = 1,
         IsValidSolid = true,
+        Accepted = true,
         Volume = 25130.179,
         SurfaceDeviation = 0.002365,
         FitTolerance = 0.0171,
@@ -106,6 +107,30 @@ internal static class Results
         Edges = 12,
         TriangleCount = 2048,
         Kind = "prismatic",
+        Warnings = new List<string>()
+    };
+
+    /// <summary>The open-shell case: analytic faces survived but they do not enclose a volume.</summary>
+    public static ConversionResult OpenShell(string facesPath) => new()
+    {
+        Artifact = ArtifactCheck.Skipped("fake"),
+        StepPath = facesPath,
+        IgesPath = facesPath,
+        FacesPath = facesPath,
+        FaceCount = 425,
+        SolidCount = 0,
+        IsValidSolid = false,
+        IsOpenShell = true,
+        Accepted = true,
+        FreeEdges = 48,
+        Volume = 0,
+        SurfaceDeviation = 0.002365,
+        FitTolerance = 0.0171,
+        ElapsedSeconds = 1.48,
+        FacetedTriangles = 272,
+        Edges = 12,
+        TriangleCount = 992,
+        Kind = "open_shell",
         Warnings = new List<string>()
     };
 }
