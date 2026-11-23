@@ -154,7 +154,45 @@ public static class CurveFitter2d
 
         a0 = Math.Atan2(start.V - cv, start.U - cu);
         a1 = Math.Atan2(end.V - cv, end.U - cu);
-        if (a1 <= a0) a1 += 2 * Math.PI;
+
+        // Follow the SAMPLES to pick the sweep; do not infer it from the sign of the two endpoint
+        // angles.
+        //
+        // `if (a1 <= a0) a1 += 2*PI` always makes the sweep positive, which on a boundary that bulges
+        // the other way selects the REFLEX arc - the long way round the fitted circle. Measured on
+        // Body11-1 region 3, an axis-aligned D-shaped pad whose end caps bulge outward 0.515 mm over a
+        // 10.392 mm chord on an r=17.744 circle:
+        //
+        //     true sweep 2*asin(chord / 2r) = 34.1 deg -> arc length 10.547 mm
+        //     old code                 = 325.9 deg -> arc length 100.942 mm   (9.6x)
+        //
+        // That inflated four planar regions to 17.46x their mesh area and the whole analytic body to
+        // 5.74x, which is what docs/adr-open-shells-phase-abc.md records.
+        //
+        // Unwrapping the sampled angles in order recovers the sweep the points describe, including its
+        // sign. For any sampled arc that is not nearly a full turn this equals the previous answer, so
+        // well-behaved arcs are unaffected.
+        double unwrapped = 0;
+        double prev = a0;
+        for (int i = 1; i < run.Count; i++)
+        {
+            double ang = Math.Atan2(run[i].V - cv, run[i].U - cu);
+            double delta = ang - prev;
+            while (delta > Math.PI) delta -= 2 * Math.PI;
+            while (delta <= -Math.PI) delta += 2 * Math.PI;
+            unwrapped += delta;
+            prev = ang;
+        }
+
+        // A near-zero or near-full turn means the run closed on itself; keep the old behaviour there
+        // rather than trusting a cancellation. Also guard the magnitude: a trimmed arc longer than a
+        // full turn is not a representable parameter range.
+        if (Math.Abs(unwrapped) > 1e-9 && Math.Abs(unwrapped) < 2 * Math.PI)
+        {
+            a1 = a0 + unwrapped;
+            if (a1 < a0) (a0, a1) = (a1, a0);   // callers trim with First < Last
+        }
+        else if (a1 <= a0) a1 += 2 * Math.PI;
 
         curve = new Geom2d_Circle(new gp_Ax2d(new gp_Pnt2d(cu, cv), new gp_Dir2d(1, 0)), r);
         return true;

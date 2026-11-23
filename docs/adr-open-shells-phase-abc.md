@@ -129,38 +129,85 @@ the symptom. Per the corpus sweep, that is the same root cause as §2 of
 
 ---
 
-## 8. The mis-fit, traced to its source (and where the trail stops)
+## 8. The mis-fit, root-caused and FIXED
 
-Chasing the 1 869 mm² face produced a concrete, reproducible defect — and one that is **fixed and
-verified at the edge level but does not yet fix the face**.
+Chasing the 1 869 mm² face produced **two independent defects that masked each other**. Fixing
+either alone changes the reported area by *nothing* — which is why the first attempt looked like a
+dead end.
 
-**The boundary arcs are built along the reflex arc.** On Body11-1 region 3 — an axis-aligned D-shaped
-pad — the end-cap arcs were fitted to `r = 17.668` over a `10.392 mm` chord with a `0.515 mm`
-sagitta. The true sweep is `2·asin(chord / 2r) = 34.1°`, so each arc should be **10.5 mm**. The
-built edges measured **100.94 mm** — a **5.2×** over-length — because
-`CurveFitter2d.cs:157` (`if (a1 <= a0) a1 += 2·PI`) forces the sweep positive, which selects the
-remainder of the circle (**326°**) instead of the sampled arc.
+**Defect 1 — `CurveFitter2d` builds arcs along the reflex arc.**
 
-Verified fix, measured on the built edge: unwrapping the sampled angles in order and using that
-sweep gives `sweep 0.5944 rad`, `r 17.744`, `expected 10.5469`, **actual 3D edge length 10.5469,
-ratio 1.000×**. Two such edges are 21.1 mm instead of 201.9 mm.
+`CurveFitter2d.cs:157` did `if (a1 <= a0) a1 += 2*PI`, always forcing the sweep positive. On a
+boundary that bulges the other way that is the *long* way round the fitted circle. On Body11-1
+region 3 — an axis-aligned D-shaped pad, end caps bulging outward 0.515 mm over a 10.392 mm chord on
+an `r = 17.744` circle:
 
-**But the face still measures 1 868.997 — to the digit, unchanged.** So the face inflation has a
-second, independent cause that the arc fix does not address; the region's face is not simply
-"the loop, correctly sized". The arc fix was therefore **reverted rather than shipped**: it is
-correct in isolation but unproven as a change, and shipping a geometry change whose effect on the
-reported area is exactly zero would be a claim, not a result.
+| | sweep | arc length |
+|---|---|---|
+| truth `2·asin(chord/2r)` | **34.1°** | **10.547 mm** |
+| old code | 325.9° | **100.942 mm** (9.6×) |
 
-**What to do next, in order:**
-1. Re-apply the arc fix (it is verified) **together with** a probe that explains why the face area
-   does not follow the edge length. The likely next suspect is `BRepBuilderAPI_MakeFace(surface, wire)`
-   on a plane whose wire is now correct — i.e. the face is built over the surface's *unbounded*
-   parameter range and the wire is treated as a hole/partial rather than the trim.
-2. Pin the arc fix with a unit test on `CurveFitter2d.FitCircle` asserting the sweep for a known
-   sagitta, so the reflex regression cannot return. That test is cheap and independent of the face
-   question.
-3. Only then re-run Gate 1. Until the face inflation is explained, `delivered` must stay 0 % for this
-   part.
+**Defect 2 — `FaceBuilder.BuildWire` uses the vertex overload, which discards the trim.**
+
+`MakeEdge(pcurve, surface, v1, v2)` re-derives the parameter range by projecting the two vertices
+onto the pcurve, so the carefully computed trim is thrown away and OCCT picks its own way round a
+periodic curve. Measured on that one arc:
+
+| call | length |
+|---|---|
+| `MakeEdge(pcurve, surf, v1, v2)` (the old path) | **100.9416** |
+| `MakeEdge(pcurve, surf, first, last)` | 10.5469 |
+| `MakeEdge(pcurve, surf, v1, v2, first, last)` with vertices in **parameter** order | **10.5469** |
+| same, vertices in the wrong order | fails `BRepBuilderAPI_DifferentsPointAndParameter` |
+
+The parameter-only form gets the trim right but creates **no shared vertices** — with it, the body
+kept **24 free edges** (all 6.113 mm Beziers) while its area was correct. So the six-argument form is
+the only one that is right on both counts, with the vertices matched to `(first, last)` by evaluating
+the pcurve at `first`.
+
+### Combined effect on Body11-1
+
+| | before | after |
+|---|---|---|
+| worst region (id 3) | 1868.9974 (**17.46×** its 107.0447 mesh area) | 109.2394 (**1.0205×**) |
+| region 58 | 1319.402 (8.21×) | in range |
+| **body area** | 7811.92 (**5.74×**) | **1373.90 (1.0102×)** |
+| regions out of range | 4 | **0** |
+| free edges (analytic body) | 76 | **24** |
+
+The body is now **dimensionally sound**, and the area guard passes it.
+
+## 8a. What still blocks Gate 1: a plane-cascade, not a fit error
+
+24 free edges remain. They are **not** tolerance noise and **not** mis-fit faces — measured by
+sweeping the sew tolerance:
+
+| sew tolerance | free edges |
+|---|---|
+| 0.0118 (1×) | 72 |
+| 0.0589 (5×) | 24 |
+| 0.1177 (10×) | 24 |
+| **0.5886 (50×)** | **0** |
+
+The 24 edges are all **6.113 mm** long, lying on the lines `y = 2130.6` and `y = 2141.1` — the
+**planar cascade**. Non-coplanar planes are recognised as separate regions, their individual faces
+are built independently, and their boundaries land up to `0.59 mm` apart on the shared line because
+each face's boundary is traced from its own patch of mesh. `MergeSameSurface`
+(`PrimitiveClassifier.cs:320`) only folds **coplanar** planes (`SamePlane`: normal agreement
+`> 0.9999` and `|dot| <= tol`), so a right-angled pair is never joined.
+
+This is a **different defect class** from the arc bug: correct geometry that simply does not meet.
+Fixing the arc bug exposed it — at 5.74× inflation the body was so wrong that nothing reached the
+sew stage to reveal it.
+
+**Options, in order of preference:**
+1. **Extend the merge to piecewise-smooth neighbours** — treat two planes meeting within a small
+   dihedral as one face region for boundary purposes. Risks changing every part's region count.
+2. **Snap coincident-but-unshared boundaries** before sewing: cluster free-edge endpoints within a
+   threshold and rebuild the wire on the shared vertices. Local, testable, and does not touch
+   recognition.
+3. Accept a wider sew tolerance for admitted open shells only. Cheapest, but it hides the gap rather
+   than closing it, and 0.5886 mm on a 10 mm feature is not a tolerance — it is a modelling error.
 
 ## 9. Two wiring defects the suite caught after Phase C
 

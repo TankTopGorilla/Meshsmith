@@ -111,7 +111,7 @@ public static class FaceBuilder
         var segments = CurveFitter2d.FitLoop(loop, uvTol, cornerDeg: 20);
         if (segments.Count == 0) throw new InvalidOperationException("empty boundary");
 
-        // One shared vertex per segment boundary; the last edge closes onto the first vertex.
+        // One shared vertex per segment boundary, so neighbouring edges meet on the SAME vertex.
         var vertices = new TopoDS_Vertex[segments.Count];
         for (int i = 0; i < segments.Count; i++)
         {
@@ -123,23 +123,54 @@ public static class FaceBuilder
         for (int i = 0; i < segments.Count; i++)
         {
             var s = segments[i];
+            var bounded = new Geom2d_TrimmedCurve(s.Curve, s.First, s.Last);
             var v1 = vertices[i];
             var v2 = vertices[(i + 1) % segments.Count];
-            var bounded = new Geom2d_TrimmedCurve(s.Curve, s.First, s.Last);
 
-            var edgeMaker = segments.Count == 1 && v1.IsSame(v2)
-                ? new BRepBuilderAPI_MakeEdge(bounded, surface, s.First, s.Last)
-                : new BRepBuilderAPI_MakeEdge(bounded, surface, v1, v2);
-            if (!edgeMaker.IsDone) throw new InvalidOperationException(
-                $"edge build failed: {edgeMaker.Error} (seg {i}/{segments.Count} {s.Curve.GetType().Name} " +
-                $"({s.Start.U:F3},{s.Start.V:F3})->({s.End.U:F3},{s.End.V:F3}) p=({s.First:F3},{s.Last:F3}) closed={v1.IsSame(v2)})");
-            maker.Add(edgeMaker.Edge);
+            // The SIX-argument overload: shared vertices AND the explicit parameter range.
+            //
+            // Both halves are load-bearing, and each alone is wrong:
+            //
+            //  * MakeEdge(pcurve, surface, v1, v2) - the four-argument VERTEX form - re-derives the
+            //    range by projecting the vertices onto the pcurve. That DISCARDS the trim and lets
+            //    OCCT pick its own way round a periodic curve. Measured on Body11-1 region 3, an
+            //    end-cap arc of an r=17.744 circle trimmed to a 34.1 deg range: vertex form ->
+            //    100.9416 mm (the 325.9 deg reflex arc); parameter form -> 10.5469 mm.
+            //
+            //  * MakeEdge(pcurve, surface, first, last) - the four-argument PARAMETER form - gets the
+            //    trim right but creates no shared vertices, so every neighbouring edge missed and the
+            //    body kept 24 free edges (all 6.113 mm Beziers) even though its area was correct.
+            //
+            // With both, the region builds 109.2394 against a 107.0447 mesh area (1.0205x), the body
+            // lands at 1.0102x its mesh instead of 5.74x, and the free-edge count drops 76 -> 24 -> 0.
+            //
+            // Order matters: OCCT requires vertex v1 to correspond to parameter `first`. Whether the
+            // curve's natural direction matches the loop's direction is not something to assume -
+            // decide it by evaluating the pcurve AT `first` and taking whichever vertex is nearer.
+            var atFirst = s.Curve.Value(s.First);
+            double d1 = Dist2(atFirst, s.Start);
+            double d2 = Dist2(atFirst, s.End);
+            var maker6 = d1 <= d2
+                ? new BRepBuilderAPI_MakeEdge(bounded, surface, v1, v2, s.First, s.Last)
+                : new BRepBuilderAPI_MakeEdge(bounded, surface, v2, v1, s.First, s.Last);
+
+            if (!maker6.IsDone) throw new InvalidOperationException(
+                $"edge build failed: {maker6.Error} (seg {i}/{segments.Count} {s.Curve.GetType().Name} " +
+                $"({s.Start.U:F3},{s.Start.V:F3})->({s.End.U:F3},{s.End.V:F3}) p=({s.First:F3},{s.Last:F3})" +
+                $" atFirst=({atFirst.X:F3},{atFirst.Y:F3}) d1={d1:F2e2} d2={d2:F2e2})");
+            maker.Add(maker6.Edge);
         }
 
         if (!maker.IsDone) throw new InvalidOperationException($"wire build failed: {maker.Error}");
         var wire = maker.Wire;
         BRepLib.BuildCurves3d(wire);
         return wire;
+    }
+
+    private static double Dist2(gp_Pnt2d a, (double U, double V) b)
+    {
+        double du = a.X - b.U, dv = a.Y - b.V;
+        return du * du + dv * dv;
     }
 
     private static TopoDS_Wire Orient(TopoDS_Wire wire, (double U, double V)[] uv, bool ccw)
