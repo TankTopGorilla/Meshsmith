@@ -69,6 +69,11 @@ public static class SolidBuilder
         var validity = new BRepCheck_Analyzer(shape);
         if (unify && validity.IsValid())
         {
+            // BRepBuilderAPI_Sewing can leave split/merged edges with only 2D pcurves and a null 3D
+            // curve handle. ShapeUpgrade_UnifySameDomain.Build() dereferences the 3D curve unchecked
+            // and terminates the process with AccessViolationException (0xC0000005) - measured on
+            // Body308-1.STL and Body374-1.STL. Materialising missing 3D curves first avoids the crash.
+            BRepLib.BuildCurves3d(shape);
             var unifier = new ShapeUpgrade_UnifySameDomain(shape, true, true, false);
             unifier.Build();
             shape = MergeOrKeepExact(unifier.Shape, shape);
