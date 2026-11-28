@@ -42,7 +42,7 @@ All notable changes to Meshsmith are documented in this file. Every benchmark an
 ### Tests & Verification
 - `Meshsmith.Core.Tests`: **223/223** passing (up from 154 in `0.1.5`)
 - `Meshsmith.App.Tests`: **160/160** passing (up from 159 in `0.1.5`)
-- Published package `Meshsmith-0.1.6-win-x64.zip` (`169,096,990` bytes, `SHA-256: 430DF0D5DF000180268E899AB5AE1FA0F59A415FBE7D5C04A1500E6E663B10A8`) verified from a clean zip extraction (`--selftest` + WPF/Worker `--shot`, `0` binding errors).
+- Published package `Meshsmith-0.1.6-win-x64.zip` (`169,096,990` bytes, `SHA-256: 99D2F2FF51A423A1755F73FA48449FF97FC41E0D461EC4345E98476EB6A526C6`) verified from a clean zip extraction (`--selftest` + WPF/Worker `--shot`, `0` binding errors).
 
 ---
 
