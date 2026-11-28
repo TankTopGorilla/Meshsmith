@@ -89,6 +89,40 @@ public static class Fitters
         };
     }
 
+    /// <summary>
+    /// Refines a fitted cylinder's cross-section centre and radius via a 2D Kasa circle fit
+    /// perpendicular to <see cref="CylinderPrimitive.Axis"/> when that achieves a strictly tighter
+    /// vertex residual. Used on coarse fillet strips whose boundary vertex normals lack adjacent
+    /// flat walls and pull the normal-based radius inward.
+    /// </summary>
+    internal static CylinderPrimitive RefineCylinderCrossSection(
+        CylinderPrimitive cyl, IReadOnlyList<Vec3> pts, double tol, double diag)
+    {
+        if (pts.Count < 3) return cyl;
+
+        var (e1, e2) = Basis(cyl.Axis);
+        var q = new (double X, double Y)[pts.Count];
+        for (int i = 0; i < pts.Count; i++)
+            q[i] = (Vec3.Dot(pts[i], e1), Vec3.Dot(pts[i], e2));
+        if (!TryCircle(q, out double kcx, out double kcy, out double kRadius)) return cyl;
+        if (kRadius < 1e-6 || kRadius > 10 * diag) return cyl;
+
+        var kCentre = e1 * kcx + e2 * kcy;
+        double kMax = 0, kSum = 0;
+        for (int i = 0; i < pts.Count; i++)
+        {
+            var d = pts[i] - kCentre;
+            double rho = (d - cyl.Axis * Vec3.Dot(d, cyl.Axis)).Length;
+            double err = Math.Abs(rho - kRadius);
+            kMax = Math.Max(kMax, err); kSum += err;
+            if (kMax > tol) return cyl;
+        }
+
+        return kMax < cyl.FitMax
+            ? cyl with { PointOnAxis = kCentre, Radius = kRadius, FitMax = kMax, FitMean = kSum / pts.Count }
+            : cyl;
+    }
+
     public static ConePrimitive? FitCone(IReadOnlyList<Vec3> pts, IReadOnlyList<Vec3> normals,
                                          double tol, double diag)
     {

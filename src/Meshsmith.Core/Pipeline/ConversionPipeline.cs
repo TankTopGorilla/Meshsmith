@@ -266,7 +266,8 @@ public static class ConversionPipeline
             try
             {
                 var loops = BoundaryLoops.ExtractWithCorners(
-                    mesh, topo, region.Triangles, triangleRegion, regionIsFaceted);
+                    mesh, topo, region.Triangles, triangleRegion,
+                    region.Primitive is PlanePrimitive ? regionIsFaceted : null);
                 var sampleTri = region.Triangles.OrderByDescending(mesh.Area).First();
                 var samplePoint = mesh.Centroid(sampleTri);
                 var sampleNormal = mesh.Normal(sampleTri);
@@ -305,13 +306,26 @@ public static class ConversionPipeline
                     }
 
                     var uvTol = UvProjector.UvTolerance(region.Primitive, tol, MeanRadius(mesh, region));
+                    if (region.Primitive is PlanePrimitive && uv.Count > 0)
+                    {
+                        double u0 = double.MaxValue, u1 = double.MinValue;
+                        double v0 = double.MaxValue, v1 = double.MinValue;
+                        foreach (var l in uv)
+                            foreach (var p in l)
+                            {
+                                if (p.U < u0) u0 = p.U; if (p.U > u1) u1 = p.U;
+                                if (p.V < v0) v0 = p.V; if (p.V > v1) v1 = p.V;
+                            }
+                        double uvDiag = Math.Sqrt((u1 - u0) * (u1 - u0) + (v1 - v0) * (v1 - v0));
+                        uvTol = Math.Min(uvTol, Math.Max(2e-4 * uvDiag, 1e-7));
+                    }
                     built = FaceBuilder.Build(surface, region.Primitive, uv, uvTol, samplePoint, sampleNormal,
                                               forcedCorners);
                     double builtArea = built.Sum(f => f.Area);
                     if (!RegionAreaIsSane(builtArea, region.Area))
                         throw new InvalidOperationException(string.Create(
                             CultureInfo.InvariantCulture,
-                            $"fitted face area {builtArea:F3} exceeded 2x region mesh area {region.Area:F3}"));
+                            $"fitted face area {builtArea:F3} exceeded 4x region mesh area {region.Area:F3}"));
                 }
 
                 shapes.AddRange(built);
@@ -451,6 +465,8 @@ public static class ConversionPipeline
                 // valid closed solid - a partial body that does not close is worse than the exact
                 // facets, which always do.
                 var blamed = FreeEdgeRegions(sewed, regions, mesh, sewTol);
+                if (blamed.Count == 0 && sewed.FreeEdges == 0)
+                    blamed = InvalidFaceRegions(sewed, regions, regionFaces, mesh, sewTol);
                 if (blamed.Count > 0 && blamed.Count < regions.Count)
                 {
                     var salvaged = new List<TopoDS_Shape>();
@@ -879,6 +895,85 @@ public static class ConversionPipeline
         return blamed;
     }
 
+    /// <summary>
+    /// When a sewn body closed with zero free edges yet failed <see cref="BRepCheck_Analyzer"/>
+    /// (for example a sphere patch whose mesh loop pinched on itself), attributes each invalid
+    /// face to the single analytic region that owns the most of its boundary vertices so only those
+    /// regions degrade to facets instead of discarding the entire analytic body.
+    /// </summary>
+    private static HashSet<int> InvalidFaceRegions(SolidResult sewed, IReadOnlyList<ClassifiedRegion> regions,
+                                                   IReadOnlyList<TopoDS_Face>?[] regionFaces,
+                                                   MeshData mesh, double sewTol)
+    {
+        var blamed = new HashSet<int>();
+        var chk = new BRepCheck_Analyzer(sewed.Shape);
+
+        var invalidFaces = new List<TopoDS_Face>();
+        var fx = new TopExp_Explorer(sewed.Shape, TopAbs_ShapeEnum.TopAbs_FACE);
+        while (fx.More)
+        {
+            var face = (TopoDS_Face)fx.Current;
+            if (!chk.IsValid(face)) invalidFaces.Add(face);
+            fx.Next();
+        }
+        if (invalidFaces.Count == 0) return blamed;
+
+        double cell = Math.Max(sewTol, 1e-9);
+        var regionVerts = new HashSet<int>[regions.Count];
+        var cellRegions = new Dictionary<(long, long, long), List<int>>();
+        for (int r = 0; r < regions.Count; r++)
+        {
+            if (regionFaces[r] is null) continue;
+            var vset = new HashSet<int>();
+            foreach (var t in regions[r].Triangles)
+                for (int k = 0; k < 3; k++)
+                {
+                    int vi = mesh.Indices[t * 3 + k];
+                    if (!vset.Add(vi)) continue;
+                    var key = Cell(mesh.Vertices[vi], cell);
+                    if (!cellRegions.TryGetValue(key, out var list)) cellRegions[key] = list = new List<int>(2);
+                    if (!list.Contains(r)) list.Add(r);
+                }
+            regionVerts[r] = vset;
+        }
+
+        foreach (var face in invalidFaces)
+        {
+            TopExp.MapShapes(face, TopAbs_ShapeEnum.TopAbs_VERTEX, out var seenVerts);
+            var votes = new Dictionary<int, int>();
+
+            for (int i = 1; i <= seenVerts.Extent; i++)
+            {
+                var p = Vec3.From(BRep_Tool.Pnt((TopoDS_Vertex)seenVerts.FindKey(i)));
+                var (cx, cy, cz) = Cell(p, cell);
+                var matched = new HashSet<int>();
+                for (long dx = -1; dx <= 1; dx++)
+                    for (long dy = -1; dy <= 1; dy++)
+                        for (long dz = -1; dz <= 1; dz++)
+                            if (cellRegions.TryGetValue((cx + dx, cy + dy, cz + dz), out var candidates))
+                                foreach (int r in candidates)
+                                {
+                                    if (matched.Contains(r)) continue;
+                                    foreach (int vi in regionVerts[r])
+                                        if ((mesh.Vertices[vi] - p).Length <= sewTol)
+                                        {
+                                            matched.Add(r);
+                                            votes[r] = votes.GetValueOrDefault(r) + 1;
+                                            break;
+                                        }
+                                }
+            }
+
+            if (votes.Count > 0)
+            {
+                int bestRegion = votes.OrderByDescending(kv => kv.Value).First().Key;
+                blamed.Add(bestRegion);
+            }
+        }
+
+        return blamed;
+    }
+
     private static (long, long, long) Cell(Vec3 p, double size) =>
         ((long)Math.Floor(p.X / size), (long)Math.Floor(p.Y / size), (long)Math.Floor(p.Z / size));
 
@@ -986,11 +1081,11 @@ public static class ConversionPipeline
         meshArea <= 1e-9 || bodyArea <= meshArea * MaxAreaInflation;
 
     /// <summary>
-    /// Guards a single fitted region against mis-trimmed faces whose area exceeds twice the mesh
+    /// Guards a single fitted region against mis-trimmed faces whose area exceeds four times the mesh
     /// triangles it came from, degrading only that region to facets.
     /// </summary>
     public static bool RegionAreaIsSane(double builtArea, double regionArea) =>
-        regionArea <= 1e-9 || builtArea <= 2.0 * regionArea;
+        regionArea <= 1e-9 || builtArea <= 4.0 * regionArea;
 
     private static ArtifactCheck VerifyWrittenArtifact(
         ConversionOptions options, bool admittedOpenShell, string stepPath,

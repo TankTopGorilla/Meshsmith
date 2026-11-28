@@ -80,7 +80,7 @@ public static class PrimitiveClassifier
         if (options.SecondChance)
             result = SecondChance(mesh, topo, result, options, cancellationToken);
 
-        return SplitByConnectivity(mesh, topo, MergeSameSurface(mesh, result, options.Tolerance));
+        return SplitByConnectivity(mesh, topo, MergeSameSurface(mesh, result, options.Tolerance), options.Tolerance);
     }
 
     public static Primitive? FitRegion(MeshData mesh, int[] triangles, double tol, double diag)
@@ -93,7 +93,17 @@ public static class PrimitiveClassifier
         var (points, normals) = UniquePointsAndNormals(mesh, triangles);
 
         var plane = Fitters.FitPlane(points, tol);
-        if (plane is not null) return plane;
+        if (plane is not null)
+        {
+            // On long extruded parts (`tol = 2e-4 * diag`), a narrow curved fillet strip can fall
+            // below the mesh-wide plane tolerance even though a cylinder fits much more tightly.
+            if (plane.FitMax > tol * 0.1)
+            {
+                var cyl = Fitters.FitCylinder(points, normals, tol, diag);
+                if (cyl is not null && cyl.FitMax < plane.FitMax * 0.25) return cyl;
+            }
+            return plane;
+        }
 
         var cylinder = Fitters.FitCylinder(points, normals, tol, diag);
         if (cylinder is not null) return cylinder;
@@ -224,6 +234,11 @@ public static class PrimitiveClassifier
                     var prim = FitWithRefit(mesh, piece, options, out var kept);
                     if (prim is CylinderPrimitive or ConePrimitive or PlanePrimitive && kept.Length >= 6)
                     {
+                        if (prim is CylinderPrimitive cyl)
+                        {
+                            var (keptPts, _) = UniquePointsAndNormals(mesh, kept);
+                            prim = Fitters.RefineCylinderCrossSection(cyl, keptPts, options.Tolerance, mesh.Diagonal);
+                        }
                         foreach (var t in kept) taken[t] = true;
                         accepted.Add(new ClassifiedRegion(kept, prim with { SourceTriangles = kept.Length },
                                                           AverageNormal(mesh, kept), Area(mesh, kept)));
@@ -456,16 +471,24 @@ public static class PrimitiveClassifier
     /// IKI P1, IKI Part 1 and ATLAS) and the per-body degradation never engages.
     /// </summary>
     internal static List<ClassifiedRegion> SplitByConnectivity(MeshData mesh, MeshTopology topo,
-                                                               List<ClassifiedRegion> regions)
+                                                               List<ClassifiedRegion> regions,
+                                                               double tol = 0)
     {
         var split = new List<ClassifiedRegion>(regions.Count);
         foreach (var region in regions)
         {
-            foreach (var piece in ConnectedPieces(topo, region.Triangles))
+            var pieces = ConnectedPieces(topo, region.Triangles);
+            foreach (var piece in pieces)
             {
                 if (piece.Length == region.Triangles.Length) { split.Add(region); continue; }
-                split.Add(new ClassifiedRegion(piece, Reprime(region.Primitive, piece.Length),
-                                               AverageNormal(mesh, piece), Area(mesh, piece)));
+                var prim = Reprime(region.Primitive, piece.Length);
+                if (tol > 0 && prim is PlanePrimitive)
+                {
+                    var (pts, _) = UniquePointsAndNormals(mesh, piece);
+                    var refit = Fitters.FitPlane(pts, tol);
+                    if (refit is not null) prim = refit with { SourceTriangles = piece.Length };
+                }
+                split.Add(new ClassifiedRegion(piece, prim, AverageNormal(mesh, piece), Area(mesh, piece)));
             }
         }
         return split;

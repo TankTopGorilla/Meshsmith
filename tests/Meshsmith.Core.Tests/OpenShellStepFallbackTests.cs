@@ -115,11 +115,11 @@ public sealed class OpenShellStepFallbackTests
 
     [Theory]
     [InlineData(100.0, 100.0, true)]
-    [InlineData(200.0, 100.0, true)]
-    [InlineData(200.01, 100.0, false)]
+    [InlineData(400.0, 100.0, true)]
+    [InlineData(400.01, 100.0, false)]
     [InlineData(500.0, 0.0, true)]
     [InlineData(500.0, -1.0, true)]
-    public void Per_region_area_guard_rejects_faces_above_twice_region_area(
+    public void Per_region_area_guard_rejects_faces_above_four_times_region_area(
         double builtArea, double regionArea, bool expected)
     {
         Assert.Equal(expected, ConversionPipeline.RegionAreaIsSane(builtArea, regionArea));

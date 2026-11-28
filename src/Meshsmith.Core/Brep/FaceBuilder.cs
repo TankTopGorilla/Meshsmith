@@ -18,19 +18,25 @@ public static class FaceBuilder
         if (surface.IsUPeriodic && uvLoops.Any(l => SpansFullPeriod(l, surface)))
             return BuildPeriodicBand(prim, uvLoops, samplePoint, sampleNormal);
 
-        var wires = new List<TopoDS_Wire>();
+        var wires = new List<TopoDS_Wire>(uvLoops.Count);
+        var wireAreas = new List<double>(uvLoops.Count);
         for (int i = 0; i < uvLoops.Count; i++)
         {
             var fc = forcedCorners is not null && i < forcedCorners.Count ? forcedCorners[i] : null;
-            wires.Add(BuildWire(surface, uvLoops[i], uvTol, fc));
+            var wire = BuildWire(surface, uvLoops[i], uvTol, fc);
+            wires.Add(wire);
+            double area = Wire2dArea(wire, surface);
+            wireAreas.Add(Math.Abs(area) > 1e-18 ? area : SignedArea(uvLoops[i]));
         }
 
-        // Outer wire = largest |signed area| in parameter space; ensure CCW, holes CW.
+        // Outer wire = largest |signed area| in parameter space; ensure CCW, holes CW using the
+        // built wire's actual 2D winding (a 1-segment circle always runs CCW even when the input
+        // mesh loop was CW, so checking uvLoops[i] leaves mixed-hole faces with opposite windings).
         var order = Enumerable.Range(0, uvLoops.Count)
-            .OrderByDescending(i => Math.Abs(SignedArea(uvLoops[i]))).ToArray();
+            .OrderByDescending(i => Math.Abs(wireAreas[i])).ToArray();
 
-        var outer = Orient(wires[order[0]], uvLoops[order[0]], ccw: true);
-        var holes = order.Skip(1).Select(i => Orient(wires[i], uvLoops[i], ccw: false)).ToList();
+        var outer = Orient(wires[order[0]], wireAreas[order[0]], ccw: true);
+        var holes = order.Skip(1).Select(i => Orient(wires[i], wireAreas[i], ccw: false)).ToList();
 
         TopoDS_Face? face = null;
         if (holes.Count == 0)
@@ -42,15 +48,23 @@ public static class FaceBuilder
         else
         {
             // Whether a wire becomes a hole depends on its orientation relative to the
-            // surface normal. Try both and keep the candidate that actually subtracts
+            // surface normal. Try both and prefer a valid candidate that actually subtracts
             // (smaller area); a missed hole reports outer+inner.
+            bool bestValid = false;
             foreach (var flip in new[] { false, true })
             {
                 var maker = new BRepBuilderAPI_MakeFace(surface, outer);
                 foreach (var h in holes) maker.Add(flip ? (TopoDS_Wire)h.Reversed : h);
                 if (!maker.IsDone) continue;
                 var candidate = maker.Face;
-                if (face is null || candidate.Area < face.Area) face = candidate;
+                bool valid = new BRepCheck_Analyzer(candidate).IsValid();
+                if (face is null
+                    || (valid && !bestValid)
+                    || (valid == bestValid && candidate.Area < face.Area))
+                {
+                    face = candidate;
+                    bestValid = valid;
+                }
             }
             if (face is null) throw new InvalidOperationException("face with holes could not be built");
         }
@@ -179,11 +193,44 @@ public static class FaceBuilder
         return du * du + dv * dv;
     }
 
-    private static TopoDS_Wire Orient(TopoDS_Wire wire, (double U, double V)[] uv, bool ccw)
+    private static TopoDS_Wire Orient(TopoDS_Wire wire, double signedArea, bool ccw)
     {
-        double area = SignedArea(uv);
-        bool isCcw = area > 0;
+        bool isCcw = signedArea > 0;
         return isCcw == ccw ? wire : (TopoDS_Wire)wire.Reversed;
+    }
+
+    private static double Wire2dArea(TopoDS_Wire wire, Geom_Surface surface)
+    {
+        var pts = new List<gp_Pnt2d>();
+        var loc = new TopLoc_Location();
+        var wex = new BRepTools_WireExplorer(wire);
+        while (wex.More)
+        {
+            var edge = wex.Current;
+            var pc = BRep_Tool.CurveOnSurface(edge, surface, loc, out double first, out double last);
+            if (pc is not null)
+            {
+                bool rev = edge.Orientation == TopAbs_Orientation.TopAbs_REVERSED;
+                const int Samples = 8;
+                for (int k = 0; k < Samples; k++)
+                {
+                    double frac = (double)k / Samples;
+                    double t = rev ? last - frac * (last - first) : first + frac * (last - first);
+                    pts.Add(pc.Value(t));
+                }
+            }
+            wex.Next();
+        }
+        if (pts.Count < 3) return 0;
+
+        double area = 0;
+        for (int i = 0; i < pts.Count; i++)
+        {
+            var p = pts[i];
+            var q = pts[(i + 1) % pts.Count];
+            area += p.X * q.Y - q.X * p.Y;
+        }
+        return area / 2.0;
     }
 
     private static double SignedArea((double U, double V)[] p)

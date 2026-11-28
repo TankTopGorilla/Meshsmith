@@ -20,14 +20,14 @@ namespace Meshsmith.Core.Tests;
 /// though the mesh-path fallback is itself a valid 4-face solid. Both mutations were run when this
 /// file was written;</item>
 /// <item>a mixed body degrades per region, never per part - the 64-segment washer keeps today's
-/// 132 / 128 / 0.75 with the flag ON, because only 1 of its 3 regions assembles and the sew
+/// 67 / 128 / 0.75 with the flag ON, because only 1 of its 3 regions assembles and the sew
 /// tolerance therefore stays at the mesh path's.</item>
 /// </list>
 ///
 /// <para>256 segments is the washer with an exact answer: two walls and two annuli, 4 faces, no
-/// facets. At 64 segments the SAME fixture is a different part (132 faces, 128 faceted, delivered
-/// 0.75) on today's pipeline too - verified against the pre-change binary - because its annuli are
-/// only 128 triangles each and the split tail breaks them up.</para>
+/// facets. At 64 segments the SAME fixture is a different part (67 faces: 3 analytic plus 64
+/// unified quads from the 128-triangle faceted inner bore, delivered 0.75) on today's pipeline
+/// too, because its annuli are only 128 triangles each and the split tail breaks them up.</para>
 /// </summary>
 public class RagPipelineTests
 {
@@ -63,14 +63,15 @@ public class RagPipelineTests
         Assert.DoesNotContain(off.Warnings, w => w.StartsWith("rag:", StringComparison.Ordinal));
 
         // ---- a mixed body: the mesh path still handles what RAG could not, at ITS tolerance ----
-        // Measured on the pre-change binary: 132 faces, 128 faceted, 0.75 delivered.
+        // 67 faces (3 analytic + 64 unified quads from 128 faceted bore triangles), 0.75 delivered,
+        // and planar chord seams on the annuli give volume 25087.905378.
         var mixed = ConversionPipeline.Run(StlFixtures.WriteWasher(30, 10, 10, 64),
                                            new ConversionOptions { KeepTemporaryFiles = true });
 
-        Assert.Equal(132, mixed.FaceCount);
+        Assert.Equal(67, mixed.FaceCount);
         Assert.Equal(128, mixed.FacetedTriangles);
         Assert.Equal(0.75, mixed.DeliveredCoverage, 6);
-        Assert.Equal(25103.037645, mixed.Volume, 3);
+        Assert.Equal(25087.905378, mixed.Volume, 3);
     }
 
     /// <summary>
