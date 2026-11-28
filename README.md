@@ -11,14 +11,18 @@ from disk and checked before the app calls it a success.
 
 ## Status
 
-- **0.1.5**, Windows desktop app (WPF, .NET 8) with a headless CLI and an isolated conversion worker.
+- **0.1.6**, Windows desktop app (WPF, .NET 8) with a headless CLI and an isolated conversion worker. Full release history in [CHANGELOG.md](CHANGELOG.md).
+- **0.1.6 highlights (measured):**
+  - **Analytic delivery & seam quality:** region-junction boundary splitting, reflex-arc wrap repair, and actual 2D wire winding raised `Body11-1` delivered coverage `0.0 → 96.4 %` (`71` faces, valid solid) and lifted the 25-part corpus median to **`95.4 %`** (`23/25` valid, `0` crashes, `38.95 s → 27.69 s`).
+  - **Open analytic shells:** salvaged open shells now export honestly as STEP `SHELL_BASED_SURFACE_MODEL` verified by surface area (`OPEN SHELL` in the UI, `--strict-solid` in the CLI to require a closed solid), with automatic faceted fallback if STEP verification fails.
+  - **CAD extrusion & speed:** pre-stitched faceted shells (`FacetedBuilder.BuildShells`), coarse-fillet cross-section refit, and un-subdivided CAD wall recovery took a `1,000 mm` 45×45 aluminum sigma profile from **`52.2 s / 1.7 %` delivered** to **`5.8 s / 81.3 %` delivered** (`658` faces, `valid=True`, `artifact=verified`), and converted a `151 k`-triangle part (`Poşet Mandalı`) in `40.4 s` at **`83.8 %`** delivered (`valid=True`).
+  - **Crash fix:** `BRepLib.BuildCurves3d` before `ShapeUpgrade_UnifySameDomain` eliminated native `0xC0000005` crashes on split edges (`Body308-1`, `Body374-1`).
 - **Opens `.stl`, `.glb`, `.gltf` and `.fbx`** from the file dialog — glTF is metres by spec, so a
   `0.01`-unit cube arrives as **10 mm / 1,000 mm³ exactly** (the unit actually applied is printed in the
   report). FBX declares no usable unit (`UnitScaleFactor=1.0` whatever Blender's unit setting), so the
   app **warns on every FBX read** rather than guessing. Draco/meshopt-compressed glTF and points/lines
   fail with a named message instead of a stack trace.
-- **6 of 6** real test parts convert to a valid solid; 0 crashes.
-- `Meshsmith.Core` 154 tests, `Meshsmith.App` 159 tests.
+- `Meshsmith.Core` **223** tests, `Meshsmith.App` **160** tests (383 total, all green).
 - **R1.2**, measured through the CLI: IKI KATLI MONT P1 and Part 2 now export **2,024 faces** (was
   2,784) as 8 solids at 96.8 % analytic coverage, `artifact=verified`; `pin.stl` is unchanged at
   4 faces, valid.
