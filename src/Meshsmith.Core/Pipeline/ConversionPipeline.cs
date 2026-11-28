@@ -1,4 +1,5 @@
 ﻿using System.Diagnostics;
+using System.Globalization;
 using Meshsmith.Core.Brep;
 using Meshsmith.Core.Export;
 using Meshsmith.Core.Fit;
@@ -259,11 +260,13 @@ public static class ConversionPipeline
 
             try
             {
-                var surface = SurfaceFactory.Create(region.Primitive);
                 var loops = BoundaryLoops.ExtractWithCorners(mesh, topo, region.Triangles, triangleRegion);
                 var sampleTri = region.Triangles.OrderByDescending(mesh.Area).First();
                 var samplePoint = mesh.Centroid(sampleTri);
                 var sampleNormal = mesh.Normal(sampleTri);
+                var surface = loops.Count == 0
+                    ? SurfaceFactory.Create(region.Primitive)
+                    : SurfaceFactory.Create(region.Primitive, sampleNormal);
 
                 List<TopoDS_Face> built;
 
@@ -298,6 +301,11 @@ public static class ConversionPipeline
                     var uvTol = UvProjector.UvTolerance(region.Primitive, tol, MeanRadius(mesh, region));
                     built = FaceBuilder.Build(surface, region.Primitive, uv, uvTol, samplePoint, sampleNormal,
                                               forcedCorners);
+                    double builtArea = built.Sum(f => f.Area);
+                    if (!RegionAreaIsSane(builtArea, region.Area))
+                        throw new InvalidOperationException(string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"fitted face area {builtArea:F3} exceeded 2x region mesh area {region.Area:F3}"));
                 }
 
                 faces.AddRange(built);
@@ -546,15 +554,31 @@ public static class ConversionPipeline
         bool overTheLimit = sewed.Faces > options.VerifyFaceLimit;
 
         Mark("writing");
-        var artifact =
-            !options.VerifyArtifacts
-                ? ArtifactCheck.Skipped("artifact verification is switched off")
-                : admittedOpenShell
-                    ? ArtifactVerifier.VerifySurfaceModel(stepPath, sewed.Faces, SurfaceArea(sewed.Shape))
-                    : overTheLimit && bodyValid
-                        ? ArtifactCheck.Skipped(
-                            $"{sewed.Faces} faces is above the {options.VerifyFaceLimit}-face verification limit")
-                        : ArtifactVerifier.Verify(stepPath, sewed.Faces, sewed.Shells, sewed.Volume);
+        var artifact = VerifyWrittenArtifact(options, admittedOpenShell, stepPath, sewed, bodyValid, overTheLimit);
+
+        if (admittedOpenShell && artifact.Status == Export.ArtifactStatus.Mismatch)
+        {
+            warnings.RemoveAll(w => w.StartsWith("exported an OPEN analytic shell:", StringComparison.Ordinal));
+            warnings.Add($"open analytic shell failed STEP verification ({artifact.Detail}); exported the exact faceted solid instead");
+
+            admittedOpenShell = false;
+            faces.Clear();
+            faceRecords.Clear();
+            triangleFace = Enumerable.Repeat(-1, mesh.TriangleCount).ToArray();
+            facetedTriangles = 0;
+            regionFallbacks = 0;
+
+            for (int i = 0; i < regions.Count; i++) AddFaceted(i, counted: false);
+
+            options.Progress?.Invoke("sewing", 0.85);
+            sewed = SolidBuilder.SewRobust(faces, sewTol, unify: !closedFaces);
+            StepExporter.Write(sewed.Shape, stepPath);
+            IgesExporter.Write(sewed.Shape, igesPath);
+
+            bodyValid = sewed.IsValid;
+            overTheLimit = sewed.Faces > options.VerifyFaceLimit;
+            artifact = VerifyWrittenArtifact(options, admittedOpenShell, stepPath, sewed, bodyValid, overTheLimit);
+        }
 
         if (artifact.Status == Export.ArtifactStatus.Mismatch)
             warnings.Add($"the written STEP does not match the converted body: {artifact.Detail}");
@@ -941,6 +965,25 @@ public static class ConversionPipeline
     /// </summary>
     public static bool AreaIsSane(double bodyArea, double meshArea) =>
         meshArea <= 1e-9 || bodyArea <= meshArea * MaxAreaInflation;
+
+    /// <summary>
+    /// Guards a single fitted region against mis-trimmed faces whose area exceeds twice the mesh
+    /// triangles it came from, degrading only that region to facets.
+    /// </summary>
+    public static bool RegionAreaIsSane(double builtArea, double regionArea) =>
+        regionArea <= 1e-9 || builtArea <= 2.0 * regionArea;
+
+    private static ArtifactCheck VerifyWrittenArtifact(
+        ConversionOptions options, bool admittedOpenShell, string stepPath,
+        SolidResult sewed, bool bodyValid, bool overTheLimit) =>
+        !options.VerifyArtifacts
+            ? ArtifactCheck.Skipped("artifact verification is switched off")
+            : admittedOpenShell
+                ? ArtifactVerifier.VerifySurfaceModel(stepPath, sewed.Faces, SurfaceArea(sewed.Shape))
+                : overTheLimit && bodyValid
+                    ? ArtifactCheck.Skipped(
+                        $"{sewed.Faces} faces is above the {options.VerifyFaceLimit}-face verification limit")
+                    : ArtifactVerifier.Verify(stepPath, sewed.Faces, sewed.Shells, sewed.Volume);
 
     private static int CountEdges(TopoDS_Shape shape)
     {

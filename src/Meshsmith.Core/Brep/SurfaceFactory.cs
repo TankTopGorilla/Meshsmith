@@ -23,6 +23,23 @@ public static class SurfaceFactory
         _ => throw new NotSupportedException($"no surface for {prim.Kind}")
     };
 
+    /// <summary>
+    /// Frames bounded spherical patches so the patch normal lies on the equator (v = 0),
+    /// far from the singular poles (v = +-pi/2) where STEP round-trip can reconstruct the complement.
+    /// </summary>
+    public static Geom_Surface Create(Primitive prim, Vec3? patchNormal)
+    {
+        if (prim is SpherePrimitive s && patchNormal is { } pn && pn.Length > 0.5)
+        {
+            var n = pn.Normalized();
+            var refDir = Math.Abs(n.Z) < 0.9 ? new Vec3(0, 0, 1) : new Vec3(1, 0, 0);
+            var poleAxis = Vec3.Cross(n, refDir).Normalized();
+            return new Geom_SphericalSurface(Ax3(s.Center, poleAxis), s.Radius);
+        }
+
+        return Create(prim);
+    }
+
     public static gp_Ax3 Ax3(Vec3 origin, Vec3 axis) =>
         new(origin.ToPnt(), new gp_Dir(axis.X, axis.Y, axis.Z));
 }
