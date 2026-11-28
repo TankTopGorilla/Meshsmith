@@ -53,11 +53,13 @@ public static class BoundaryLoops
     /// <summary>
     /// Ordered boundary loops together with topological corner flags: <c>Corners[i]</c> is true where
     /// the neighbouring region across the incoming boundary edge differs from the neighbouring region
-    /// across the outgoing edge. When a loop has at least one such junction, it is rotated to start on
-    /// one so smooth runs are never artificially split at an arbitrary start vertex.
+    /// across the outgoing edge, or where either adjacent region is marked faceted in
+    /// <paramref name="regionIsFaceted"/>. When a loop has at least one such junction, it is rotated to
+    /// start on one so smooth runs are never artificially split at an arbitrary start vertex.
     /// </summary>
     public static List<BoundaryLoop> ExtractWithCorners(
-        MeshData mesh, MeshTopology topo, int[] triangles, int[] triangleRegion)
+        MeshData mesh, MeshTopology topo, int[] triangles, int[] triangleRegion,
+        bool[]? regionIsFaceted = null)
     {
         var inside = new HashSet<int>(triangles);
         var next = new Dictionary<int, List<(int To, int NeighborRegion)>>();
@@ -105,7 +107,13 @@ public static class BoundaryLoops
             {
                 int prevNb = edgeNb[(i - 1 + n) % n];
                 int nextNb = edgeNb[i];
-                if (prevNb != nextNb) corners[i] = true;
+                if (prevNb != nextNb ||
+                    (regionIsFaceted is not null &&
+                     ((prevNb >= 0 && prevNb < regionIsFaceted.Length && regionIsFaceted[prevNb]) ||
+                      (nextNb >= 0 && nextNb < regionIsFaceted.Length && regionIsFaceted[nextNb]))))
+                {
+                    corners[i] = true;
+                }
             }
 
             int firstCorner = Array.IndexOf(corners, true);

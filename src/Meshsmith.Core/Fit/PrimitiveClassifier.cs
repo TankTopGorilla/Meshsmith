@@ -172,13 +172,76 @@ public static class PrimitiveClassifier
         var accepted = new List<ClassifiedRegion>();
         int floor = Math.Max(1, options.MinPieceTriangles);
 
+        const int DefaultMinPieceTriangles = 16;
+        if (options.MinPieceTriangles <= DefaultMinPieceTriangles)
+        {
+            double totalMeshArea = 0;
+            for (int t = 0; t < n; t++) totalMeshArea += mesh.Area(t);
+            double meanTriArea = totalMeshArea / Math.Max(1, n);
+
+            // Step A: Recover un-subdivided flat CAD walls in residual at 1.0 deg dihedral.
+            // Tangent fillet transitions (6-10 deg) bridge big walls with curved fillets at 12 deg;
+            // at 1.0 deg the walls isolate cleanly into 2..15 triangle patches whose mean triangle
+            // area is >= 3x the mesh average (distinguishing CAD walls from small crumbs).
+            var residualAllowed = new bool[n];
+            foreach (var t in residual) residualAllowed[t] = true;
+            var flatPieces = RegionGrower.Grow(mesh, topo, 1.0, residualAllowed);
+            int cadFlatsAccepted = 0;
+
+            foreach (var piece in flatPieces.OrderByDescending(p => p.Length))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (piece.Length < 2 || piece.Length >= floor) continue;
+
+                double patchArea = Area(mesh, piece);
+                if (patchArea / piece.Length < 3.0 * meanTriArea) continue;
+
+                var (pts, _) = UniquePointsAndNormals(mesh, piece);
+                var plane = Fitters.FitPlane(pts, options.Tolerance * 0.1);
+                if (plane is not null)
+                {
+                    foreach (var t in piece) taken[t] = true;
+                    accepted.Add(new ClassifiedRegion(piece, plane with { SourceTriangles = piece.Length },
+                                                      AverageNormal(mesh, piece), patchArea));
+                    cadFlatsAccepted++;
+                }
+            }
+
+            // Step B: Once the flat CAD walls are removed, tangent bridges are severed and the
+            // remaining fillet strips can be regrown cleanly at 25 deg and fitted.
+            if (cadFlatsAccepted > 0)
+            {
+                var remainingAllowed = new bool[n];
+                foreach (var t in residual)
+                    if (!taken[t]) remainingAllowed[t] = true;
+
+                var filletPieces = RegionGrower.Grow(mesh, topo, 25.0, remainingAllowed);
+                foreach (var piece in filletPieces.OrderByDescending(p => p.Length))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (piece.Length < 6) continue;
+
+                    var prim = FitWithRefit(mesh, piece, options, out var kept);
+                    if (prim is CylinderPrimitive or ConePrimitive or PlanePrimitive && kept.Length >= 6)
+                    {
+                        foreach (var t in kept) taken[t] = true;
+                        accepted.Add(new ClassifiedRegion(kept, prim with { SourceTriangles = kept.Length },
+                                                          AverageNormal(mesh, kept), Area(mesh, kept)));
+                    }
+                }
+            }
+
+            residual = residual.Where(t => !taken[t]).ToArray();
+        }
+
         void Refine(int[] candidate, int level)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (candidate.Length < floor) return;
 
             var allowed = new bool[n];
-            foreach (var t in candidate) allowed[t] = true;
+            foreach (var t in candidate)
+                if (!taken[t]) allowed[t] = true;
 
             double dihedral = level == 0
                 ? options.SecondChanceDihedralDeg
@@ -206,7 +269,8 @@ public static class PrimitiveClassifier
             }
         }
 
-        Refine(Dilate(mesh, topo, regions, owner, residual), 0);
+        if (residual.Length > 0)
+            Refine(Dilate(mesh, topo, regions, owner, residual), 0);
 
         if (accepted.Count == 0) return regions;
 

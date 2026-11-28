@@ -220,6 +220,10 @@ public static class ConversionPipeline
         for (int id = 0; id < regions.Count; id++)
             foreach (var t in regions[id].Triangles) triangleRegion[t] = id;
 
+        bool[] regionIsFaceted = regions
+            .Select(r => r.Primitive is FacetedPrimitive || r.Triangles.Length < MinTrianglesForFittedFace)
+            .ToArray();
+
         for (int id = 0; id < regions.Count; id++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -261,7 +265,8 @@ public static class ConversionPipeline
 
             try
             {
-                var loops = BoundaryLoops.ExtractWithCorners(mesh, topo, region.Triangles, triangleRegion);
+                var loops = BoundaryLoops.ExtractWithCorners(
+                    mesh, topo, region.Triangles, triangleRegion, regionIsFaceted);
                 var sampleTri = region.Triangles.OrderByDescending(mesh.Area).First();
                 var samplePoint = mesh.Centroid(sampleTri);
                 var sampleNormal = mesh.Normal(sampleTri);
@@ -481,7 +486,7 @@ public static class ConversionPipeline
 
                     bool improved = attempt.FreeEdges < sewed.FreeEdges || attempt.IsValid;
                     bool usable = attempt.IsValid && attempt.FreeEdges == 0;
-                    bool admitOpen = improved && areaSane && !options.RequireClosedSolid;
+                    bool admitOpen = improved && attempt.FreeEdges > 0 && areaSane && !options.RequireClosedSolid;
 
                     if (usable || admitOpen)
                     {
