@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Occt;
 
 namespace Meshsmith.Core.Brep;
@@ -6,13 +7,29 @@ public sealed record SolidResult(TopoDS_Shape Shape, int Shells, int FreeEdges, 
 
 public static class SolidBuilder
 {
-    public static SolidResult Sew(IEnumerable<TopoDS_Face> faces, double tolerance, bool unify = true)
+    /// <summary>
+    /// Coplanar face unification stalls for 30-120s on bodies above this face count (e.g. dense
+    /// faceted meshes). Keep it enabled up to 10,000 faces (clamp_body0 is 5,076) and skip above.
+    /// </summary>
+    private const int UnifyFaceLimit = 10_000;
+
+    public static SolidResult Sew(IEnumerable<TopoDS_Face> faces, double tolerance, bool unify = true) =>
+        Sew((IEnumerable<TopoDS_Shape>)faces, tolerance, unify);
+
+    public static SolidResult Sew(IEnumerable<TopoDS_Shape> shapes, double tolerance, bool unify = true)
     {
-        var list = faces.ToList();
+        var list = shapes.ToList();
         if (list.Count == 0) throw new InvalidOperationException("no faces to sew");
 
+        if (list.All(s => s is TopoDS_Shell))
+        {
+            var preStitched = list.Cast<TopoDS_Shell>().ToList();
+            if (TryBuildFromClosedShells(preStitched, unify, out var directResult))
+                return directResult;
+        }
+
         var sewing = new BRepBuilderAPI_Sewing(tolerance);
-        foreach (var f in list) sewing.Add(f);
+        foreach (var s in list) sewing.Add(s);
         sewing.Perform();
 
         var sewed = sewing.SewedShape;
@@ -27,11 +44,57 @@ public static class SolidBuilder
         if (shells.Count == 0)
             return new SolidResult(sewed, 0, freeEdges, false, 0, 0);
 
+        return FinalizeShells(shells, sewed, freeEdges, unify);
+    }
+
+    private static bool TryBuildFromClosedShells(List<TopoDS_Shell> shells, bool unify, out SolidResult result)
+    {
+        foreach (var shell in shells)
+        {
+            if (HasOpenEdges(shell))
+            {
+                result = default!;
+                return false;
+            }
+        }
+
+        foreach (var shell in shells)
+            shell.Closed = true;
+
+        var candidate = FinalizeShells(shells, shells[0], freeEdges: 0, unify: unify);
+        if (candidate.IsValid)
+        {
+            result = candidate;
+            return true;
+        }
+
+        result = default!;
+        return false;
+    }
+
+    private static bool HasOpenEdges(TopoDS_Shell shell)
+    {
+        TopExp.MapShapesAndAncestors(shell, TopAbs_ShapeEnum.TopAbs_EDGE, TopAbs_ShapeEnum.TopAbs_FACE, out var edgeFaces);
+        int count = edgeFaces.Size;
+        if (count == 0) return true;
+        for (int i = 1; i <= count; i++)
+        {
+            if (edgeFaces.FindFromIndex(i).Size != 2)
+            {
+                var edge = (TopoDS_Edge)edgeFaces.FindKey(i);
+                if (!BRep_Tool.Degenerated(edge)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static SolidResult FinalizeShells(List<TopoDS_Shell> shells, TopoDS_Shape fallbackShape, int freeEdges, bool unify)
+    {
         TopoDS_Shape shape;
         if (shells.Count == 1)
         {
             var maker = new BRepBuilderAPI_MakeSolid(shells[0]);
-            if (!maker.IsDone) return new SolidResult(sewed, 1, freeEdges, false, 0, 0);
+            if (!maker.IsDone) return new SolidResult(fallbackShape, 1, freeEdges, false, 0, 0);
             shape = maker.Solid;
         }
         else
@@ -41,8 +104,11 @@ public static class SolidBuilder
             foreach (var s in shells)
             {
                 var maker = new BRepBuilderAPI_MakeSolid(s);
-                if (!maker.IsDone) return new SolidResult(sewed, shells.Count, freeEdges, false, 0, 0);
-                builder.Add(compound, maker.Solid);
+                if (!maker.IsDone) return new SolidResult(fallbackShape, shells.Count, freeEdges, false, 0, 0);
+                TopoDS_Shape solid = maker.Solid;
+                BRepGProp.VolumeProperties(solid, out var sProps);
+                if (sProps.Mass < 0) solid.Reverse();
+                builder.Add(compound, solid);
             }
             shape = compound;
         }
@@ -66,8 +132,9 @@ public static class SolidBuilder
         // valid, but the STEP writer transfers nothing for it and the export reads back as an empty
         // file (1,675 bytes, "no transferable shape"), while the same faces left unmerged write
         // 14,671 bytes and verify. The merge is an optimisation; the unmerged patches are exact.
-        var validity = new BRepCheck_Analyzer(shape);
-        if (unify && validity.IsValid())
+        bool valid = new BRepCheck_Analyzer(shape).IsValid();
+        int faceCount = CountFaces(shape);
+        if (unify && valid && faceCount <= UnifyFaceLimit)
         {
             // BRepBuilderAPI_Sewing can leave split/merged edges with only 2D pcurves and a null 3D
             // curve handle. ShapeUpgrade_UnifySameDomain.Build() dereferences the 3D curve unchecked
@@ -78,10 +145,11 @@ public static class SolidBuilder
             unifier.Build();
             shape = MergeOrKeepExact(unifier.Shape, shape);
             BRepGProp.VolumeProperties(shape, out props);
+            faceCount = CountFaces(shape);
+            valid = new BRepCheck_Analyzer(shape).IsValid();
         }
 
-        bool valid = new BRepCheck_Analyzer(shape).IsValid();
-        return new SolidResult(shape, shells.Count, freeEdges, valid, props.Mass, CountFaces(shape));
+        return new SolidResult(shape, shells.Count, freeEdges, valid, props.Mass, faceCount);
     }
 
     /// <summary>
@@ -148,10 +216,15 @@ public static class SolidBuilder
     /// nothing on a sewn shell (measured: Perform() returns false), so the sewing tolerance is the only
     /// knob that closes a real gap. Returns the best attempt, valid-and-closed if any rung got there.
     /// </summary>
-    public static SolidResult SewRobust(IEnumerable<TopoDS_Face> faces, double tolerance, bool unify = true)
+    public static SolidResult SewRobust(IEnumerable<TopoDS_Face> faces, double tolerance, bool unify = true) =>
+        SewRobust((IEnumerable<TopoDS_Shape>)faces, tolerance, unify);
+
+    public static SolidResult SewRobust(IEnumerable<TopoDS_Shape> shapes, double tolerance, bool unify = true)
     {
-        var list = faces.ToList();
+        var list = shapes.ToList();
+        var sw = Stopwatch.StartNew();
         var best = Sew(list, tolerance, unify);
+        sw.Stop();
         if (best.IsValid && best.FreeEdges == 0) return best;
 
         // No free edges means there is nothing left for a wider tolerance to stitch: the seams are
@@ -160,11 +233,15 @@ public static class SolidBuilder
         // rung it burned on clamp.stl re-sewed 5,784 faces for 2.2 s with nothing to show for it.
         if (best.FreeEdges == 0) return best;
 
-        foreach (double factor in new[] { 2.0, 4.0, 8.0 })
+        bool slow = sw.Elapsed.TotalSeconds > 3.0;
+        double[] factors = slow ? new[] { 2.0, 4.0 } : new[] { 2.0, 4.0, 8.0 };
+        foreach (double factor in factors)
         {
+            int prevBestFree = best.FreeEdges;
             var attempt = Sew(list, tolerance * factor, unify);
             if (attempt.IsValid && attempt.FreeEdges == 0) return attempt;
             if (attempt.FreeEdges < best.FreeEdges || (attempt.IsValid && !best.IsValid)) best = attempt;
+            if (slow && attempt.FreeEdges >= prevBestFree && !attempt.IsValid) break;
         }
         return best;
     }

@@ -121,7 +121,7 @@ public static class ConversionPipeline
         }
 
         var diag = mesh.Diagonal;
-        double tol = options.ToleranceOverride ?? Math.Clamp(2e-4 * diag, 1e-3, 0.5);
+        double tol = options.ToleranceOverride ?? Math.Clamp(2e-4 * diag, 1e-7, 0.5);
         if (decimationFrom > 0) decimationDeviation /= tol;
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -144,7 +144,8 @@ public static class ConversionPipeline
         var topo = MeshTopology.Build(mesh);
 
         options.Progress?.Invoke("building", 0.55);
-        var faces = new List<TopoDS_Face>(regions.Count);
+        var shapes = new List<TopoDS_Shape>(regions.Count);
+        var facetedTriBuffer = new List<int>();
         var faceRecords = new List<FaceRecord>(regions.Count);
         var regionFaces = new List<TopoDS_Face>?[regions.Count];   // null => this region is faceted
         var triangleRegion = Enumerable.Repeat(-1, mesh.TriangleCount).ToArray();   // index into regions
@@ -190,13 +191,13 @@ public static class ConversionPipeline
         bool admittedOpenShell = false;   // the export is an open analytic shell, not a solid
 
         // A region that was never analytic, or one OCCT refuses to trim, becomes one face per triangle.
-        void AddFaceted(int regionId, bool counted = true)
+        void AddFaceted(int regionId, bool counted = true, bool queueGeometry = true)
         {
             var target = regions[regionId];
             regionFaces[regionId] = null;
             if (counted) regionFallbacks++;
             facetedTriangles += target.Triangles.Length;
-            faces.AddRange(FacetedBuilder.Build(mesh, target.Triangles));
+            if (queueGeometry) facetedTriBuffer.AddRange(target.Triangles);
 
             // The documented schema gives a faceted face per mesh triangle.
             foreach (var t in target.Triangles)
@@ -251,7 +252,7 @@ public static class ConversionPipeline
             if (ragPlan is not null && ragPlan.Faces.TryGetValue(id, out var ragFaces))
             {
                 int ragFaceId = faceRecords.Count;
-                faces.AddRange(ragFaces);
+                shapes.AddRange(ragFaces);
                 regionFaces[id] = ragFaces;
                 foreach (int t in region.Triangles) triangleFace[t] = ragFaceId;
                 faceRecords.Add(Record(ragFaceId, region, mesh));
@@ -308,7 +309,7 @@ public static class ConversionPipeline
                             $"fitted face area {builtArea:F3} exceeded 2x region mesh area {region.Area:F3}"));
                 }
 
-                faces.AddRange(built);
+                shapes.AddRange(built);
                 regionFaces[id] = built;
 
                 foreach (var t in region.Triangles) triangleFace[t] = faceId;
@@ -325,6 +326,9 @@ public static class ConversionPipeline
                 AddFaceted(id);
             }
         }
+
+        if (facetedTriBuffer.Count > 0)
+            shapes.AddRange(FacetedBuilder.BuildShells(mesh, facetedTriBuffer));
 
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -344,8 +348,26 @@ public static class ConversionPipeline
                       && ragPlan.AssembledRegions == ragPlan.AnalyticRegions;
         var sewTol = ragBody
             ? Rag.RagBuilder.SewTolerance
-            : Math.Max(2 * tol, 1e-3);
-        var sewed = SolidBuilder.SewRobust(faces, sewTol, unify: !closedFaces);
+            : Math.Max(2 * tol, 1e-7);
+
+        SolidResult RebuildAllFaceted(bool resetFallbacks)
+        {
+            shapes.Clear();
+            facetedTriBuffer.Clear();
+            faceRecords.Clear();
+            triangleFace = Enumerable.Repeat(-1, mesh.TriangleCount).ToArray();
+            facetedTriangles = 0;
+            if (resetFallbacks) regionFallbacks = 0;
+
+            for (int i = 0; i < regions.Count; i++) AddFaceted(i, counted: false);
+            if (facetedTriBuffer.Count > 0)
+                shapes.AddRange(FacetedBuilder.BuildShells(mesh, facetedTriBuffer));
+
+            options.Progress?.Invoke("sewing", 0.85);
+            return SolidBuilder.SewRobust(shapes, sewTol, unify: !closedFaces);
+        }
+
+        var sewed = SolidBuilder.SewRobust(shapes, sewTol, unify: !closedFaces);
 
         if (!sewed.IsValid)
         {
@@ -358,22 +380,26 @@ public static class ConversionPipeline
             var keepAnalytic = new bool[regions.Count];
             bool anyKept = false, anyDropped = false;
 
-            foreach (var component in components)
+            if (components.Count > 1)
             {
-                var componentFaces = new List<TopoDS_Face>();
-                foreach (int r in component)
-                    if (regionFaces[r] is { } builtFaces) componentFaces.AddRange(builtFaces);
+                foreach (var component in components)
+                {
+                    var componentFaces = new List<TopoDS_Face>();
+                    foreach (int r in component)
+                        if (regionFaces[r] is { } builtFaces) componentFaces.AddRange(builtFaces);
 
-                bool ok = componentFaces.Count > 0 && SolidBuilder.SewRobust(componentFaces, sewTol, unify: !closedFaces).IsValid;
-                foreach (int r in component) keepAnalytic[r] = ok;
-                if (ok) anyKept = true; else anyDropped = true;
+                    bool ok = componentFaces.Count > 0 && SolidBuilder.SewRobust(componentFaces, sewTol, unify: false).IsValid;
+                    foreach (int r in component) keepAnalytic[r] = ok;
+                    if (ok) anyKept = true; else anyDropped = true;
+                }
             }
 
             bool perBodyRebuilt = false;
 
             if (anyKept && anyDropped)
             {
-                faces.Clear();
+                shapes.Clear();
+                facetedTriBuffer.Clear();
                 faceRecords.Clear();
                 triangleFace = Enumerable.Repeat(-1, mesh.TriangleCount).ToArray();
                 facetedTriangles = 0;
@@ -384,7 +410,7 @@ public static class ConversionPipeline
                     if (keepAnalytic[r] && regionFaces[r] is { } kept)
                     {
                         int faceId = faceRecords.Count;
-                        faces.AddRange(kept);
+                        shapes.AddRange(kept);
                         foreach (var t in regions[r].Triangles) triangleFace[t] = faceId;
                         faceRecords.Add(Record(faceId, regions[r], mesh));
                     }
@@ -394,9 +420,11 @@ public static class ConversionPipeline
                         AddFaceted(r, counted: regionFaces[r] is not null);
                     }
                 }
+                if (facetedTriBuffer.Count > 0)
+                    shapes.AddRange(FacetedBuilder.BuildShells(mesh, facetedTriBuffer));
 
                 options.Progress?.Invoke("sewing", 0.85);
-                sewed = SolidBuilder.SewRobust(faces, sewTol, unify: !closedFaces);
+                sewed = SolidBuilder.SewRobust(shapes, sewTol, unify: !closedFaces);
                 perBodyRebuilt = true;
             }
 
@@ -420,10 +448,13 @@ public static class ConversionPipeline
                 var blamed = FreeEdgeRegions(sewed, regions, mesh, sewTol);
                 if (blamed.Count > 0 && blamed.Count < regions.Count)
                 {
-                    var salvaged = new List<TopoDS_Face>();
+                    var salvaged = new List<TopoDS_Shape>();
+                    var salvagedTris = new List<int>();
                     for (int r = 0; r < regions.Count; r++)
                         if (!blamed.Contains(r) && regionFaces[r] is { } keptFaces) salvaged.AddRange(keptFaces);
-                        else salvaged.AddRange(FacetedBuilder.Build(mesh, regions[r].Triangles));
+                        else salvagedTris.AddRange(regions[r].Triangles);
+                    if (salvagedTris.Count > 0)
+                        salvaged.AddRange(FacetedBuilder.BuildShells(mesh, salvagedTris));
 
                     var attempt = SolidBuilder.SewRobust(salvaged, sewTol, unify: !closedFaces);
 
@@ -454,7 +485,8 @@ public static class ConversionPipeline
 
                     if (usable || admitOpen)
                     {
-                        faces.Clear();
+                        shapes = salvaged;
+                        facetedTriBuffer.Clear();
                         faceRecords.Clear();
                         triangleFace = Enumerable.Repeat(-1, mesh.TriangleCount).ToArray();
                         facetedTriangles = 0;
@@ -462,21 +494,20 @@ public static class ConversionPipeline
 
                         for (int r = 0; r < regions.Count; r++)
                         {
-                            if (!blamed.Contains(r) && regionFaces[r] is { } keptFaces2)
+                            if (!blamed.Contains(r) && regionFaces[r] is { })
                             {
                                 int faceId = faceRecords.Count;
-                                faces.AddRange(keptFaces2);
                                 foreach (var t in regions[r].Triangles) triangleFace[t] = faceId;
                                 faceRecords.Add(Record(faceId, regions[r], mesh));
                             }
                             else
                             {
-                                AddFaceted(r, counted: false);
+                                AddFaceted(r, counted: false, queueGeometry: false);
                             }
                         }
 
                         options.Progress?.Invoke("sewing", 0.85);
-                        sewed = SolidBuilder.SewRobust(faces, sewTol, unify: !closedFaces);
+                        sewed = attempt;
                         perBodyRebuilt = true;
 
                         // The re-sew decides whether the claim survives. Reported AFTER it, because the
@@ -517,15 +548,7 @@ public static class ConversionPipeline
                             : "the analytic body did not pass the solid check; " +
                               "exported the exact faceted solid instead");
 
-                    faces.Clear();
-                    faceRecords.Clear();
-                    triangleFace = Enumerable.Repeat(-1, mesh.TriangleCount).ToArray();
-                    facetedTriangles = 0;
-
-                    for (int i = 0; i < regions.Count; i++) AddFaceted(i, counted: false);
-
-                    options.Progress?.Invoke("sewing", 0.85);
-                    sewed = SolidBuilder.SewRobust(faces, sewTol, unify: !closedFaces);
+                    sewed = RebuildAllFaceted(resetFallbacks: false);
                 }
             }
         }
@@ -562,16 +585,7 @@ public static class ConversionPipeline
             warnings.Add($"open analytic shell failed STEP verification ({artifact.Detail}); exported the exact faceted solid instead");
 
             admittedOpenShell = false;
-            faces.Clear();
-            faceRecords.Clear();
-            triangleFace = Enumerable.Repeat(-1, mesh.TriangleCount).ToArray();
-            facetedTriangles = 0;
-            regionFallbacks = 0;
-
-            for (int i = 0; i < regions.Count; i++) AddFaceted(i, counted: false);
-
-            options.Progress?.Invoke("sewing", 0.85);
-            sewed = SolidBuilder.SewRobust(faces, sewTol, unify: !closedFaces);
+            sewed = RebuildAllFaceted(resetFallbacks: true);
             StepExporter.Write(sewed.Shape, stepPath);
             IgesExporter.Write(sewed.Shape, igesPath);
 
@@ -661,7 +675,7 @@ public static class ConversionPipeline
             System.Text.Json.JsonSerializer.Serialize(new ConversionReport
             {
                 ResultKind = doc.Kind,
-                OutputFaces = faces.Count,
+                OutputFaces = sewed.Faces,
                 SurfaceTypes = new Dictionary<string, int>
                 {
                     ["PLANE"] = doc.Summary.Planes,
@@ -776,6 +790,7 @@ public static class ConversionPipeline
 
         // Walk the sewn shape once. An edge used by exactly one face is a seam that did not join; a
         // degenerate edge is a polar artefact, not a failed seam, so it never counts.
+        var edgeMap = new TopTools_IndexedMapOfShape();
         var edges = new List<TopoDS_Edge>();
         var useCount = new List<int>();
         var faceEdges = new List<List<int>>();
@@ -788,9 +803,8 @@ public static class ConversionPipeline
             while (ea.More)
             {
                 var e = (TopoDS_Edge)ea.Current;
-                int at = -1;
-                for (int i = 0; i < edges.Count; i++) if (edges[i].IsSame(e)) { at = i; break; }
-                if (at < 0) { at = edges.Count; edges.Add(e); useCount.Add(1); }
+                int at = edgeMap.Add(e) - 1;
+                if (at == edges.Count) { edges.Add(e); useCount.Add(1); }
                 else useCount[at]++;
                 ids.Add(at);
                 ea.Next();
