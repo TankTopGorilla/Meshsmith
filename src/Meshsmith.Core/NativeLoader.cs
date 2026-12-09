@@ -55,4 +55,30 @@ public static class NativeLoader
             throw new Import.MeshFormatException(
                 $"FBX support is not installed (assimp.dll missing at '{path}')", "assimp.dll missing");
     }
+
+    /// <summary>Override path for the offline quad remesher binary (null uses <c>quadremesh/meshsmith-quadremesh.exe</c>).</summary>
+    public static string? QuadRemeshPath { get; set; }
+
+    public static string ResolveQuadRemeshPath()
+    {
+        if (!string.IsNullOrEmpty(QuadRemeshPath)) return QuadRemeshPath!;
+
+        string sub = Path.Combine(AppContext.BaseDirectory, "quadremesh", "meshsmith-quadremesh.exe");
+        if (File.Exists(sub)) return sub;
+
+        string beside = Path.Combine(AppContext.BaseDirectory, "meshsmith-quadremesh.exe");
+        if (File.Exists(beside)) return beside;
+
+        return sub;
+    }
+
+    public static string RequireQuadRemesh()
+    {
+        string path = ResolveQuadRemeshPath();
+        if (!File.Exists(path))
+            throw new FileNotFoundException(
+                $"Offline quad remesher binary not found at '{path}'. Rebuild or restore native/quadremesh/win-x64/meshsmith-quadremesh.exe.",
+                path);
+        return path;
+    }
 }

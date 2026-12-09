@@ -16,4 +16,15 @@
          assimp). Assimp is FBX-only here: the same build reads 0 meshes from a glTF 2.0 file. -->
     <PackageReference Include="AssimpNet" Version="4.1.0" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Headless offline Instant Meshes quad remesher (BSD-3-Clause, static MSVC x64, zero GUI/DLL deps). -->
+    <Content Include="..\..\native\quadremesh\win-x64\meshsmith-quadremesh.exe"
+             Link="quadremesh\meshsmith-quadremesh.exe"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\native\quadremesh\LICENSE-InstantMeshes.txt"
+             Link="quadremesh\LICENSE-InstantMeshes.txt"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>
