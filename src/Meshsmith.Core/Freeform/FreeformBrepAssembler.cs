@@ -1,0 +1,352 @@
+using Meshsmith.Core.Export;
+using Meshsmith.Core.Geometry;
+using Meshsmith.Core.Mesh;
+using Occt;
+
+namespace Meshsmith.Core.Freeform;
+
+/// <summary>
+/// Sews bicubic NURBS faces into an honest OCCT B-Rep (closed <c>MANIFOLD_SOLID_BREP</c> when
+/// watertight, knitted <c>SHELL_BASED_SURFACE_MODEL</c> when open), writes STEP or IGES, verifies
+/// round-trip integrity via <see cref="ArtifactVerifier"/>, and computes two-way deviation against
+/// the original scan.
+/// </summary>
+public static class FreeformBrepAssembler
+{
+    public sealed record AssemblyOutput(
+        TopoDS_Shape Shape,
+        int FaceCount,
+        int FreeEdgeCount,
+        int SolidCount,
+        bool IsSolid,
+        bool IsValid,
+        double SurfaceAreaMm2,
+        double VolumeMm3,
+        ArtifactCheck Artifact,
+        FreeformDeviationReport Deviation);
+
+    public static AssemblyOutput AssembleExportAndVerify(
+        List<TopoDS_Face> faces,
+        bool expectSolid,
+        string outputPath,
+        MeshData referenceMesh,
+        SpatialSurfaceIndex referenceIndex,
+        bool measureOnlyAgainstReferenceMesh = true,
+        CancellationToken cancellationToken = default)
+    {
+        if (faces.Count == 0)
+            throw new InvalidOperationException("No valid NURBS faces were constructed.");
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // 1. Tight sewing (1e-3 mm first; relax to 1e-2 mm only if a closed solid still has open edges)
+        var (sewer, sewed, freeEdges) = SewFaces(faces, 1e-3);
+        if (expectSolid && freeEdges > 0)
+        {
+            var (sewer2, sewed2, free2) = SewFaces(faces, 1e-2);
+            if (free2 < freeEdges)
+            {
+                sewer = sewer2;
+                sewed = sewed2;
+                freeEdges = free2;
+            }
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        TopoDS_Shape finalShape;
+        int solids = 0;
+        bool isSolid = false;
+        double volume = 0.0;
+
+        if (expectSolid && freeEdges == 0)
+        {
+            var solidList = new List<TopoDS_Solid>();
+            var shEx = new TopExp_Explorer(sewed, TopAbs_ShapeEnum.TopAbs_SHELL);
+            while (shEx.More)
+            {
+                var sh = (TopoDS_Shell)shEx.Current;
+                sh.Closed = true;
+                var ms = new BRepBuilderAPI_MakeSolid(sh);
+                if (ms.IsDone)
+                {
+                    var sol = ms.Solid;
+                    BRepGProp.VolumeProperties(sol, out var vp, true);
+                    if (vp.Mass < 0) sol = (TopoDS_Solid)sol.Reversed;
+                    solidList.Add(sol);
+                }
+                shEx.Next();
+            }
+
+            if (solidList.Count == 1)
+            {
+                finalShape = solidList[0];
+                solids = 1;
+                isSolid = true;
+            }
+            else if (solidList.Count > 1)
+            {
+                var bld = new BRep_Builder();
+                bld.MakeCompound(out var comp);
+                foreach (var s in solidList) bld.Add(comp, s);
+                finalShape = comp;
+                solids = solidList.Count;
+                isSolid = true;
+            }
+            else
+            {
+                finalShape = WrapInCompound(sewed);
+            }
+        }
+        else
+        {
+            // Honest open surface model: keep the SEWN shell (knitted edges preserved!) in a compound
+            // so OCCT writes SHELL_BASED_SURFACE_MODEL + OPEN_SHELL instead of faking a solid.
+            finalShape = WrapInCompound(sewed);
+        }
+
+        if (isSolid)
+        {
+            BRepGProp.VolumeProperties(finalShape, out var vprops, true);
+            volume = Math.Abs(vprops.Mass);
+        }
+
+        // Note: use 3-arg SurfaceProperties overload with eps (2-arg returns perimeter in Occt.NET 7.9.0!)
+        BRepGProp.SurfaceProperties(finalShape, out var sprops, 1e-6);
+        double surfaceArea = sprops.Mass;
+        bool isValid = new BRepCheck_Analyzer(finalShape).IsValid();
+
+        // If sewing closed all edges (freeEdges == 0) but BRepCheck flags a face/wire tolerance defect,
+        // run per-shell ShapeFix_Shell (the same proven healing path used by SolidBuilder).
+        if (isSolid && !isValid)
+        {
+            var healed = TryHealSolid(finalShape);
+            if (healed is not null && new BRepCheck_Analyzer(healed).IsValid())
+            {
+                finalShape = healed;
+                isValid = true;
+                BRepGProp.VolumeProperties(finalShape, out var vprops2, true);
+                volume = Math.Abs(vprops2.Mass);
+                BRepGProp.SurfaceProperties(finalShape, out var sprops2, 1e-6);
+                surfaceArea = sprops2.Mass;
+            }
+        }
+
+        int finalFaces = CountShapes(finalShape, TopAbs_ShapeEnum.TopAbs_FACE);
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // 2. Write STEP or IGES
+        bool isIges = outputPath.EndsWith(".igs", StringComparison.OrdinalIgnoreCase)
+                   || outputPath.EndsWith(".iges", StringComparison.OrdinalIgnoreCase);
+
+        if (isIges)
+            IgesExporter.Write(finalShape, outputPath);
+        else
+            StepExporter.Write(finalShape, outputPath);
+
+        // Keep native sewer/face wrappers alive through OCCT transfer
+        GC.KeepAlive(sewer);
+        GC.KeepAlive(faces);
+
+        // 3. Round-trip verification via ArtifactVerifier
+        ArtifactCheck artifact = isSolid
+            ? ArtifactVerifier.Verify(outputPath, finalFaces, solids, volume)
+            : ArtifactVerifier.VerifySurfaceModel(outputPath, finalFaces, surfaceArea);
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // 4. Two-way deviation measurement against the cleaned original scan
+        var deviation = MeasureTwoWayDeviation(finalShape, referenceMesh, referenceIndex, measureOnlyAgainstReferenceMesh);
+
+        return new AssemblyOutput(
+            Shape: finalShape,
+            FaceCount: finalFaces,
+            FreeEdgeCount: freeEdges,
+            SolidCount: solids,
+            IsSolid: isSolid,
+            IsValid: isValid,
+            SurfaceAreaMm2: surfaceArea,
+            VolumeMm3: volume,
+            Artifact: artifact,
+            Deviation: deviation);
+    }
+
+    private static (BRepBuilderAPI_Sewing Sewer, TopoDS_Shape Sewed, int FreeEdges) SewFaces(
+        List<TopoDS_Face> faces, double tol)
+    {
+        var sewer = new BRepBuilderAPI_Sewing(tol);
+        foreach (var f in faces) sewer.Add(f);
+        sewer.Perform();
+        var sewed = sewer.SewedShape;
+        BRepLib.BuildCurves3d(sewed, 1e-7);
+        int freeEdges = CountFreeEdges(sewed);
+        return (sewer, sewed, freeEdges);
+    }
+
+    private static TopoDS_Shape? TryHealSolid(TopoDS_Shape shape)
+    {
+        try
+        {
+            var repaired = new List<TopoDS_Shape>();
+            var shEx = new TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_SHELL);
+            while (shEx.More)
+            {
+                var fixer = new ShapeFix_Shell((TopoDS_Shell)shEx.Current)
+                {
+                    FixFaceMode = 1,
+                    FixOrientationMode = 1
+                };
+                fixer.Perform();
+
+                var inner = new TopExp_Explorer(fixer.Shape, TopAbs_ShapeEnum.TopAbs_SHELL);
+                while (inner.More)
+                {
+                    var sh = (TopoDS_Shell)inner.Current;
+                    sh.Closed = true;
+                    var ms = new BRepBuilderAPI_MakeSolid(sh);
+                    if (ms.IsDone)
+                    {
+                        var sol = ms.Solid;
+                        BRepGProp.VolumeProperties(sol, out var vp, true);
+                        if (vp.Mass < 0) sol = (TopoDS_Solid)sol.Reversed;
+                        repaired.Add(sol);
+                    }
+                    inner.Next();
+                }
+                shEx.Next();
+            }
+
+            if (repaired.Count == 0) return null;
+            if (repaired.Count == 1) return repaired[0];
+
+            var bld = new BRep_Builder();
+            bld.MakeCompound(out var comp);
+            foreach (var r in repaired) bld.Add(comp, r);
+            return comp;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static TopoDS_Compound WrapInCompound(TopoDS_Shape shape)
+    {
+        var bld = new BRep_Builder();
+        bld.MakeCompound(out var comp);
+        bld.Add(comp, shape);
+        return comp;
+    }
+
+    public static int CountFreeEdges(TopoDS_Shape shape)
+    {
+        TopExp.MapShapesAndAncestors(shape, TopAbs_ShapeEnum.TopAbs_EDGE, TopAbs_ShapeEnum.TopAbs_FACE, out var map);
+        int free = 0;
+        for (int i = 1; i <= map.Size; i++)
+        {
+            if (map.FindFromIndex(i).Size == 1)
+            {
+                var edge = (TopoDS_Edge)map.FindKey(i);
+                if (!BRep_Tool.Degenerated(edge)) free++;
+            }
+        }
+        return free;
+    }
+
+    public static int CountShapes(TopoDS_Shape shape, TopAbs_ShapeEnum kind)
+    {
+        int n = 0;
+        var ex = new TopExp_Explorer(shape, kind);
+        while (ex.More) { n++; ex.Next(); }
+        return n;
+    }
+
+    private static FreeformDeviationReport MeasureTwoWayDeviation(
+        TopoDS_Shape shape,
+        MeshData referenceMesh,
+        SpatialSurfaceIndex referenceIndex,
+        bool measureSurfaceToMesh)
+    {
+        if (referenceMesh.TriangleCount == 0 || referenceMesh.Vertices.Length == 0)
+            return new FreeformDeviationReport(0, 0, 0, 0, 0, 0);
+
+        double diag = referenceMesh.Diagonal;
+        double deflection = Math.Clamp(diag * 0.00025, 0.05, 0.4);
+        _ = new BRepMesh_IncrementalMesh(shape, deflection, false, 0.25);
+
+        var surfPts = new List<Vec3>();
+        var surfTris = new List<(Vec3 A, Vec3 B, Vec3 C)>();
+        var fex = new TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_FACE);
+        while (fex.More)
+        {
+            var face = (TopoDS_Face)fex.Current;
+            var tri = BRep_Tool.Triangulation(face, out var loc);
+            if (tri is not null)
+            {
+                var trsf = loc.Transformation;
+                int nNodes = tri.NbNodes;
+                var nodes = new Vec3[nNodes + 1];
+                for (int i = 1; i <= nNodes; i++)
+                {
+                    var p = tri.Node(i).Transformed(trsf);
+                    nodes[i] = new Vec3(p.X, p.Y, p.Z);
+                    surfPts.Add(nodes[i]);
+                }
+                int nTris = tri.NbTriangles;
+                for (int i = 1; i <= nTris; i++)
+                {
+                    var t = tri.Triangle(i);
+                    t.Get(out int i1, out int i2, out int i3);
+                    surfTris.Add((nodes[i1], nodes[i2], nodes[i3]));
+                }
+            }
+            fex.Next();
+        }
+
+        if (surfTris.Count == 0)
+            return new FreeformDeviationReport(0, 0, 0, 0, 0, 0);
+
+        // Build spatial index over tessellated NURBS shape for mesh -> NURBS distance
+        var nVerts = new Vec3[surfTris.Count * 3];
+        var nIdx = new int[surfTris.Count * 3];
+        for (int i = 0; i < surfTris.Count; i++)
+        {
+            nVerts[i * 3] = surfTris[i].A; nIdx[i * 3] = i * 3;
+            nVerts[i * 3 + 1] = surfTris[i].B; nIdx[i * 3 + 1] = i * 3 + 1;
+            nVerts[i * 3 + 2] = surfTris[i].C; nIdx[i * 3 + 2] = i * 3 + 2;
+        }
+        var nurbsMesh = new MeshData { Vertices = nVerts, Indices = nIdx };
+        var nurbsIndex = new SpatialSurfaceIndex(nurbsMesh, maxDimCells: 64);
+
+        var m2s = new List<double>(8192);
+        int mStep = Math.Max(1, referenceMesh.Vertices.Length / 8000);
+        for (int i = 0; i < referenceMesh.Vertices.Length; i += mStep)
+            m2s.Add(nurbsIndex.ClosestPoint(referenceMesh.Vertices[i]).Dist);
+        m2s.Sort();
+
+        double s2mMed = 0, s2mP95 = 0, s2mMax = 0;
+        if (measureSurfaceToMesh && surfPts.Count > 0)
+        {
+            var s2m = new List<double>(8192);
+            int sStep = Math.Max(1, surfPts.Count / 8000);
+            for (int i = 0; i < surfPts.Count; i += sStep)
+                s2m.Add(referenceIndex.ClosestPoint(surfPts[i]).Dist);
+            s2m.Sort();
+            s2mMed = Percentile(s2m, 0.50);
+            s2mP95 = Percentile(s2m, 0.95);
+            s2mMax = s2m.Count > 0 ? s2m[^1] : 0;
+        }
+
+        return new FreeformDeviationReport(
+            MeshToNurbsMedianMm: Percentile(m2s, 0.50),
+            MeshToNurbsP95Mm: Percentile(m2s, 0.95),
+            MeshToNurbsMaxMm: m2s.Count > 0 ? m2s[^1] : 0,
+            NurbsToMeshMedianMm: s2mMed,
+            NurbsToMeshP95Mm: s2mP95,
+            NurbsToMeshMaxMm: s2mMax);
+    }
+
+    private static double Percentile(List<double> sorted, double q) =>
+        sorted.Count == 0 ? 0 : sorted[Math.Min(sorted.Count - 1, (int)(sorted.Count * q))];
+}

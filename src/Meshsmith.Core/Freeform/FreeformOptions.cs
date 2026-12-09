@@ -1,0 +1,71 @@
+using Meshsmith.Core.Export;
+
+namespace Meshsmith.Core.Freeform;
+
+/// <summary>Preset detail levels controlling target quad cage resolution and NURBS face count.</summary>
+public enum FreeformDetailPreset
+{
+    /// <summary>Fastest, lowest NURBS face count (~120–260 faces).</summary>
+    Coarse,
+    /// <summary>Balanced automotive / industrial reverse-engineering default (~220–550 faces).</summary>
+    Medium,
+    /// <summary>Tightest accuracy on curved scans (~450–950 faces).</summary>
+    Fine
+}
+
+/// <summary>User-facing configuration for the Freeform / 3D-Scan NURBS auto-surfacing engine.</summary>
+public sealed record FreeformOptions(
+    FreeformDetailPreset Detail = FreeformDetailPreset.Medium,
+    int? TargetQuads = null,
+    double CreaseAngleDeg = 40.0,
+    double HardCreaseAngleDeg = 85.0,
+    double MaxHolePerimeterMm = 80.0,
+    int DenoiseIterations = 1,
+    double? ThickenMm = null,
+    bool AutoAlign = false,
+    bool RefitInteriorPoles = true,
+    double MinComponentAreaRatio = 0.02,
+    bool AlignToBoundaries = true,
+    bool IntrinsicRemesh = true)
+{
+    public int ResolvedTargetQuads => TargetQuads ?? Detail switch
+    {
+        FreeformDetailPreset.Coarse => 1200,
+        FreeformDetailPreset.Fine => 4800,
+        _ => 3000
+    };
+}
+
+/// <summary>Two-way surface accuracy summary comparing the reconstructed NURBS B-Rep to the cleaned scan.</summary>
+public sealed record FreeformDeviationReport(
+    double MeshToNurbsMedianMm,
+    double MeshToNurbsP95Mm,
+    double MeshToNurbsMaxMm,
+    double NurbsToMeshMedianMm,
+    double NurbsToMeshP95Mm,
+    double NurbsToMeshMaxMm)
+{
+    public double CombinedMedianMm => Math.Max(MeshToNurbsMedianMm, NurbsToMeshMedianMm);
+    public double CombinedP95Mm => Math.Max(MeshToNurbsP95Mm, NurbsToMeshP95Mm);
+    public double CombinedMaxMm => Math.Max(MeshToNurbsMaxMm, NurbsToMeshMaxMm);
+}
+
+/// <summary>Complete structured output from <see cref="FreeformAutoSurfacingEngine"/>.</summary>
+public sealed record FreeformResult(
+    int QuadCount,
+    int NurbsFaceCount,
+    int FailedFaces,
+    int InternalKnotsRemoved,
+    int PatchesRefitted,
+    int FreeEdgeCount,
+    int SolidCount,
+    bool IsSolid,
+    bool IsValid,
+    bool ThinWallDetected,
+    double? AppliedThicknessMm,
+    double SurfaceAreaMm2,
+    double VolumeMm3,
+    double OriginalAreaMm2,
+    ScanCleanReport CleanReport,
+    FreeformDeviationReport Deviation,
+    ArtifactCheck Artifact);
