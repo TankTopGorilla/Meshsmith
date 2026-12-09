@@ -3,6 +3,7 @@ using System.Globalization;
 using Meshsmith.Core.Brep;
 using Meshsmith.Core.Export;
 using Meshsmith.Core.Fit;
+using Meshsmith.Core.Freeform;
 using Meshsmith.Core.Geometry;
 using Meshsmith.Core.Import;
 using Meshsmith.Core.Mesh;
@@ -78,6 +79,21 @@ public static class ConversionPipeline
 
         var soup = read.Soup;
         var mesh = MeshWelder.Weld(soup, Math.Max(1e-9, 1e-6 * SoupDiagonal(soup)));
+
+        // Mode dispatch: Prismatic stays 100% untouched and byte-identical.
+        // Freeform (or Auto when the mesh is a doubly-curved 3D scan) routes to FreeformAutoSurfacingEngine.
+        string? autoReason = null;
+        var effectiveMode = options.Mode;
+        if (effectiveMode == ConversionMode.Auto)
+        {
+            var cls = MeshModeClassifier.Classify(mesh);
+            effectiveMode = cls.Mode;
+            autoReason = cls.Reason;
+        }
+        if (effectiveMode == ConversionMode.Freeform)
+        {
+            return RunFreeform(mesh, read, work, options, autoReason, sw, marks, cancellationToken);
+        }
 
         var repair = RepairReport.None;
         if (options.RepairMesh)
@@ -1098,6 +1114,188 @@ public static class ConversionPipeline
                     ? ArtifactCheck.Skipped(
                         $"{sewed.Faces} faces is above the {options.VerifyFaceLimit}-face verification limit")
                     : ArtifactVerifier.Verify(stepPath, sewed.Faces, sewed.Shells, sewed.Volume);
+
+    private static ConversionResult RunFreeform(
+        MeshData mesh,
+        MeshReadResult read,
+        string work,
+        ConversionOptions options,
+        string? autoReason,
+        Stopwatch sw,
+        List<(string Stage, double At)> marks,
+        CancellationToken cancellationToken)
+    {
+        void Mark(string stage) => marks.Add((stage, sw.Elapsed.TotalSeconds));
+        Mark("reading");
+
+        var stepPath = Path.Combine(work, "part.step");
+        var igesPath = Path.Combine(work, "part.igs");
+        var facesPath = Path.Combine(work, "part-faces.json");
+
+        var ffOpts = options.Freeform ?? new FreeformOptions();
+        var stageProgress = new SynchronousStageProgress((stage, frac) =>
+        {
+            // Map Freeform engine sub-stages onto the standard 5-stage progress vocabulary so the
+            // WPF checklist, ETA estimator, and CLI progress parser work identically.
+            switch (stage)
+            {
+                case "cleaning":
+                    options.Progress?.Invoke("recognising", 0.15 + 0.10 * frac);
+                    break;
+                case "remeshing":
+                    options.Progress?.Invoke("recognising", 0.25 + 0.20 * frac);
+                    break;
+                case "fitting":
+                    options.Progress?.Invoke("building", 0.45 + 0.20 * frac);
+                    break;
+                case "surfacing":
+                    options.Progress?.Invoke("building", 0.65 + 0.15 * frac);
+                    break;
+                case "exporting":
+                    options.Progress?.Invoke("sewing", 0.80 + 0.15 * frac);
+                    break;
+            }
+        });
+
+        var engine = new FreeformAutoSurfacingEngine();
+        var ff = engine.Convert(mesh, stepPath, ffOpts, stageProgress, cancellationToken, secondaryIgesPath: igesPath);
+        Mark("surfacing");
+
+        options.Progress?.Invoke("validating", 0.96);
+
+        var warnings = new List<string>();
+        if (autoReason is not null) warnings.Add(autoReason);
+        warnings.Add(ff.CleanReport.Describe());
+        if (ff.ThinWallDetected)
+            warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                $"thin-walled closed shell detected (~{ff.AppliedThicknessMm:0.00} mm); remeshed outer skin and solidified onto real inner wall"));
+        else if (ff.AppliedThicknessMm is > 0)
+            warnings.Add(string.Create(CultureInfo.InvariantCulture,
+                $"open scan thickened by {ff.AppliedThicknessMm:0.00} mm into a closed solid body"));
+        else if (!ff.IsSolid)
+            warnings.Add($"open surface model exported ({ff.FreeEdgeCount} perimeter edges); pass --thicken <mm> for a solid body");
+        if (ff.FailedFaces > 0)
+            warnings.Add($"{ff.FailedFaces} NURBS patch(es) failed face creation");
+
+        bool artifactOk = ff.Artifact.Status != ArtifactStatus.Mismatch;
+        bool isOpenShell = !ff.IsSolid;
+        bool accepted = ff.IsSolid
+            ? (ff.IsValid && artifactOk)
+            : (!options.RequireClosedSolid && ff.IsValid && artifactOk);
+
+        double diag = mesh.Diagonal;
+        double tol = options.ToleranceOverride ?? Math.Clamp(2e-4 * diag, 1e-7, 0.5);
+        int edgeEstimate = ff.NurbsFaceCount * 2;
+
+        var doc = new FacesDocument
+        {
+            Kind = "freeform",
+            Tolerance = tol,
+            Summary = new Summary
+            {
+                Faces = ff.NurbsFaceCount,
+                Triangles = mesh.TriangleCount,
+                Nurbs = ff.NurbsFaceCount,
+                FacetedTriangles = 0,
+                ReconCoverage = 1.0,
+                RegionFallbacks = ff.FailedFaces,
+                Edges = edgeEstimate,
+                UsableFaceShare = 1.0
+            }
+        };
+        File.WriteAllText(facesPath, System.Text.Json.JsonSerializer.Serialize(doc,
+            new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+
+        Mark("validating");
+        var timings = new Dictionary<string, double>();
+        double previousMark = 0;
+        foreach (var (stage, at) in marks)
+        {
+            timings[stage] = Math.Round(at - previousMark, 3);
+            previousMark = at;
+        }
+        timings["total"] = Math.Round(sw.Elapsed.TotalSeconds, 3);
+
+        File.WriteAllText(Path.Combine(work, "report.json"),
+            System.Text.Json.JsonSerializer.Serialize(new ConversionReport
+            {
+                ResultKind = "freeform",
+                OutputFaces = ff.NurbsFaceCount,
+                SurfaceTypes = new Dictionary<string, int>
+                {
+                    ["PLANE"] = 0,
+                    ["CYLINDER"] = 0,
+                    ["CONE"] = 0,
+                    ["TORUS"] = 0,
+                    ["SPHERE"] = 0,
+                    ["NURBS"] = ff.NurbsFaceCount
+                },
+                FacetedTriangles = 0,
+                Triangles = mesh.TriangleCount,
+                FitTolerance = tol,
+                SurfaceDeviation = ff.Deviation.MeshToNurbsP95Mm,
+                ReconCoverage = 1.0,
+                UsableFaceShare = 1.0,
+                RegionFallbacks = ff.FailedFaces,
+                Warnings = warnings.Concat(read.Warnings).ToList(),
+                ArtifactStatus = ff.Artifact.Status.ToString(),
+                ArtifactDetail = ff.Artifact.Detail,
+                Timings = timings,
+                ElapsedSeconds = sw.Elapsed.TotalSeconds
+            }, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+
+        options.Progress?.Invoke("validating", 1.0);
+        sw.Stop();
+
+        var repairReport = new RepairReport(
+            DegenerateDropped: ff.CleanReport.DegenerateDropped,
+            DuplicatesDropped: ff.CleanReport.DuplicatesDropped,
+            Flipped: ff.CleanReport.FlippedTriangles,
+            HolesFilled: ff.CleanReport.HolesFilled,
+            HoleEdges: 0,
+            NonManifoldEdges: ff.CleanReport.NonManifoldEdgesFixed);
+
+        return new ConversionResult
+        {
+            StepPath = stepPath,
+            IgesPath = igesPath,
+            FacesPath = facesPath,
+            FaceCount = ff.NurbsFaceCount,
+            SolidCount = ff.SolidCount,
+            IsValidSolid = ff.IsSolid && ff.IsValid && artifactOk,
+            IsOpenShell = isOpenShell,
+            FreeEdges = ff.FreeEdgeCount,
+            Accepted = accepted,
+            Timings = timings,
+            Volume = ff.VolumeMm3,
+            SurfaceDeviation = ff.Deviation.MeshToNurbsP95Mm,
+            MedianDeviation = ff.Deviation.MeshToNurbsMedianMm,
+            P95Deviation = ff.Deviation.MeshToNurbsP95Mm,
+            ThinWallDetected = ff.ThinWallDetected,
+            AppliedThicknessMm = ff.AppliedThicknessMm,
+            FitTolerance = tol,
+            ElapsedSeconds = sw.Elapsed.TotalSeconds,
+            FacetedTriangles = 0,
+            ReconCoverage = 1.0,
+            UsableFaceShare = 1.0,
+            RegionFallbacks = ff.FailedFaces,
+            Edges = edgeEstimate,
+            TriangleCount = mesh.TriangleCount,
+            Kind = "freeform",
+            Artifact = ff.Artifact,
+            Repair = repairReport,
+            SourceFormat = read.Format,
+            UnitNote = read.UnitNote,
+            AppliedScale = read.AppliedScale,
+            ImportWarnings = read.Warnings,
+            Warnings = warnings
+        };
+    }
+
+    private sealed class SynchronousStageProgress(Action<string, double> onReport) : IProgress<(string Stage, double Fraction)>
+    {
+        public void Report((string Stage, double Fraction) value) => onReport(value.Stage, value.Fraction);
+    }
 
     private static int CountEdges(TopoDS_Shape shape)
     {

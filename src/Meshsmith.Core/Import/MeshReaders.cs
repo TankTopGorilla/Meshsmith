@@ -60,7 +60,9 @@ public static class MeshReaderRegistry
     {
         new StlMeshReader(),
         new GltfMeshReader(),
-        new FbxMeshReader()
+        new FbxMeshReader(),
+        new ObjMeshReader(),
+        new PlyMeshReader()
     };
 
     public static IReadOnlyList<IMeshReader> Readers => DefaultReaders;

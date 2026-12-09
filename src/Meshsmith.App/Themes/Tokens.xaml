@@ -35,6 +35,7 @@
   <SolidColorBrush x:Key="KindPlane" Color="#FF93A3B5" />
   <SolidColorBrush x:Key="KindCylinder" Color="#FFE3A455" />
   <SolidColorBrush x:Key="KindCone" Color="#FF7FC08D" />
+  <SolidColorBrush x:Key="KindNurbs" Color="#FF5BC0EB" />
   <SolidColorBrush x:Key="KindFaceted" Color="#FFE2705E" />
 
   <!-- ══ Viewport ══════════════════════════════════════════════════ -->

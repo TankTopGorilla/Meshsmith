@@ -22,7 +22,8 @@ public sealed class FreeformAutoSurfacingEngine
         string outputPath,
         FreeformOptions? options = null,
         IProgress<(string Stage, double Fraction)>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? secondaryIgesPath = null)
     {
         options ??= new FreeformOptions();
         cancellationToken.ThrowIfCancellationRequested();
@@ -169,6 +170,7 @@ public sealed class FreeformAutoSurfacingEngine
             referenceMesh: cleaned,
             referenceIndex: fullIndex,
             measureOnlyAgainstReferenceMesh: !syntheticInnerWall,
+            secondaryIgesPath: secondaryIgesPath,
             cancellationToken: cancellationToken);
         progress?.Report(("exporting", 1.0));
 

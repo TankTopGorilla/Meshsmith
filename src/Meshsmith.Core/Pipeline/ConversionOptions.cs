@@ -85,7 +85,29 @@ public sealed class ConversionOptions
     /// faces; the report names how many.</summary>
     public double RagBudgetMilliseconds { get; init; } = 5_000;
 
+    /// <summary>Surfacing engine mode: <see cref="ConversionMode.Prismatic"/> (analytic CAD
+    /// primitives, byte-identical default), <see cref="ConversionMode.Freeform"/> (packed bicubic
+    /// NURBS auto-surfacing for 3D scans), or <see cref="ConversionMode.Auto"/> (classifies the
+    /// mesh automatically).</summary>
+    public ConversionMode Mode { get; init; } = ConversionMode.Prismatic;
+
+    /// <summary>Options for <see cref="ConversionMode.Freeform"/> / <see cref="ConversionMode.Auto"/>.
+    /// Null uses <see cref="Freeform.FreeformOptions"/> defaults.</summary>
+    public Freeform.FreeformOptions? Freeform { get; init; }
+
     public Action<string, double>? Progress { get; init; }
+}
+
+public enum ConversionMode
+{
+    /// <summary>Analytic CAD primitives (plane / cylinder / cone / torus / sphere) — existing default.</summary>
+    Prismatic,
+
+    /// <summary>Freeform / 3D-scan auto-surfacing: ScanCleaner -> Quad Remesh -> Shrinkwrap -> Packed Bicubic NURBS.</summary>
+    Freeform,
+
+    /// <summary>Automatically selects Prismatic for sharp/developable CAD parts or Freeform for doubly-curved 3D scans.</summary>
+    Auto
 }
 
 /// <summary>

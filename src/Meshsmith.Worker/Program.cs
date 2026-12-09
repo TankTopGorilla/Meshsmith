@@ -38,6 +38,10 @@ internal static class Program
         // silently lose repair.
         bool repair = true;
         bool verify = true;
+        var mode = ConversionMode.Prismatic;
+        var detail = Meshsmith.Core.Freeform.FreeformDetailPreset.Medium;
+        double? thickenMm = null;
+        bool autoAlign = false;
 
         for (int i = 0; i < args.Length - 1; i++)
         {
@@ -51,6 +55,29 @@ internal static class Program
                 case "--tolerance":
                     if (double.TryParse(args[++i], System.Globalization.CultureInfo.InvariantCulture,
                                         out var value)) tolerance = value;
+                    break;
+                case "--mode":
+                    mode = args[++i].ToLowerInvariant() switch
+                    {
+                        "freeform" => ConversionMode.Freeform,
+                        "auto" => ConversionMode.Auto,
+                        _ => ConversionMode.Prismatic
+                    };
+                    break;
+                case "--detail":
+                    detail = args[++i].ToLowerInvariant() switch
+                    {
+                        "coarse" => Meshsmith.Core.Freeform.FreeformDetailPreset.Coarse,
+                        "fine" => Meshsmith.Core.Freeform.FreeformDetailPreset.Fine,
+                        _ => Meshsmith.Core.Freeform.FreeformDetailPreset.Medium
+                    };
+                    break;
+                case "--thicken":
+                    if (double.TryParse(args[++i], System.Globalization.CultureInfo.InvariantCulture,
+                                        out var th) && th > 0) thickenMm = th;
+                    break;
+                case "--align":
+                    autoAlign = ReadSwitch(args[++i], fallback: false);
                     break;
             }
         }
@@ -119,6 +146,11 @@ internal static class Program
                 ToleranceOverride = tolerance,
                 RepairMesh = repair,
                 VerifyArtifacts = verify,
+                Mode = mode,
+                Freeform = new Meshsmith.Core.Freeform.FreeformOptions(
+                    Detail: detail,
+                    ThickenMm: thickenMm,
+                    AutoAlign: autoAlign),
                 KeepTemporaryFiles = true,
                 Progress = (stage, fraction) => Emit(writer, new WorkerMessage
                 {

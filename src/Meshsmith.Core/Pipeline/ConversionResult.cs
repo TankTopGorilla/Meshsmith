@@ -94,5 +94,17 @@ public sealed class ConversionResult
     /// these are about the input file, not about what the converter did to it (P10a).</summary>
     public List<string> ImportWarnings { get; init; } = new();
 
+    /// <summary>Median two-way surface deviation (mm) when Freeform NURBS mode ran; 0 otherwise.</summary>
+    public double MedianDeviation { get; init; }
+
+    /// <summary>95th-percentile surface deviation (mm) when Freeform NURBS mode ran; 0 otherwise.</summary>
+    public double P95Deviation { get; init; }
+
+    /// <summary>True when Freeform mode automatically detected a thin-walled closed shell.</summary>
+    public bool ThinWallDetected { get; init; }
+
+    /// <summary>Applied wall thickness in mm (either auto-detected thin wall or --thicken), if any.</summary>
+    public double? AppliedThicknessMm { get; init; }
+
     public List<string> Warnings { get; init; } = new();
 }

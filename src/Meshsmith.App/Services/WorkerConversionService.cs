@@ -55,6 +55,30 @@ public sealed class WorkerConversionService : IConversionService
             arguments.Add(tolerance.ToString("R", CultureInfo.InvariantCulture));
         }
 
+        if (settings.Mode != ConversionMode.Prismatic)
+        {
+            arguments.Add("--mode");
+            arguments.Add(settings.Mode.ToString().ToLowerInvariant());
+        }
+
+        if (settings.FreeformDetail != Meshsmith.Core.Freeform.FreeformDetailPreset.Medium)
+        {
+            arguments.Add("--detail");
+            arguments.Add(settings.FreeformDetail.ToString().ToLowerInvariant());
+        }
+
+        if (settings.ThickenMm is > 0)
+        {
+            arguments.Add("--thicken");
+            arguments.Add(settings.ThickenMm.Value.ToString("R", CultureInfo.InvariantCulture));
+        }
+
+        if (settings.AutoAlign)
+        {
+            arguments.Add("--align");
+            arguments.Add("true");
+        }
+
         return arguments;
     }
 

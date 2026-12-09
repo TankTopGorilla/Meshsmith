@@ -19,8 +19,10 @@ public sealed class WpfFileDialogService : IFileDialogService
     /// readers, so the dialog never offers a format the program would refuse. The first entry is the
     /// default: every existing project is an STL, and a grouped pattern keeps >1 format on one line.</summary>
     public const string MeshFilter =
-        "Mesh files (*.stl;*.glb;*.gltf;*.fbx)|*.stl;*.glb;*.gltf;*.fbx|" +
+        "Mesh files (*.stl;*.obj;*.ply;*.glb;*.gltf;*.fbx)|*.stl;*.obj;*.ply;*.glb;*.gltf;*.fbx|" +
         "STL meshes (*.stl)|*.stl|" +
+        "OBJ meshes (*.obj)|*.obj|" +
+        "PLY scans (*.ply)|*.ply|" +
         "glTF scenes (*.glb;*.gltf)|*.glb;*.gltf|" +
         "FBX meshes (*.fbx)|*.fbx|" +
         "All files (*.*)|*.*";

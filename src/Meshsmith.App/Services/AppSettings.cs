@@ -1,3 +1,6 @@
+using Meshsmith.Core.Freeform;
+using Meshsmith.Core.Pipeline;
+
 namespace Meshsmith.App.Services;
 
 /// <summary>What the app remembers between sessions, as one small JSON file.
@@ -13,6 +16,8 @@ public sealed record AppSettings
     public int Version { get; init; } = CurrentVersion;
     public bool Repair { get; init; } = true;
     public bool VerifyArtifacts { get; init; } = true;
+    public ConversionMode Mode { get; init; } = ConversionMode.Prismatic;
+    public FreeformDetailPreset FreeformDetail { get; init; } = FreeformDetailPreset.Medium;
     public string? DefaultOutputFolder { get; init; }
     public List<string> Recent { get; init; } = new();
     public WindowPlacement? Window { get; init; }

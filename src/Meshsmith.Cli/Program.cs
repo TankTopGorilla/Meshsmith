@@ -30,7 +30,15 @@ internal static class Program
             return Convert(args);
 
         Console.Error.WriteLine("usage: meshsmith probe <file.step|file.igs>");
-        Console.Error.WriteLine("       meshsmith convert <file.stl> [-o out.step] [--iges out.igs] [--faces report.json]");
+        Console.Error.WriteLine("       meshsmith convert <file.stl|obj|ply|glb|gltf|fbx> [-o out.step] [--iges out.igs] [--faces report.json]");
+        Console.Error.WriteLine("                        [--mode prismatic|freeform|auto]  surfacing mode (default prismatic)");
+        Console.Error.WriteLine("                        [--detail coarse|medium|fine]     freeform NURBS density (default medium)");
+        Console.Error.WriteLine("                        [--target-quads <N>]              override freeform quad cage target");
+        Console.Error.WriteLine("                        [--crease <deg>]                  freeform crease angle (default 40)");
+        Console.Error.WriteLine("                        [--fill-holes <mm>]               freeform pinhole max perimeter (default 80)");
+        Console.Error.WriteLine("                        [--denoise <N>]                   freeform bilateral denoise passes (default 1)");
+        Console.Error.WriteLine("                        [--thicken <mm>]                  solidify open freeform scan with wall thickness");
+        Console.Error.WriteLine("                        [--align]                         canonical PCA alignment in freeform mode");
         Console.Error.WriteLine("                        [--verify]   read the export back even for a big body (slow)");
         Console.Error.WriteLine("                        [--segmenter flood|ransac]   region producer (default flood)");
         Console.Error.WriteLine("                        [--rag]      build faces from exact surface intersections (off by default)");
@@ -50,11 +58,20 @@ internal static class Program
         bool quiet = false;
         int decimateTarget = 60_000;
         var segmenter = Meshsmith.Core.Pipeline.SegmenterKind.Flood;
+        var mode = Meshsmith.Core.Pipeline.ConversionMode.Prismatic;
+        var detail = Meshsmith.Core.Freeform.FreeformDetailPreset.Medium;
+        int? targetQuads = null;
+        double creaseDeg = 40.0;
+        double fillHolesMm = 80.0;
+        int denoiseIters = 1;
+        double? thickenMm = null;
+        bool autoAlign = false;
 
         // Every flag is scanned: the old loop stopped one short of the end, so a value-less flag in
         // the last position (e.g. `... --verify`) was silently ignored.
         try
         {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
             for (int i = 2; i < args.Length; i++)
             {
                 switch (args[i])
@@ -67,8 +84,51 @@ internal static class Program
                     case "--rag": rag = true; break;
                     case "--strict-solid": strictSolid = true; break;
                     case "--quiet": quiet = true; break;
+                    case "--align": autoAlign = true; break;
+                    case "--mode" when i + 1 < args.Length:
+                        string mVal = args[++i];
+                        mode = mVal.ToLowerInvariant() switch
+                        {
+                            "prismatic" => Meshsmith.Core.Pipeline.ConversionMode.Prismatic,
+                            "freeform" => Meshsmith.Core.Pipeline.ConversionMode.Freeform,
+                            "auto" => Meshsmith.Core.Pipeline.ConversionMode.Auto,
+                            _ => throw new ArgumentException($"--mode takes prismatic, freeform, or auto, not '{mVal}'")
+                        };
+                        break;
+                    case "--detail" when i + 1 < args.Length:
+                        string dVal = args[++i];
+                        detail = dVal.ToLowerInvariant() switch
+                        {
+                            "coarse" => Meshsmith.Core.Freeform.FreeformDetailPreset.Coarse,
+                            "medium" => Meshsmith.Core.Freeform.FreeformDetailPreset.Medium,
+                            "fine" => Meshsmith.Core.Freeform.FreeformDetailPreset.Fine,
+                            _ => throw new ArgumentException($"--detail takes coarse, medium, or fine, not '{dVal}'")
+                        };
+                        break;
+                    case "--target-quads" when i + 1 < args.Length:
+                        if (!int.TryParse(args[++i], System.Globalization.NumberStyles.Integer, inv, out int tq) || tq < 16)
+                            throw new ArgumentException("--target-quads must be an integer >= 16");
+                        targetQuads = tq;
+                        break;
+                    case "--crease" when i + 1 < args.Length:
+                        if (!double.TryParse(args[++i], System.Globalization.NumberStyles.Float, inv, out creaseDeg) || creaseDeg < 0 || creaseDeg > 180)
+                            throw new ArgumentException("--crease must be a number in [0, 180]");
+                        break;
+                    case "--fill-holes" when i + 1 < args.Length:
+                        if (!double.TryParse(args[++i], System.Globalization.NumberStyles.Float, inv, out fillHolesMm) || fillHolesMm < 0)
+                            throw new ArgumentException("--fill-holes must be a number >= 0");
+                        break;
+                    case "--denoise" when i + 1 < args.Length:
+                        if (!int.TryParse(args[++i], System.Globalization.NumberStyles.Integer, inv, out denoiseIters) || denoiseIters < 0)
+                            throw new ArgumentException("--denoise must be an integer >= 0");
+                        break;
+                    case "--thicken" when i + 1 < args.Length:
+                        if (!double.TryParse(args[++i], System.Globalization.NumberStyles.Float, inv, out double th) || th <= 0)
+                            throw new ArgumentException("--thicken must be a positive number in millimetres");
+                        thickenMm = th;
+                        break;
                     case "--decimate-target" when i + 1 < args.Length:
-                        decimateTarget = int.Parse(args[++i], System.Globalization.CultureInfo.InvariantCulture);
+                        decimateTarget = int.Parse(args[++i], inv);
                         break;
                     // An unknown value is an ERROR, never a silent fallback to flood: a flag that
                     // silently does nothing is exactly what a caller cannot detect.
@@ -126,6 +186,15 @@ internal static class Program
         Meshsmith.Core.Pipeline.ConversionResult result;
         try
         {
+            var freeformOptions = new Meshsmith.Core.Freeform.FreeformOptions(
+                Detail: detail,
+                TargetQuads: targetQuads,
+                CreaseAngleDeg: creaseDeg,
+                MaxHolePerimeterMm: fillHolesMm,
+                DenoiseIterations: denoiseIters,
+                ThickenMm: thickenMm,
+                AutoAlign: autoAlign);
+
             result = Meshsmith.Core.Pipeline.ConversionPipeline.Run(input,
                 new Meshsmith.Core.Pipeline.ConversionOptions
                 {
@@ -135,6 +204,8 @@ internal static class Program
                     Segmenter = segmenter,
                     RagTrim = rag,
                     RequireClosedSolid = strictSolid,
+                    Mode = mode,
+                    Freeform = freeformOptions,
                     Progress = ShowStage,
                     ByteProgress = new SynchronousProgress(ShowBytes)
                 });
@@ -186,6 +257,11 @@ internal static class Program
                           $"open_shell={result.IsOpenShell} accepted={result.Accepted}");
         Console.WriteLine($"format={result.SourceFormat}");
         Console.WriteLine($"units=\"{result.UnitNote}\"");
+        if (result.Kind == "freeform")
+        {
+            Console.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"mode=freeform med_dev={result.MedianDeviation:0.000} p95_dev={result.P95Deviation:0.000} thin_wall={result.ThinWallDetected}"));
+        }
         if (result.DecimateFromTriangles > 0)
             Console.WriteLine($"decim={result.DecimateDeviation:0.000}x tol (from {result.DecimateFromTriangles} " +
                               $"triangles to {result.TriangleCount})");

@@ -55,6 +55,7 @@ public sealed class Summary
     // TempFiles.FacesJson and every recorded fixture predate them.
     [JsonPropertyName("toruses")] public int Toruses { get; set; }
     [JsonPropertyName("spheres")] public int Spheres { get; set; }
+    [JsonPropertyName("nurbs")] public int Nurbs { get; set; }
     [JsonPropertyName("faceted_triangles")] public int FacetedTriangles { get; set; }
     [JsonPropertyName("recon_coverage")] public double ReconCoverage { get; set; }
     [JsonPropertyName("region_fallbacks")] public int RegionFallbacks { get; set; }

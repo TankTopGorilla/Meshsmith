@@ -1,3 +1,4 @@
+using Meshsmith.Core.Freeform;
 using Meshsmith.Core.Pipeline;
 
 namespace Meshsmith.App.Services;
@@ -12,7 +13,11 @@ public readonly record struct ConversionProgress(string Stage, double Fraction,
 /// <c>ConversionOptions</c> is deliberately not the app's contract — it also carries the working
 /// directory, the verification face limit and the temp-file switch, which are plumbing.</summary>
 public sealed record ConversionSettings(bool Repair = true, bool VerifyArtifacts = true,
-                                        double? ToleranceOverride = null)
+                                        double? ToleranceOverride = null,
+                                        ConversionMode Mode = ConversionMode.Prismatic,
+                                        FreeformDetailPreset FreeformDetail = FreeformDetailPreset.Medium,
+                                        double? ThickenMm = null,
+                                        bool AutoAlign = false)
 {
     public static ConversionSettings Default { get; } = new();
 }
@@ -36,6 +41,11 @@ public sealed class ConversionService : IConversionService
             RepairMesh = settings.Repair,
             VerifyArtifacts = settings.VerifyArtifacts,
             ToleranceOverride = settings.ToleranceOverride,
+            Mode = settings.Mode,
+            Freeform = new FreeformOptions(
+                Detail: settings.FreeformDetail,
+                ThickenMm: settings.ThickenMm,
+                AutoAlign: settings.AutoAlign),
             Progress = (stage, fraction) => progress.Report(new ConversionProgress(stage, fraction))
         }, cancellationToken), cancellationToken);
 }

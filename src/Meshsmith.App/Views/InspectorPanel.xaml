@@ -55,7 +55,7 @@
           <Border Grid.Row="1" Margin="0,20,0,0" Padding="0,26" Visibility="{Binding HasResult, Converter={StaticResource BoolToVisInverse}}">
             <StackPanel>
               <TextBlock Text="Nothing converted yet" FontSize="12.5" Foreground="{StaticResource TextSecondary}" />
-              <TextBlock Text="Load an STL and press Convert. Faces, volume and deviation land here."
+              <TextBlock Text="Load a mesh and press Convert. Faces, volume and deviation land here."
                          FontSize="11" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap"
                          Margin="0,6,0,0" />
             </StackPanel>
@@ -114,6 +114,8 @@
                            Width="{Binding CylinderShare, Converter={StaticResource ShareToWidth}, ConverterParameter={StaticResource ShareBarWidth}}" />
                 <Rectangle Fill="{StaticResource KindCone}"
                            Width="{Binding ConeShare, Converter={StaticResource ShareToWidth}, ConverterParameter={StaticResource ShareBarWidth}}" />
+                <Rectangle Fill="{StaticResource KindNurbs}"
+                           Width="{Binding NurbsShare, Converter={StaticResource ShareToWidth}, ConverterParameter={StaticResource ShareBarWidth}}" />
               </StackPanel>
             </Border>
 
@@ -167,6 +169,24 @@
               <TextBlock Grid.Column="1" Text="{Binding ConeCount}" FontSize="11.5"
                          Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
               <TextBlock Grid.Column="2" Text="{Binding ConePercentText}" FontSize="11.5"
+                         HorizontalAlignment="Right" Foreground="{StaticResource TextMuted}"
+                         VerticalAlignment="Center" />
+            </Grid>
+
+            <Grid Height="26">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="44" />
+              </Grid.ColumnDefinitions>
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Border Width="8" Height="8" CornerRadius="2" Background="{StaticResource KindNurbs}" />
+                <TextBlock Text="NURBS" FontSize="11.5" Margin="8,0,0,0"
+                           Foreground="{StaticResource TextSecondary}" />
+              </StackPanel>
+              <TextBlock Grid.Column="1" Text="{Binding NurbsCount}" FontSize="11.5"
+                         Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="2" Text="{Binding NurbsPercentText}" FontSize="11.5"
                          HorizontalAlignment="Right" Foreground="{StaticResource TextMuted}"
                          VerticalAlignment="Center" />
             </Grid>

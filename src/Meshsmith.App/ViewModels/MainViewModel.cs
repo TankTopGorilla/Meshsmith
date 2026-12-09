@@ -3,6 +3,7 @@ using System.Globalization;
 using System.IO;
 using Meshsmith.App.Mvvm;
 using Meshsmith.App.Services;
+using Meshsmith.Core.Freeform;
 using Meshsmith.Core.Pipeline;
 
 namespace Meshsmith.App.ViewModels;
@@ -18,6 +19,8 @@ public sealed class MainViewModel : ObservableObject
     private readonly SettingsStore? _settings;
     private AppSettings _preferences;
     private string _toleranceInput = "";
+    private string _thickenInput = "";
+    private bool _autoAlign;
     private bool _isRecentOpen;
 
     private const string ConversionFailedTitle = "CONVERSION FAILED";
@@ -143,6 +146,88 @@ public sealed class MainViewModel : ObservableObject
         set => Set(ref _toleranceInput, value);
     }
 
+    public ConversionMode Mode
+    {
+        get => _preferences.Mode;
+        set
+        {
+            if (_preferences.Mode == value) return;
+            _preferences = _preferences with { Mode = value };
+            _settings?.Save(_preferences);
+            OnPropertyChanged(nameof(Mode));
+            OnPropertyChanged(nameof(IsPrismaticMode));
+            OnPropertyChanged(nameof(IsFreeformMode));
+            OnPropertyChanged(nameof(IsAutoMode));
+            OnPropertyChanged(nameof(ShowFreeformOptions));
+        }
+    }
+
+    public bool IsPrismaticMode
+    {
+        get => Mode == ConversionMode.Prismatic;
+        set { if (value) Mode = ConversionMode.Prismatic; }
+    }
+
+    public bool IsFreeformMode
+    {
+        get => Mode == ConversionMode.Freeform;
+        set { if (value) Mode = ConversionMode.Freeform; }
+    }
+
+    public bool IsAutoMode
+    {
+        get => Mode == ConversionMode.Auto;
+        set { if (value) Mode = ConversionMode.Auto; }
+    }
+
+    public bool ShowFreeformOptions => Mode != ConversionMode.Prismatic;
+
+    public FreeformDetailPreset FreeformDetail
+    {
+        get => _preferences.FreeformDetail;
+        set
+        {
+            if (_preferences.FreeformDetail == value) return;
+            _preferences = _preferences with { FreeformDetail = value };
+            _settings?.Save(_preferences);
+            OnPropertyChanged(nameof(FreeformDetail));
+            OnPropertyChanged(nameof(IsCoarseDetail));
+            OnPropertyChanged(nameof(IsMediumDetail));
+            OnPropertyChanged(nameof(IsFineDetail));
+        }
+    }
+
+    public bool IsCoarseDetail
+    {
+        get => FreeformDetail == FreeformDetailPreset.Coarse;
+        set { if (value) FreeformDetail = FreeformDetailPreset.Coarse; }
+    }
+
+    public bool IsMediumDetail
+    {
+        get => FreeformDetail == FreeformDetailPreset.Medium;
+        set { if (value) FreeformDetail = FreeformDetailPreset.Medium; }
+    }
+
+    public bool IsFineDetail
+    {
+        get => FreeformDetail == FreeformDetailPreset.Fine;
+        set { if (value) FreeformDetail = FreeformDetailPreset.Fine; }
+    }
+
+    /// <summary>Optional wall thickness (mm) to solidify an open 3D scan in Freeform mode.</summary>
+    public string ThickenInput
+    {
+        get => _thickenInput;
+        set => Set(ref _thickenInput, value);
+    }
+
+    public bool AutoAlign
+    {
+        get => _autoAlign;
+        set => Set(ref _autoAlign, value);
+    }
+
     /// <summary>Re-run exists only once there is something to re-run: a result or a failure.</summary>
     public bool CanRerun => (_result is not null || _error is not null) && HasSource && !IsBusy;
 
@@ -237,18 +322,26 @@ public sealed class MainViewModel : ObservableObject
     public string EdgesText => _result is null ? "—" : Format.Count(_result.Edges);
     public string TriangleCountText => _result is null ? "—" : Format.Count(_result.TriangleCount);
     public string ElapsedText => _result is null ? "—" : Format.Seconds(_result.ElapsedSeconds);
-    public string KindText => _result is null ? "—" : _result.Kind == "prismatic" ? "PRISMATIC" : "FACETED FALLBACK";
+    public string KindText => _result is null ? "—" : _result.Kind switch
+    {
+        "prismatic" => "PRISMATIC",
+        "freeform" => "FREEFORM NURBS",
+        _ => "FACETED FALLBACK"
+    };
 
     // ── surface mix ──────────────────────────────────────────────────
     public int PlaneCount => _mix.Planes;
     public int CylinderCount => _mix.Cylinders;
     public int ConeCount => _mix.Cones;
+    public int NurbsCount => _mix.Nurbs;
     public double PlaneShare => _mix.PlaneShare;
     public double CylinderShare => _mix.CylinderShare;
     public double ConeShare => _mix.ConeShare;
+    public double NurbsShare => _mix.NurbsShare;
     public string PlanePercentText => Percent(_mix.PlaneShare);
     public string CylinderPercentText => Percent(_mix.CylinderShare);
     public string ConePercentText => Percent(_mix.ConeShare);
+    public string NurbsPercentText => Percent(_mix.NurbsShare);
 
     private static string Percent(double share) =>
         (share * 100).ToString("0", CultureInfo.InvariantCulture) + "%";
@@ -619,7 +712,11 @@ public sealed class MainViewModel : ObservableObject
 
     private ConversionSettings CurrentSettings => new(_preferences.Repair,
                                                       _preferences.VerifyArtifacts,
-                                                      ParseTolerance());
+                                                      ParseTolerance(),
+                                                      _preferences.Mode,
+                                                      _preferences.FreeformDetail,
+                                                      ParseThicken(),
+                                                      _autoAlign);
 
     /// <summary>Records the file the user just opened and writes the list straight through: the
     /// recent list is the one setting whose whole point is surviving a crash, not a clean close.</summary>
@@ -657,6 +754,9 @@ public sealed class MainViewModel : ObservableObject
     /// <summary>Both separators, because the machine is Turkish and the datasheets are not.</summary>
     private double? ParseTolerance() =>
         Services.ToleranceInput.TryParse(_toleranceInput, out double value) ? value : null;
+
+    private double? ParseThicken() =>
+        Services.ToleranceInput.TryParse(_thickenInput, out double value) && value > 0 ? value : null;
 
     private void RefreshCommands()
     {

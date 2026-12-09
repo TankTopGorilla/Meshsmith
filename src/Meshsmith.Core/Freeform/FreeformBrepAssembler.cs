@@ -32,6 +32,7 @@ public static class FreeformBrepAssembler
         MeshData referenceMesh,
         SpatialSurfaceIndex referenceIndex,
         bool measureOnlyAgainstReferenceMesh = true,
+        string? secondaryIgesPath = null,
         CancellationToken cancellationToken = default)
     {
         if (faces.Count == 0)
@@ -144,6 +145,9 @@ public static class FreeformBrepAssembler
             IgesExporter.Write(finalShape, outputPath);
         else
             StepExporter.Write(finalShape, outputPath);
+
+        if (!string.IsNullOrWhiteSpace(secondaryIgesPath))
+            IgesExporter.Write(finalShape, secondaryIgesPath);
 
         // Keep native sewer/face wrappers alive through OCCT transfer
         GC.KeepAlive(sewer);
