@@ -12,3 +12,6 @@ fixtures/reference_sample.step
 HANDBOOK.md
 IDEA.md
 .hermes/probes/
+
+# Large downloaded 3D scan benchmarks: kept on disk, never committed.
+benchmarks/scans/
