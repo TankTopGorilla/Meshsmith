@@ -172,7 +172,29 @@ public static class QuadTopologySanitizer
                 for (int fi = 1; fi < fans.Count; fi++)
                 {
                     int newV = verts.Count;
-                    verts.Add(verts[v]);
+                    // Nudge the split bowtie vertex slightly toward its own fan centroid so the two
+                    // disconnected corners do not sit at identical 3D coordinates (which becomes a
+                    // zero-thickness non-manifold pinch in Parasolid/SolidWorks when solidified).
+                    var fanCenter = Vec3.Zero;
+                    int fanPts = 0;
+                    foreach (int qi in fans[fi])
+                    {
+                        foreach (int c in oriented[qi])
+                        {
+                            if (c == v) continue;
+                            fanCenter += verts[c];
+                            fanPts++;
+                        }
+                    }
+                    var nudged = verts[v];
+                    if (fanPts > 0)
+                    {
+                        var dir = (fanCenter / fanPts) - verts[v];
+                        double dLen = dir.Length;
+                        if (dLen > 1e-6)
+                            nudged = verts[v] + dir * Math.Min(0.15, 0.8 / dLen);
+                    }
+                    verts.Add(nudged);
                     foreach (int qi in fans[fi])
                         for (int c = 0; c < 4; c++)
                             if (oriented[qi][c] == v) oriented[qi][c] = newV;

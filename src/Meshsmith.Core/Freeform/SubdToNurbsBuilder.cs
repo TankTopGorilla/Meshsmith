@@ -7,9 +7,10 @@ namespace Meshsmith.Core.Freeform;
 /// Builds packed non-rational bicubic OCCT <see cref="Geom_BSplineSurface"/> faces (degree 3x3)
 /// from a <see cref="QuadMesh"/> and its <see cref="PackedPatch"/> list:
 /// 1) Assembles piecewise Bezier poles per M x N packed grid,
-/// 2) Collapses internal C2 knots from multiplicity 3 -> 1 via RemoveUKnot/RemoveVKnot,
+/// 2) Collapses internal knots to C2 (mult 1) or C1 (mult 2) via RemoveUKnot/RemoveVKnot, and
+///    splits along any unremovable C0 (mult 3) knot so every emitted B-spline face is strictly >= C1,
 /// 3) Optionally refits strictly interior control poles against the original scan while keeping
-///    boundary C0 curves (and multi-span C1 cross-tangents) bit-identical,
+///    boundary C0 curves (and multi-span C1 cross-tangents) bit-identical and verifying zero folds,
 /// 4) Trims each face with an exact neighbor-split rectangular UV wire (zero T-junctions).
 /// </summary>
 public static class SubdToNurbsBuilder
@@ -25,80 +26,57 @@ public static class SubdToNurbsBuilder
         CatmullClarkBezierEvaluator eval,
         IReadOnlyList<PackedPatch> patches,
         Func<PackedPatch, SpatialSurfaceIndex?>? refitTargetSelector = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        double? maxRefitShiftMm = null)
     {
-        var quadToPatch = new int[qm.Quads.Length];
-        Array.Fill(quadToPatch, -1);
-        foreach (var p in patches)
-            for (int iu = 0; iu < p.M; iu++)
-            for (int iv = 0; iv < p.N; iv++)
-                quadToPatch[p.Cells[iu, iv].Quad] = p.Id;
-
-        var faces = new List<TopoDS_Face>(patches.Count);
+        // 1. Pre-build surfaces with C2 -> C1 knot reduction, splitting along any unremovable C0 knot
+        //    so every resulting NURBS face has strictly C1/C2 internal continuity (required by Parasolid
+        //    and OCCT BOPAlgo ContinuityMode).
+        var cleanEntries = new List<(PackedPatch Patch, Geom_BSplineSurface Surface)>(patches.Count);
         int failedFaces = 0;
         int knotsRemoved = 0;
-        int patchesRefitted = 0;
 
         foreach (var patch in patches)
         {
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
+                SplitAndBuildC1Surfaces(eval, patch, cleanEntries, ref knotsRemoved, ref failedFaces);
+            }
+            catch
+            {
+                failedFaces++;
+            }
+        }
+
+        // Re-assign contiguous patch IDs and map every quad to its final C1/C2 patch
+        var quadToPatch = new int[qm.Quads.Length];
+        Array.Fill(quadToPatch, -1);
+        for (int idx = 0; idx < cleanEntries.Count; idx++)
+        {
+            var p = cleanEntries[idx].Patch;
+            var indexed = new PackedPatch { Id = idx, M = p.M, N = p.N, Cells = p.Cells };
+            cleanEntries[idx] = (indexed, cleanEntries[idx].Surface);
+            for (int iu = 0; iu < indexed.M; iu++)
+            for (int iv = 0; iv < indexed.N; iv++)
+                quadToPatch[indexed.Cells[iu, iv].Quad] = idx;
+        }
+
+        // 2. Optionally refit strictly interior poles (with anti-fold + wall-clearance guards) and trim
+        var faces = new List<TopoDS_Face>(cleanEntries.Count);
+        int patchesRefitted = 0;
+
+        foreach (var (patch, surf) in cleanEntries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
                 int m = patch.M, n = patch.N;
-                int nu = 3 * m + 1, nv = 3 * n + 1;
-                var poles = new TColgp_Array2OfPnt(1, nu, 1, nv);
-                bool hasNonFinite = false;
 
-                for (int iu = 0; iu < m && !hasNonFinite; iu++)
-                for (int iv = 0; iv < n && !hasNonFinite; iv++)
-                {
-                    var (qi, rot) = patch.Cells[iu, iv];
-                    var bez = eval.ComputeBezierPatch(qi, rot);
-                    for (int a = 0; a < 4; a++)
-                    for (int b = 0; b < 4; b++)
-                    {
-                        var pt = bez[a, b];
-                        if (!pt.IsFinite) { hasNonFinite = true; break; }
-                        poles[3 * iu + a + 1, 3 * iv + b + 1] = new gp_Pnt(pt.X, pt.Y, pt.Z);
-                    }
-                }
-
-                if (hasNonFinite)
-                {
-                    failedFaces++;
-                    continue;
-                }
-
-                var uKnots = new TColStd_Array1OfReal(1, m + 1);
-                var uMults = new TColStd_Array1OfInteger(1, m + 1);
-                for (int i = 0; i <= m; i++)
-                {
-                    uKnots[i + 1] = i;
-                    uMults[i + 1] = (i == 0 || i == m) ? 4 : 3;
-                }
-
-                var vKnots = new TColStd_Array1OfReal(1, n + 1);
-                var vMults = new TColStd_Array1OfInteger(1, n + 1);
-                for (int j = 0; j <= n; j++)
-                {
-                    vKnots[j + 1] = j;
-                    vMults[j + 1] = (j == 0 || j == n) ? 4 : 3;
-                }
-
-                var surf = new Geom_BSplineSurface(poles, uKnots, vKnots, uMults, vMults, 3, 3);
-
-                // Collapse C2 internal knots (multiplicity 3 -> 1) without altering outer boundaries
-                for (int i = m; i >= 2; i--)
-                    if (surf.RemoveUKnot(i, 1, 1e-4)) knotsRemoved++;
-                for (int j = n; j >= 2; j--)
-                    if (surf.RemoveVKnot(j, 1, 1e-4)) knotsRemoved++;
-
-                // Optional interior control-pole refit against the cleaned high-res scan
                 var refitTarget = refitTargetSelector?.Invoke(patch);
-                if (refitTarget is not null && RefitInteriorPoles(surf, m, n, refitTarget))
+                if (refitTarget is not null && RefitInteriorPoles(surf, m, n, refitTarget, maxRefitShiftMm))
                     patchesRefitted++;
 
-                // Trim with exact neighbor-split rectangular UV wire (zero T-junctions)
                 var wire = BuildSplitRectangularWire(qm, quadToPatch, patch, surf);
                 var maker = new BRepBuilderAPI_MakeFace(surf, wire);
                 if (!maker.IsDone || !new BRepCheck_Analyzer(maker.Face).IsValid())
@@ -125,12 +103,141 @@ public static class SubdToNurbsBuilder
         return new BuildResult(faces, failedFaces, knotsRemoved, patchesRefitted);
     }
 
+    private static void SplitAndBuildC1Surfaces(
+        CatmullClarkBezierEvaluator eval,
+        PackedPatch patch,
+        List<(PackedPatch Patch, Geom_BSplineSurface Surface)> output,
+        ref int knotsRemoved,
+        ref int failedFaces)
+    {
+        var surf = TryBuildReducedSurface(eval, patch, out int removedHere, out bool hasC0Knot);
+        if (surf is null)
+        {
+            failedFaces++;
+            return;
+        }
+
+        if (!hasC0Knot || (patch.M == 1 && patch.N == 1))
+        {
+            knotsRemoved += removedHere;
+            output.Add((patch, surf));
+            return;
+        }
+
+        // Split right along the first remaining C0 (multiplicity >= 3) internal knot
+        for (int i = 2; i < surf.NbUKnots; i++)
+        {
+            if (surf.UMultiplicity(i) >= 3)
+            {
+                int cutU = (int)Math.Round(surf.UKnot(i));
+                if (cutU > 0 && cutU < patch.M)
+                {
+                    SplitAndBuildC1Surfaces(eval, SubPatch(patch, 0, cutU, 0, patch.N), output, ref knotsRemoved, ref failedFaces);
+                    SplitAndBuildC1Surfaces(eval, SubPatch(patch, cutU, patch.M - cutU, 0, patch.N), output, ref knotsRemoved, ref failedFaces);
+                    return;
+                }
+            }
+        }
+
+        for (int j = 2; j < surf.NbVKnots; j++)
+        {
+            if (surf.VMultiplicity(j) >= 3)
+            {
+                int cutV = (int)Math.Round(surf.VKnot(j));
+                if (cutV > 0 && cutV < patch.N)
+                {
+                    SplitAndBuildC1Surfaces(eval, SubPatch(patch, 0, patch.M, 0, cutV), output, ref knotsRemoved, ref failedFaces);
+                    SplitAndBuildC1Surfaces(eval, SubPatch(patch, 0, patch.M, cutV, patch.N - cutV), output, ref knotsRemoved, ref failedFaces);
+                    return;
+                }
+            }
+        }
+
+        knotsRemoved += removedHere;
+        output.Add((patch, surf));
+    }
+
+    private static PackedPatch SubPatch(PackedPatch p, int u0, int m, int v0, int n)
+    {
+        var cells = new (int, int)[m, n];
+        for (int iu = 0; iu < m; iu++)
+        for (int iv = 0; iv < n; iv++)
+            cells[iu, iv] = p.Cells[u0 + iu, v0 + iv];
+        return new PackedPatch { Id = 0, M = m, N = n, Cells = cells };
+    }
+
+    private static Geom_BSplineSurface? TryBuildReducedSurface(
+        CatmullClarkBezierEvaluator eval,
+        PackedPatch patch,
+        out int knotsRemoved,
+        out bool hasC0Knot)
+    {
+        knotsRemoved = 0;
+        hasC0Knot = false;
+        int m = patch.M, n = patch.N;
+        int nu = 3 * m + 1, nv = 3 * n + 1;
+        var poles = new TColgp_Array2OfPnt(1, nu, 1, nv);
+
+        for (int iu = 0; iu < m; iu++)
+        for (int iv = 0; iv < n; iv++)
+        {
+            var (qi, rot) = patch.Cells[iu, iv];
+            var bez = eval.ComputeBezierPatch(qi, rot);
+            for (int a = 0; a < 4; a++)
+            for (int b = 0; b < 4; b++)
+            {
+                var pt = bez[a, b];
+                if (!pt.IsFinite) return null;
+                poles[3 * iu + a + 1, 3 * iv + b + 1] = new gp_Pnt(pt.X, pt.Y, pt.Z);
+            }
+        }
+
+        var uKnots = new TColStd_Array1OfReal(1, m + 1);
+        var uMults = new TColStd_Array1OfInteger(1, m + 1);
+        for (int i = 0; i <= m; i++)
+        {
+            uKnots[i + 1] = i;
+            uMults[i + 1] = (i == 0 || i == m) ? 4 : 3;
+        }
+
+        var vKnots = new TColStd_Array1OfReal(1, n + 1);
+        var vMults = new TColStd_Array1OfInteger(1, n + 1);
+        for (int j = 0; j <= n; j++)
+        {
+            vKnots[j + 1] = j;
+            vMults[j + 1] = (j == 0 || j == n) ? 4 : 3;
+        }
+
+        var surf = new Geom_BSplineSurface(poles, uKnots, vKnots, uMults, vMults, 3, 3);
+
+        // Collapse internal knots: prefer C2 (mult 1), fall back to C1 (mult 2); flag any remaining C0 (mult 3).
+        for (int i = m; i >= 2; i--)
+        {
+            if (surf.RemoveUKnot(i, 1, 1e-4)) knotsRemoved++;
+            else if (surf.RemoveUKnot(i, 2, 1e-4)) knotsRemoved++;
+            else hasC0Knot = true;
+        }
+        for (int j = n; j >= 2; j--)
+        {
+            if (surf.RemoveVKnot(j, 1, 1e-4)) knotsRemoved++;
+            else if (surf.RemoveVKnot(j, 2, 1e-4)) knotsRemoved++;
+            else hasC0Knot = true;
+        }
+
+        return surf;
+    }
+
     /// <summary>
     /// Refines strictly interior B-spline control poles toward <paramref name="targetIndex"/> using
     /// damped basis-weighted updates while keeping ALL outer boundary poles (and outer C1 cross-tangent
-    /// rings on multi-span patches) 100% locked. Returns true if any interior pole was refined.
+    /// rings on multi-span patches) 100% locked. Verifies zero normal folds before committing.
     /// </summary>
-    private static bool RefitInteriorPoles(Geom_BSplineSurface surf, int m, int n, SpatialSurfaceIndex targetIndex)
+    private static bool RefitInteriorPoles(
+        Geom_BSplineSurface surf,
+        int m,
+        int n,
+        SpatialSurfaceIndex targetIndex,
+        double? maxShiftCapMm)
     {
         int nu = surf.NbUPoles;
         int nv = surf.NbVPoles;
@@ -148,39 +255,33 @@ public static class SubdToNurbsBuilder
         double alpha = isSingleSpanBoundary ? 0.55 : 0.75;
         int iterations = isSingleSpanBoundary ? 2 : 3;
 
-        // Read flat knot sequences for exact Cox-de Boor degree-3 basis evaluation
         var flatU = BuildFlatKnots(surf, isU: true);
         var flatV = BuildFlatKnots(surf, isU: false);
 
-        // Estimate safe maximum pole movement from average adjacent pole spacing
         double spanLenSum = 0;
         int spanCnt = 0;
         for (int r = 1; r < nu; r++)
         {
-            var a = Vec3.From(surf.Pole(r, 1));
-            var b = Vec3.From(surf.Pole(r + 1, 1));
-            spanLenSum += (b - a).Length;
+            spanLenSum += (Vec3.From(surf.Pole(r + 1, 1)) - Vec3.From(surf.Pole(r, 1))).Length;
             spanCnt++;
         }
         for (int c = 1; c < nv; c++)
         {
-            var a = Vec3.From(surf.Pole(1, c));
-            var b = Vec3.From(surf.Pole(1, c + 1));
-            spanLenSum += (b - a).Length;
+            spanLenSum += (Vec3.From(surf.Pole(1, c + 1)) - Vec3.From(surf.Pole(1, c))).Length;
             spanCnt++;
         }
         double avgPoleSpacing = spanCnt > 0 ? spanLenSum / spanCnt : 10.0;
         double maxTotalShift = Math.Max(avgPoleSpacing * (isSingleSpanBoundary ? 0.25 : 0.45), 0.1);
+        if (maxShiftCapMm.HasValue)
+            maxTotalShift = Math.Min(maxTotalShift, maxShiftCapMm.Value);
         double maxSampleResidual = Math.Max(avgPoleSpacing * 1.5, 5.0);
 
-        // Snapshot initial poles so we can clamp total drift from Catmull-Clark baseline
         var origPoles = new Vec3[nu + 1, nv + 1];
         var curPoles = new Vec3[nu + 1, nv + 1];
         for (int r = 1; r <= nu; r++)
         for (int c = 1; c <= nv; c++)
             origPoles[r, c] = curPoles[r, c] = Vec3.From(surf.Pole(r, c));
 
-        // Sample 2 interior points per span along U and V
         int suCount = 2 * m;
         int svCount = 2 * n;
         var uSamples = new double[suCount];
@@ -228,15 +329,14 @@ public static class SubdToNurbsBuilder
                     int spV = vSpans[iv];
                     var bV = vBasis[iv];
 
-                    // Evaluate current surface point directly in C# from curPoles (zero P/Invoke overhead!)
                     var sPt = Vec3.Zero;
                     for (int a = 0; a <= 3; a++)
                     {
-                        int r = spU - 3 + a + 1; // 1-based
+                        int r = spU - 3 + a + 1;
                         double wa = bU[a];
                         for (int b = 0; b <= 3; b++)
                         {
-                            int c = spV - 3 + b + 1; // 1-based
+                            int c = spV - 3 + b + 1;
                             sPt += curPoles[r, c] * (wa * bV[b]);
                         }
                     }
@@ -276,12 +376,47 @@ public static class SubdToNurbsBuilder
             }
         }
 
-        // Write refined interior poles back to OCCT surface
+        // Write refined interior poles back to OCCT surface, then verify zero normal folds
         for (int r = uLo; r <= uHi; r++)
         for (int c = vLo; c <= vHi; c++)
             surf.SetPole(r, c, curPoles[r, c].ToPnt());
 
+        if (SurfaceHasNormalFold(surf, m, n))
+        {
+            // Roll back if pole movement introduced any local normal flip
+            for (int r = uLo; r <= uHi; r++)
+            for (int c = vLo; c <= vHi; c++)
+                surf.SetPole(r, c, origPoles[r, c].ToPnt());
+            return false;
+        }
+
         return true;
+    }
+
+    private static bool SurfaceHasNormalFold(Geom_BSplineSurface surf, int m, int n)
+    {
+        int su = Math.Min(m * 2, 64);
+        int sv = Math.Min(n * 2, 64);
+        var nrms = new Vec3[su + 1, sv + 1];
+        for (int iu = 0; iu <= su; iu++)
+        {
+            double u = (double)m * iu / su;
+            for (int iv = 0; iv <= sv; iv++)
+            {
+                double v = (double)n * iv / sv;
+                surf.D1(u, v, out _, out var du, out var dv);
+                var cr = du.Crossed(dv);
+                double mag = cr.Magnitude;
+                nrms[iu, iv] = mag > 1e-12 ? new Vec3(cr.X / mag, cr.Y / mag, cr.Z / mag) : Vec3.Zero;
+            }
+        }
+        for (int iu = 0; iu <= su; iu++)
+        for (int iv = 0; iv <= sv; iv++)
+        {
+            if (iu < su && Vec3.Dot(nrms[iu, iv], nrms[iu + 1, iv]) < 0.0) return true;
+            if (iv < sv && Vec3.Dot(nrms[iu, iv], nrms[iu, iv + 1]) < 0.0) return true;
+        }
+        return false;
     }
 
     private static double[] BuildFlatKnots(Geom_BSplineSurface surf, bool isU)

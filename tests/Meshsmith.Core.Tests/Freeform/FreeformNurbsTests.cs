@@ -3,6 +3,7 @@ using Meshsmith.Core.Export;
 using Meshsmith.Core.Freeform;
 using Meshsmith.Core.Geometry;
 using Meshsmith.Core.Mesh;
+using Occt;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -190,6 +191,7 @@ public sealed class FreeformNurbsTests(ITestOutputHelper output)
             Assert.Contains("B_SPLINE_SURFACE_WITH_KNOTS", step);
             Assert.Contains("MANIFOLD_SOLID_BREP", step);
             Assert.DoesNotContain("SHELL_BASED_SURFACE_MODEL", step);
+            AssertCadBooleanEditableAndC1Clean(stepPath);
         }
         finally
         {
@@ -218,6 +220,7 @@ public sealed class FreeformNurbsTests(ITestOutputHelper output)
             Assert.Equal(ArtifactStatus.Verified, res.Artifact.Status);
             Assert.True(res.Deviation.CombinedMedianMm < 0.35);
             Assert.True(res.Deviation.CombinedP95Mm < 0.80);
+            AssertCadBooleanEditableAndC1Clean(stepPath);
         }
         finally
         {
@@ -271,6 +274,7 @@ public sealed class FreeformNurbsTests(ITestOutputHelper output)
 
             string solidStep = File.ReadAllText(solidPath);
             Assert.Contains("MANIFOLD_SOLID_BREP", solidStep);
+            AssertCadBooleanEditableAndC1Clean(solidPath);
         }
         finally
         {
@@ -300,6 +304,7 @@ public sealed class FreeformNurbsTests(ITestOutputHelper output)
             Assert.True(res.IsValid);
             Assert.Equal(ArtifactStatus.Verified, res.Artifact.Status);
             Assert.True(res.Deviation.CombinedMedianMm < 0.35);
+            AssertCadBooleanEditableAndC1Clean(stepPath);
         }
         finally
         {
@@ -359,6 +364,7 @@ public sealed class FreeformNurbsTests(ITestOutputHelper output)
                 Assert.Equal(ArtifactStatus.Verified, res.Artifact.Status);
                 Assert.True(res.NurbsFaceCount < 1400, $"Expected compact face count, got {res.NurbsFaceCount}");
                 Assert.True(res.Deviation.MeshToNurbsMedianMm < 0.30);
+                AssertCadBooleanEditableAndC1Clean(outS13);
             }
             finally
             {
@@ -386,6 +392,7 @@ public sealed class FreeformNurbsTests(ITestOutputHelper output)
                 Assert.True(surf.NurbsFaceCount < 1600);
                 Assert.True(surf.Deviation.MeshToNurbsMedianMm < 0.75, $"MR2 m2sMed={surf.Deviation.MeshToNurbsMedianMm:F3}");
                 Assert.True(surf.Deviation.NurbsToMeshMedianMm < 0.75, $"MR2 s2mMed={surf.Deviation.NurbsToMeshMedianMm:F3}");
+                AssertC1ContinuityAndNoSmallEdges(outSurf);
 
                 sw.Restart();
                 var solid = engine.Convert(mesh, outSolid, new FreeformOptions(
@@ -398,6 +405,7 @@ public sealed class FreeformNurbsTests(ITestOutputHelper output)
                 Assert.True(solid.IsValid);
                 Assert.Equal(ArtifactStatus.Verified, solid.Artifact.Status);
                 Assert.True(solid.VolumeMm3 > 1e6);
+                AssertCadBooleanEditableAndC1Clean(outSolid);
             }
             finally
             {
@@ -405,6 +413,83 @@ public sealed class FreeformNurbsTests(ITestOutputHelper output)
                 if (File.Exists(outSolid)) File.Delete(outSolid);
             }
         }
+    }
+
+    private static TopoDS_Shape ReadStepShape(string stepPath)
+    {
+        var reader = new STEPControl_Reader();
+        Assert.Equal(IFSelect_ReturnStatus.IFSelect_RetDone, reader.ReadFile(stepPath));
+        reader.TransferRoots();
+        var shape = reader.OneShape();
+        Assert.False(shape.IsNull);
+        return shape;
+    }
+
+    private void AssertC1ContinuityAndNoSmallEdges(string stepPath)
+    {
+        var shape = ReadStepShape(stepPath);
+        var aa = new BOPAlgo_ArgumentAnalyzer
+        {
+            Shape1 = shape,
+            ArgumentTypeMode = false,
+            SelfInterMode = false,
+            SmallEdgeMode = true,
+            RebuildFaceMode = false,
+            TangentMode = false,
+            MergeVertexMode = false,
+            MergeEdgeMode = false,
+            ContinuityMode = true,
+            CurveOnSurfaceMode = true
+        };
+        aa.Perform();
+        Assert.False(aa.HasFaulty, $"BOPAlgo_ArgumentAnalyzer flagged Continuity/SmallEdge/PCurve faults in {Path.GetFileName(stepPath)}");
+    }
+
+    private void AssertCadBooleanEditableAndC1Clean(string stepPath)
+    {
+        AssertC1ContinuityAndNoSmallEdges(stepPath);
+        var shape = ReadStepShape(stepPath);
+        BRepGProp.VolumeProperties(shape, out var origProps, true);
+        double origVol = Math.Abs(origProps.Mass);
+        Assert.True(origVol > 0);
+
+        // Pick the largest NURBS face midpoint so the boolean cut always intersects a real wall
+        // regardless of model coordinate orientation.
+        TopoDS_Face? bestFace = null;
+        double bestArea = -1.0;
+        var fex = new TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_FACE);
+        while (fex.More)
+        {
+            var f = (TopoDS_Face)fex.Current;
+            BRepGProp.SurfaceProperties(f, out var sp, 1e-4);
+            if (sp.Mass > bestArea)
+            {
+                bestArea = sp.Mass;
+                bestFace = f;
+            }
+            fex.Next();
+        }
+        Assert.NotNull(bestFace);
+        var adapt = new BRepAdaptor_Surface(bestFace!, true);
+        var mid = adapt.Value(
+            0.5 * (adapt.FirstUParameter + adapt.LastUParameter),
+            0.5 * (adapt.FirstVParameter + adapt.LastVParameter));
+        double half = Math.Clamp(Math.Sqrt(bestArea) * 0.25, 8.0, 35.0);
+
+        var tool = new BRepPrimAPI_MakeBox(
+            new gp_Pnt(mid.X - half, mid.Y - half, mid.Z - half),
+            new gp_Pnt(mid.X + half, mid.Y + half, mid.Z + half)).Shape;
+        var cut = new BRepAlgoAPI_Cut(shape, tool);
+        Assert.True(cut.IsDone, $"OCCT BRepAlgoAPI_Cut failed on {Path.GetFileName(stepPath)}");
+        Assert.False(cut.HasErrors, $"OCCT BRepAlgoAPI_Cut reported errors on {Path.GetFileName(stepPath)}");
+        var cutShape = cut.Shape;
+        Assert.True(new BRepCheck_Analyzer(cutShape).IsValid(), $"Boolean cut result failed BRepCheck_Analyzer on {Path.GetFileName(stepPath)}");
+
+        BRepGProp.VolumeProperties(cutShape, out var cutProps, true);
+        double cutVol = Math.Abs(cutProps.Mass);
+        Assert.True(cutVol > 0 && cutVol < origVol * 0.9999,
+            $"Expected boolean cut to remove material cleanly (orig={origVol:F1}, cut={cutVol:F1} mm^3)");
+        output.WriteLine($"  CAD Boolean Cut OK ({Path.GetFileName(stepPath)}): {origVol:F0} -> {cutVol:F0} mm^3 (-{origVol - cutVol:F0} mm^3)");
     }
 
     private static string? FindRepoRoot()

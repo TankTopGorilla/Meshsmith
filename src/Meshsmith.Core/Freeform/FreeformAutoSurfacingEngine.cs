@@ -66,10 +66,17 @@ public sealed class FreeformAutoSurfacingEngine
         progress?.Report(("remeshing", 1.0));
         cancellationToken.ThrowIfCancellationRequested();
 
-        // 4. Detect sharp styling creases on the quad cage (above HardCreaseAngleDeg)
+        // 4. Outer cage hygiene: untangle salvageable darts first, then prune truly folded border flaps/overlaps
+        QuadMeshQuality.UntangleQuadMesh(baseCage, remeshIndex, passes: 10, cancellationToken, badScoreThreshold: 0.20, maxDihedralDeg: 130.0);
+        baseCage = QuadMeshQuality.PruneFoldedBoundaryQuads(baseCage);
+        baseCage = QuadMeshQuality.PruneOuterSelfIntersections(baseCage);
+        baseCage = QuadMeshQuality.PruneRemainingBoundaryDarts(baseCage);
+        QuadMeshQuality.UntangleQuadMesh(baseCage, remeshIndex, passes: 6, cancellationToken, badScoreThreshold: 0.15, maxDihedralDeg: 130.0);
+
+        // Detect sharp styling creases on the clean quad cage (above HardCreaseAngleDeg)
         var hardCreases = baseCage.DetectCreaseEdges(options.HardCreaseAngleDeg);
 
-        // 5. Catmull-Clark limit-surface shrinkwrap against cleaned scan
+        // 5. Anti-fold Catmull-Clark limit-surface shrinkwrap against cleaned scan
         progress?.Report(("fitting", 0.0));
         CageShrinkwrapFitter.Fit(
             baseCage,
@@ -80,6 +87,28 @@ public sealed class FreeformAutoSurfacingEngine
             initialOmega: 0.78,
             lockBoundaryToTarget: baseCage.OpenEdgeCount > 0,
             cancellationToken: cancellationToken);
+
+        // Post-fit outer hygiene: touch ONLY actual residual O-O overlaps or folded Bezier quads
+        // (zero blast radius on already-fitted bumper panels). Keep the exact hardCreases set used
+        // during shrinkwrap so Catmull-Clark limit positions stay locked on the scan; only re-detect
+        // and do a short re-fit if topology actually changed.
+        QuadMeshQuality.RelaxOuterSelfIntersections(baseCage, passes: 4);
+        int quadsBeforePostPrune = baseCage.Quads.Length;
+        baseCage = QuadMeshQuality.PrunePostFitOuterDefects(baseCage, hardCreases, options.HardCreaseAngleDeg);
+        if (baseCage.Quads.Length != quadsBeforePostPrune)
+        {
+            hardCreases = baseCage.DetectCreaseEdges(options.HardCreaseAngleDeg);
+            CageShrinkwrapFitter.Fit(
+                baseCage,
+                remeshTarget,
+                remeshIndex,
+                creaseEdges: hardCreases,
+                iterations: 3,
+                initialOmega: 0.55,
+                lockBoundaryToTarget: baseCage.OpenEdgeCount > 0,
+                cancellationToken: cancellationToken);
+        }
+        QuadMeshQuality.RelaxFoldedBezierQuads(baseCage, hardCreases, passes: 6);
         progress?.Report(("fitting", 0.7));
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -142,8 +171,11 @@ public sealed class FreeformAutoSurfacingEngine
         var patches = PatchPacker.Pack(finalCage, evaluator, finalCreases, quadGroupIds);
 
         // Select exact scan target for interior control-pole refit per patch (never refit synthetic offset/rim walls!)
+        // On thickened open scans (syntheticInnerWall), skip interior pole refit after solidification because
+        // CageSolidifier adaptively thins narrow concave gaps down to ~0.1 mm and post-hoc outer pole shifts
+        // could graze the opposing offset wall in Parasolid booleans.
         Func<PackedPatch, SpatialSurfaceIndex?>? refitSelector = null;
-        if (options.RefitInteriorPoles)
+        if (options.RefitInteriorPoles && !syntheticInnerWall)
         {
             refitSelector = patch =>
             {
@@ -156,8 +188,14 @@ public sealed class FreeformAutoSurfacingEngine
             };
         }
 
+        // On solidified thin walls, cap interior pole shift cleanly below wall thickness so refit never
+        // introduces outer/inner wall grazing while preserving tight scan fidelity on smooth panels.
+        double? maxRefitShift = appliedThickness.HasValue
+            ? Math.Min(appliedThickness.Value * 0.22, 0.65)
+            : null;
+
         var nurbsBuild = SubdToNurbsBuilder.BuildPackedFaces(
-            finalCage, evaluator, patches, refitSelector, cancellationToken);
+            finalCage, evaluator, patches, refitSelector, cancellationToken, maxRefitShift);
         progress?.Report(("surfacing", 1.0));
         cancellationToken.ThrowIfCancellationRequested();
 
