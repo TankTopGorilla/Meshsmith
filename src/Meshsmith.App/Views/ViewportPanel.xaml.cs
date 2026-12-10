@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -12,15 +13,20 @@ public partial class ViewportPanel : UserControl
 {
     private MainViewModel? _viewModel;
     private ModelVisual3D? _sceneVisual;
+    private Model3DGroup? _sourceGroup;
+    private Model3DGroup? _resultGroup;
+    private LinesVisual3D? _edgesVisual;
     private LinesVisual3D? _minorGrid;
     private LinesVisual3D? _majorGrid;
     private bool _gridVisible = true;
+    private bool _showSourceMesh;
+    private bool _showEdges = true;
 
     /// <summary>The padded model frame used by the last ReplaceScene, so Fit reframes the part
     /// rather than the (much larger) ground grid. Null when no model is loaded.</summary>
     private Rect3D? _modelFrame;
 
-    /// <summary>Increments per ShowAsync call; only the newest result may touch the scene.</summary>
+    /// <summary>Increments per load/result call; only the newest result may touch the scene.</summary>
     private int _showGeneration;
 
     public ViewportPanel()
@@ -49,6 +55,9 @@ public partial class ViewportPanel : UserControl
             _viewModel.ResultReady += OnResultReady;
             _viewModel.PropertyChanged += OnViewModelPropertyChanged;
             SetGridVisible(_viewModel.ShowGrid);
+            _showSourceMesh = _viewModel.ShowSourceMesh;
+            _showEdges = _viewModel.ShowEdges;
+            ApplyDisplayedModel();
         }
     }
 
@@ -56,37 +65,34 @@ public partial class ViewportPanel : UserControl
     {
         if (_viewModel is null) return;
         if (e.PropertyName is nameof(MainViewModel.ShowGrid) or "") SetGridVisible(_viewModel.ShowGrid);
-    }
-
-    private void OnSourceLoaded(object? sender, string path) => ShowAsync(MeshPreview.FromStl, path);
-
-    private void OnResultReady(object? sender, ConversionResult result) =>
-        ShowAsync(MeshPreview.FromStep, result.StepPath);
-
-    private void OnSourceCleared(object? sender, EventArgs e)
-    {
-        _showGeneration++;               // a preview still decoding must not land on an empty viewport
-        _modelFrame = null;
-        if (_sceneVisual is not null)
+        if (e.PropertyName is nameof(MainViewModel.ShowSourceMesh) or "")
         {
-            Viewport.Children.Remove(_sceneVisual);
-            _sceneVisual = null;
+            _showSourceMesh = _viewModel.ShowSourceMesh;
+            ApplyDisplayedModel();
         }
-        EmptyState.Visibility = Visibility.Visible;
-        RenderError.Visibility = Visibility.Collapsed;
+        if (e.PropertyName is nameof(MainViewModel.ShowEdges) or "")
+        {
+            _showEdges = _viewModel.ShowEdges;
+            SyncEdgesAttachment();
+        }
     }
 
-    private async void ShowAsync(Func<string, Model3DGroup> factory, string path)
+    private async void OnSourceLoaded(object? sender, string path)
     {
         int generation = ++_showGeneration;
+        var cachedPreview = _viewModel?.LastSourcePreview;
+        _resultGroup = null;
+        RemoveEdges();
+
         try
         {
-            var group = await Task.Run(() => factory(path));
+            var group = cachedPreview is not null
+                ? await Task.Run(() => MeshPreview.FromSourcePreview(cachedPreview))
+                : await Task.Run(() => MeshPreview.FromStl(path));
 
-            // A newer load arrived while this one was decoding: applying it now would show the
-            // older model over the newer one. Only the newest result may reach the scene.
             if (generation != _showGeneration) return;
 
+            _sourceGroup = group;
             ReplaceScene(group);
             RenderError.Visibility = Visibility.Collapsed;
         }
@@ -96,6 +102,75 @@ public partial class ViewportPanel : UserControl
             RenderErrorText.Text = "Preview failed: " + ex.Message;
             RenderError.Visibility = Visibility.Visible;
         }
+    }
+
+    private async void OnResultReady(object? sender, ConversionResult result)
+    {
+        int generation = ++_showGeneration;
+        try
+        {
+            StepPreviewScene scene;
+            if (!string.IsNullOrWhiteSpace(result.PreviewPath) && File.Exists(result.PreviewPath))
+            {
+                scene = await Task.Run(() => MeshPreview.FromPreviewFile(result.PreviewPath));
+            }
+            else
+            {
+                var fallback = await Task.Run(() => MeshPreview.FromStep(result.StepPath));
+                var emptyEdges = new Point3DCollection();
+                emptyEdges.Freeze();
+                scene = new StepPreviewScene(fallback, emptyEdges);
+            }
+
+            if (generation != _showGeneration) return;
+
+            _resultGroup = scene.Surface;
+            SetEdgesGeometry(scene.Edges);
+
+            var active = _showSourceMesh && _sourceGroup is not null ? _sourceGroup : _resultGroup;
+            ReplaceScene(active);
+            SyncEdgesAttachment();
+            RenderError.Visibility = Visibility.Collapsed;
+        }
+        catch (Exception ex)
+        {
+            if (generation != _showGeneration) return;
+            RenderErrorText.Text = "Preview failed: " + ex.Message;
+            RenderError.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void OnSourceCleared(object? sender, EventArgs e)
+    {
+        _showGeneration++;               // a preview still decoding must not land on an empty viewport
+        _modelFrame = null;
+        _sourceGroup = null;
+        _resultGroup = null;
+        RemoveEdges();
+        if (_sceneVisual is not null)
+        {
+            Viewport.Children.Remove(_sceneVisual);
+            _sceneVisual = null;
+        }
+        EmptyState.Visibility = Visibility.Visible;
+        RenderError.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>Swaps between source mesh and converted B-Rep without moving the camera.</summary>
+    private void ApplyDisplayedModel()
+    {
+        var active = (_showSourceMesh || _resultGroup is null) ? _sourceGroup : _resultGroup;
+        if (active is null) return;
+
+        if (_sceneVisual is null)
+        {
+            ReplaceScene(active);
+        }
+        else
+        {
+            _sceneVisual.Content = active;
+        }
+        SyncEdgesAttachment();
     }
 
     private void ReplaceScene(Model3DGroup group)
@@ -122,6 +197,40 @@ public partial class ViewportPanel : UserControl
                                bounds.SizeX * 1.30, bounds.SizeY * 1.30, bounds.SizeZ * 1.30);
         _modelFrame = frame;
         Viewport.ZoomExtents(frame, 0);
+    }
+
+    private void SetEdgesGeometry(Point3DCollection edges)
+    {
+        RemoveEdges();
+        if (edges.Count < 2) return;
+
+        _edgesVisual = new LinesVisual3D
+        {
+            Points = edges,
+            Color = Color.FromRgb(0x16, 0x1E, 0x28),
+            Thickness = 0.9
+        };
+    }
+
+    private void RemoveEdges()
+    {
+        if (_edgesVisual is not null)
+        {
+            Viewport.Children.Remove(_edgesVisual);
+            _edgesVisual = null;
+        }
+    }
+
+    private void SyncEdgesAttachment()
+    {
+        if (_edgesVisual is null) return;
+
+        bool shouldShow = _showEdges && !_showSourceMesh && _resultGroup is not null;
+        bool attached = Viewport.Children.Contains(_edgesVisual);
+        if (shouldShow && !attached)
+            Viewport.Children.Add(_edgesVisual);
+        else if (!shouldShow && attached)
+            Viewport.Children.Remove(_edgesVisual);
     }
 
     /// <summary>Two screen-space line sets: a faint minor grid and a brighter major grid every fifth line.</summary>

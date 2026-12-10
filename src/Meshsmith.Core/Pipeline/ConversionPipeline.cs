@@ -702,6 +702,16 @@ public static class ConversionPipeline
         File.WriteAllText(facesPath, System.Text.Json.JsonSerializer.Serialize(doc,
             new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
 
+        string? previewPath = Path.Combine(work, "part-preview.bin");
+        try
+        {
+            PreviewMeshWriter.WriteFromShape(sewed.Shape, previewPath, diag);
+        }
+        catch
+        {
+            previewPath = null;
+        }
+
         Mark("validating");
         var timings = new Dictionary<string, double>();
         double previousMark = 0;
@@ -757,6 +767,7 @@ public static class ConversionPipeline
             StepPath = stepPath,
             IgesPath = options.WriteIges ? igesPath : "",
             FacesPath = facesPath,
+            PreviewPath = previewPath,
             FaceCount = sewed.Faces,
             SolidCount = sewed.Shells,
             IsValidSolid = verdict.Valid && !admittedOpenShell,
@@ -1135,6 +1146,7 @@ public static class ConversionPipeline
         var stepPath = Path.Combine(work, "part.step");
         var igesPath = Path.Combine(work, "part.igs");
         var facesPath = Path.Combine(work, "part-faces.json");
+        var previewPath = Path.Combine(work, "part-preview.bin");
 
         var ffOpts = options.Freeform ?? new FreeformOptions();
         var stageProgress = new SynchronousStageProgress((stage, frac) =>
@@ -1175,7 +1187,8 @@ public static class ConversionPipeline
             secondaryIgesPath: options.WriteIges ? igesPath : null,
             repairMesh: options.RepairMesh,
             verifyArtifacts: options.VerifyArtifacts,
-            verifyFaceLimit: options.VerifyFaceLimit);
+            verifyFaceLimit: options.VerifyFaceLimit,
+            previewPath: previewPath);
         Mark("surfacing");
 
         options.Progress?.Invoke("validating", 0.96);
@@ -1315,6 +1328,7 @@ public static class ConversionPipeline
             StepPath = stepPath,
             IgesPath = options.WriteIges ? igesPath : "",
             FacesPath = facesPath,
+            PreviewPath = File.Exists(previewPath) ? previewPath : null,
             FaceCount = ff.NurbsFaceCount,
             SolidCount = ff.SolidCount,
             IsValidSolid = verdict.Valid && !isOpenShell,

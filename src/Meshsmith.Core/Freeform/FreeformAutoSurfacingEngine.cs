@@ -26,7 +26,8 @@ public sealed class FreeformAutoSurfacingEngine
         string? secondaryIgesPath = null,
         bool repairMesh = true,
         bool verifyArtifacts = true,
-        int verifyFaceLimit = 4000)
+        int verifyFaceLimit = 4000,
+        string? previewPath = null)
     {
         options ??= new FreeformOptions();
         cancellationToken.ThrowIfCancellationRequested();
@@ -227,6 +228,19 @@ public sealed class FreeformAutoSurfacingEngine
             cancellationToken: cancellationToken,
             verifyArtifacts: verifyArtifacts,
             verifyFaceLimit: verifyFaceLimit);
+
+        if (!string.IsNullOrWhiteSpace(previewPath))
+        {
+            try
+            {
+                Meshsmith.Core.Export.PreviewMeshWriter.WriteFromShape(assembled.Shape, previewPath, cleaned.Diagonal);
+            }
+            catch
+            {
+                // Preview generation is best-effort and must never fail a completed conversion.
+            }
+        }
+        GC.KeepAlive(assembled.Shape);
         progress?.Report(("exporting", 1.0));
 
         return new FreeformResult(

@@ -4,6 +4,7 @@ using System.IO;
 using Meshsmith.App.Mvvm;
 using Meshsmith.App.Services;
 using Meshsmith.Core.Freeform;
+using Meshsmith.Core.Import;
 using Meshsmith.Core.Pipeline;
 
 namespace Meshsmith.App.ViewModels;
@@ -28,6 +29,7 @@ public sealed class MainViewModel : ObservableObject
 
     private string? _sourcePath;
     private MeshInfo? _sourceInfo;
+    private SourcePreviewMesh? _lastSourcePreview;
     private ConversionResult? _result;
     private FaceMix _mix = FaceMix.Empty;
     private string _stage = "";
@@ -45,6 +47,8 @@ public sealed class MainViewModel : ObservableObject
     private string? _diagnosticPath;
     private bool _showGrid = true;
     private bool _showAxes = true;
+    private bool _showSourceMesh;
+    private bool _showEdges = true;
 
     /// <summary>Turns progress messages and worker beats into a line that moves even when the
     /// percentage does not, so a long sew reads as "2:13 · 97% CPU" rather than a frozen bar.</summary>
@@ -59,6 +63,10 @@ public sealed class MainViewModel : ObservableObject
     /// <summary>The run currently in flight, if any. Cancelling it is what the Cancel button and a
     /// superseding load do; the pipeline observes the token between stages and per region.</summary>
     private CancellationTokenSource? _conversion;
+
+    /// <summary>The mesh probe currently in flight, if any, so large 3D scans can be cancelled
+    /// mid-load without freezing the shell.</summary>
+    private CancellationTokenSource? _loadCts;
 
     /// <summary>Bumped as soon as a file is picked, before the probe runs: a slow probe for a file
     /// the user has already replaced must not overwrite the newer selection.</summary>
@@ -272,6 +280,7 @@ public sealed class MainViewModel : ObservableObject
     public bool HasSource => _sourcePath is not null;
     public string SourceName => _sourcePath is null ? "" : Path.GetFileName(_sourcePath);
     public string SourcePath => _sourcePath ?? "";
+    public SourcePreviewMesh? LastSourcePreview => _lastSourcePreview;
     public string TrianglesText => _sourceInfo is { } info ? Format.Count(info.TriangleCount) : "—";
     public string DimensionsText => _sourceInfo is { } info
         ? Format.Dimensions(info.SizeX, info.SizeY, info.SizeZ)
@@ -280,7 +289,7 @@ public sealed class MainViewModel : ObservableObject
     // ── run state ────────────────────────────────────────────────────
     public bool IsBusy => _isBusy;
     public bool CanConvert => HasSource && !IsBusy;
-    public bool CanCancel => _conversion is not null;
+    public bool CanCancel => _conversion is not null || _loadCts is not null;
     public bool CanExport => HasResult && !IsBusy;
     public bool CanExportIges => CanExport && !string.IsNullOrEmpty(_result?.IgesPath);
     public string StageText => string.IsNullOrEmpty(_stage) ? "READY" : _stage.ToUpperInvariant();
@@ -327,6 +336,21 @@ public sealed class MainViewModel : ObservableObject
     {
         get => _showAxes;
         set => Set(ref _showAxes, value);
+    }
+
+    /// <summary>When a result exists, swaps the 3D viewport between the original source mesh
+    /// (Before) and the converted CAD B-Rep (After) without moving the camera.</summary>
+    public bool ShowSourceMesh
+    {
+        get => _showSourceMesh;
+        set => Set(ref _showSourceMesh, value);
+    }
+
+    /// <summary>Toggles topological CAD boundary edge lines over the converted B-Rep.</summary>
+    public bool ShowEdges
+    {
+        get => _showEdges;
+        set => Set(ref _showEdges, value);
     }
 
     // ── result ───────────────────────────────────────────────────────
@@ -407,8 +431,8 @@ public sealed class MainViewModel : ObservableObject
         if (path is not null) await LoadFileAsync(path);
     }
 
-    /// <summary>Probing welds the whole STL, which on a dense mesh takes seconds: it runs off the
-    /// UI thread so the shell stays alive and the status bar can say LOADING.</summary>
+    /// <summary>Probes the mesh off the UI thread in a single cancellable pass so large scans stay
+    /// responsive and the viewport reuses the LOD preview without reading disk twice.</summary>
     public async Task LoadFileAsync(string path)
     {
         if (!File.Exists(path))
@@ -418,7 +442,11 @@ public sealed class MainViewModel : ObservableObject
         }
 
         int load = ++_loadGeneration;
-        var previousStage = _stage;      // a failed probe must not leave the bar stuck on LOADING
+        var previousStage = _stage;      // a failed or cancelled probe must not leave the bar stuck on LOADING
+        _loadCts?.Cancel();
+        var loadCts = new CancellationTokenSource();
+        _loadCts = loadCts;
+
         BeginBusy();
         _stage = "loading";
         _progress = 0;
@@ -428,16 +456,22 @@ public sealed class MainViewModel : ObservableObject
 
         try
         {
-            var info = await Task.Run(() => _probe.Describe(path));
+            var readOptions = new MeshReadOptions
+            {
+                TreatNumbersAsMillimetres = _preferences.InputUnits.ToTreatAsMillimetres()
+            };
+            var probed = await Task.Run(() => _probe.Probe(path, readOptions, loadCts.Token));
 
-            // Another pick started while this one was welding: that one owns the shell now.
+            // Another pick started while this one was probing: that one owns the shell now.
             if (load != _loadGeneration) return;
 
             _conversion?.Cancel();     // the old source is gone, so its work is wasted
             _generation++;
             _sourcePath = path;
-            _sourceInfo = info;
+            _sourceInfo = probed.Info;
+            _lastSourcePreview = probed.Preview;
             _result = null;
+            _showSourceMesh = false;
             _mix = FaceMix.Empty;
             _progress = 0;
             _stage = "";
@@ -451,6 +485,13 @@ public sealed class MainViewModel : ObservableObject
             SourceLoaded?.Invoke(this, path);
             RememberRecent(path);
         }
+        catch (OperationCanceledException)
+        {
+            if (load != _loadGeneration) return;
+            _stage = previousStage;
+            _progress = 0;
+            _feedback = "Load cancelled";
+        }
         catch (Exception ex)
         {
             if (load != _loadGeneration) return;
@@ -459,7 +500,9 @@ public sealed class MainViewModel : ObservableObject
         }
         finally
         {
-            if (load == _loadGeneration) EndBusy();
+            if (ReferenceEquals(_loadCts, loadCts)) _loadCts = null;
+            loadCts.Dispose();
+            EndBusy();
         }
     }
 
@@ -500,6 +543,7 @@ public sealed class MainViewModel : ObservableObject
             if (generation != _generation) return;
 
             _result = result;
+            _showSourceMesh = false;
             _mix = FaceMix.FromFile(result.FacesPath);
             Warnings.Clear();
             foreach (var warning in result.ImportWarnings) Warnings.Add(warning);
@@ -563,16 +607,23 @@ public sealed class MainViewModel : ObservableObject
         }
     }
 
-    public void Cancel() => _conversion?.Cancel();
+    public void Cancel()
+    {
+        _conversion?.Cancel();
+        _loadCts?.Cancel();
+    }
 
     public void Clear()
     {
         _conversion?.Cancel();
+        _loadCts?.Cancel();
         _loadGeneration++;      // a probe still running must not resurrect the cleared source
         _generation++;
         _sourcePath = null;
         _sourceInfo = null;
+        _lastSourcePreview = null;
         _result = null;
+        _showSourceMesh = false;
         _mix = FaceMix.Empty;
         _progress = 0;
         _stage = "";

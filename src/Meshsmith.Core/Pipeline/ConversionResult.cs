@@ -8,6 +8,8 @@ public sealed class ConversionResult
     public required string StepPath { get; init; }
     public required string IgesPath { get; init; }
     public required string FacesPath { get; init; }
+    /// <summary>Optional path to worker-tessellated <c>part-preview.bin</c> for OCCT-free WPF display.</summary>
+    public string? PreviewPath { get; init; }
     public required int FaceCount { get; init; }
     public required int SolidCount { get; init; }
     public required bool IsValidSolid { get; init; }

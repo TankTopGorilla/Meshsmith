@@ -58,6 +58,19 @@
                       AutomationProperties.Name="Orientation axes" ToolTip="Orientation axes">
           <Path Data="{StaticResource IconAxes}" Style="{StaticResource ButtonIcon}" Width="14" Height="14" />
         </ToggleButton>
+        <Rectangle Height="1" Fill="{StaticResource Line}" Margin="5,4" />
+        <ToggleButton Style="{StaticResource IconToggle}" IsChecked="{Binding ShowSourceMesh, Mode=TwoWay}"
+                      IsEnabled="{Binding HasResult}"
+                      AutomationProperties.Name="Show original source mesh"
+                      ToolTip="Before / After — toggle original source mesh">
+          <Path Data="{StaticResource IconCompare}" Style="{StaticResource ButtonIcon}" Width="14" Height="14" />
+        </ToggleButton>
+        <ToggleButton Style="{StaticResource IconToggle}" IsChecked="{Binding ShowEdges, Mode=TwoWay}"
+                      IsEnabled="{Binding HasResult}"
+                      AutomationProperties.Name="CAD boundary edges"
+                      ToolTip="Show CAD boundary edges">
+          <Path Data="{StaticResource IconWireframe}" Style="{StaticResource ButtonIcon}" Width="14" Height="14" />
+        </ToggleButton>
       </StackPanel>
     </Border>
 

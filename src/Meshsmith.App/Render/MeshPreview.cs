@@ -1,12 +1,14 @@
-using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Media3D;
+using Meshsmith.App.Services;
 using Meshsmith.Core.Import;
-using Meshsmith.Core.Mesh;
-using HelixToolkit.Wpf;
+using Meshsmith.Core.Report;
 using Occt;
 
 namespace Meshsmith.App;
+
+/// <summary>Worker-tessellated CAD surface group plus its topological boundary edge segments.</summary>
+public sealed record StepPreviewScene(Model3DGroup Surface, Point3DCollection Edges);
 
 /// <summary>Builds the WPF 3D scene. Every group is frozen so it can cross threads.</summary>
 public static class MeshPreview
@@ -21,26 +23,69 @@ public static class MeshPreview
     private static readonly Color Nurbs = Color.FromRgb(0x5B, 0xC0, 0xEB);
     private static readonly Color Faceted = Color.FromRgb(0xE2, 0x70, 0x5E);
 
-    /// <summary>The source mesh as a preview. Reads <b>any</b> format the registry opens - STL, glTF,
-    /// GLB or FBX - because the reader the registry picks already returns millimetres. The name is
-    /// historical; renaming it would touch the viewport's delegate for no gain.</summary>
-    public static Model3DGroup FromStl(string path)
+    /// <summary>Builds the source mesh preview directly from cached probe data without touching
+    /// disk a second time or welding the mesh.</summary>
+    public static Model3DGroup FromSourcePreview(SourcePreviewMesh preview)
     {
-        var read = MeshReaderRegistry.Read(path, new MeshReadOptions(),
-                                           byteProgress: null, CancellationToken.None);
-        var mesh = MeshWelder.Weld(read.Soup, 1e-5);
-        var geometry = new MeshGeometry3D();
-        foreach (var vertex in mesh.Vertices) geometry.Positions.Add(new Point3D(vertex.X, vertex.Y, vertex.Z));
-        for (int i = 0; i < mesh.Indices.Length; i++) geometry.TriangleIndices.Add(mesh.Indices[i]);
-        geometry.Freeze();
+        var geometry = BuildGeometry(preview.Positions, preview.Indices);
+        var front = MaterialFor(Steel, 18);
+        var back = MaterialFor(Darken(Steel, 0.65), 10);
+
+        var model = new GeometryModel3D(geometry, front) { BackMaterial = back };
+        model.Freeze();
 
         var group = new Model3DGroup();
-        group.Children.Add(new GeometryModel3D(geometry, MaterialFor(Steel, 18)));
+        group.Children.Add(model);
         group.Freeze();
         return group;
     }
 
-    /// <summary>Tessellates the exported STEP and colours each face by its surface kind.</summary>
+    /// <summary>The source mesh as a preview. Reads <b>any</b> format the registry opens - STL, OBJ,
+    /// PLY, glTF, GLB or FBX - using the single-pass LOD probe cap so dense scans never stall WPF.</summary>
+    public static Model3DGroup FromStl(string path)
+    {
+        var probe = new MeshProbe().Probe(path);
+        if (probe.Preview is { } preview)
+            return FromSourcePreview(preview);
+
+        var empty = new Model3DGroup();
+        empty.Freeze();
+        return empty;
+    }
+
+    /// <summary>Loads the worker-tessellated <c>part-preview.bin</c> in pure managed code (zero
+    /// OCCT calls in the WPF UI process) and builds both the shaded B-Rep surfaces and CAD edges.</summary>
+    public static StepPreviewScene FromPreviewFile(string previewPath)
+    {
+        var data = PreviewMeshCodec.Read(previewPath);
+        var group = new Model3DGroup();
+
+        foreach (var bucket in data.Buckets)
+        {
+            if (bucket.Indices.Length == 0 || bucket.Positions.Length == 0) continue;
+
+            var colour = ColourFor(bucket.Kind);
+            var geometry = BuildGeometry(bucket.Positions, bucket.Indices);
+            var model = new GeometryModel3D(geometry, MaterialFor(colour, 26))
+            {
+                BackMaterial = MaterialFor(Darken(colour, 0.65), 12)
+            };
+            model.Freeze();
+            group.Children.Add(model);
+        }
+        group.Freeze();
+
+        var edges = new Point3DCollection(data.EdgeSegments.Length / 3);
+        var seg = data.EdgeSegments;
+        for (int i = 0; i + 2 < seg.Length; i += 3)
+            edges.Add(new Point3D(seg[i], seg[i + 1], seg[i + 2]));
+        edges.Freeze();
+
+        return new StepPreviewScene(group, edges);
+    }
+
+    /// <summary>Fallback path when no <c>part-preview.bin</c> exists: tessellates the exported
+    /// STEP directly with adaptive deflection, location transforms, and reversed-face winding.</summary>
     public static Model3DGroup FromStep(string path)
     {
         var reader = new STEPControl_Reader();
@@ -48,28 +93,42 @@ public static class MeshPreview
         reader.TransferRoots();
         var shape = reader.OneShape();
 
-        _ = new BRepMesh_IncrementalMesh(shape, 0.2, false, 0.35);
+        double diag = EstimateDiagonal(shape);
+        double deflection = Math.Clamp(diag > 1e-6 ? diag * 0.001 : 0.2, 0.02, 1.5);
+        _ = new BRepMesh_IncrementalMesh(shape, deflection, false, 0.35);
         var group = new Model3DGroup();
 
         var explorer = new TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_FACE);
         while (explorer.More)
         {
             var face = (TopoDS_Face)explorer.Current;
-            var triangulation = BRep_Tool.Triangulation(face, out _);
-            if (triangulation != null && triangulation.NbNodes > 0)
+            var triangulation = BRep_Tool.Triangulation(face, out var loc);
+            if (triangulation != null && triangulation.NbNodes > 0 && triangulation.NbTriangles > 0)
             {
+                var trsf = loc.Transformation;
+                bool reversed = face.Orientation == TopAbs_Orientation.TopAbs_REVERSED;
                 var geometry = new MeshGeometry3D();
                 for (int i = 1; i <= triangulation.NbNodes; i++)
                 {
-                    var point = triangulation.Node(i);
+                    var point = triangulation.Node(i).Transformed(trsf);
                     geometry.Positions.Add(new Point3D(point.X, point.Y, point.Z));
                 }
                 for (int i = 1; i <= triangulation.NbTriangles; i++)
                 {
                     var triangle = triangulation.Triangle(i);
-                    geometry.TriangleIndices.Add(triangle.Value(1) - 1);
-                    geometry.TriangleIndices.Add(triangle.Value(2) - 1);
-                    geometry.TriangleIndices.Add(triangle.Value(3) - 1);
+                    triangle.Get(out int i1, out int i2, out int i3);
+                    if (reversed)
+                    {
+                        geometry.TriangleIndices.Add(i1 - 1);
+                        geometry.TriangleIndices.Add(i3 - 1);
+                        geometry.TriangleIndices.Add(i2 - 1);
+                    }
+                    else
+                    {
+                        geometry.TriangleIndices.Add(i1 - 1);
+                        geometry.TriangleIndices.Add(i2 - 1);
+                        geometry.TriangleIndices.Add(i3 - 1);
+                    }
                 }
                 geometry.Freeze();
 
@@ -85,14 +144,76 @@ public static class MeshPreview
                     GeomAbs_SurfaceType.GeomAbs_BezierSurface => Nurbs,
                     _ => Faceted
                 };
-                group.Children.Add(new GeometryModel3D(geometry, MaterialFor(colour, 26)));
+                var model = new GeometryModel3D(geometry, MaterialFor(colour, 26))
+                {
+                    BackMaterial = MaterialFor(Darken(colour, 0.65), 12)
+                };
+                model.Freeze();
+                group.Children.Add(model);
             }
             explorer.Next();
         }
 
+        GC.KeepAlive(shape);
         group.Freeze();
         return group;
     }
+
+    private static double EstimateDiagonal(TopoDS_Shape shape)
+    {
+        double minX = double.MaxValue, minY = double.MaxValue, minZ = double.MaxValue;
+        double maxX = double.MinValue, maxY = double.MinValue, maxZ = double.MinValue;
+        bool any = false;
+
+        var vex = new TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_VERTEX);
+        while (vex.More)
+        {
+            var p = BRep_Tool.Pnt((TopoDS_Vertex)vex.Current);
+            if (p.X < minX) minX = p.X; if (p.X > maxX) maxX = p.X;
+            if (p.Y < minY) minY = p.Y; if (p.Y > maxY) maxY = p.Y;
+            if (p.Z < minZ) minZ = p.Z; if (p.Z > maxZ) maxZ = p.Z;
+            any = true;
+            vex.Next();
+        }
+
+        if (!any) return 200.0;
+        double dx = maxX - minX, dy = maxY - minY, dz = maxZ - minZ;
+        return Math.Sqrt(dx * dx + dy * dy + dz * dz);
+    }
+
+    private static MeshGeometry3D BuildGeometry(float[] positions, int[] indices)
+    {
+        var geometry = new MeshGeometry3D();
+        var pts = new Point3DCollection(positions.Length / 3);
+        for (int i = 0; i + 2 < positions.Length; i += 3)
+            pts.Add(new Point3D(positions[i], positions[i + 1], positions[i + 2]));
+
+        var idx = new Int32Collection(indices.Length);
+        for (int i = 0; i < indices.Length; i++)
+            idx.Add(indices[i]);
+
+        geometry.Positions = pts;
+        geometry.TriangleIndices = idx;
+        geometry.Freeze();
+        return geometry;
+    }
+
+    private static Color ColourFor(PreviewSurfaceKind kind) => kind switch
+    {
+        PreviewSurfaceKind.Plane => Plane,
+        PreviewSurfaceKind.Cylinder => Cylinder,
+        PreviewSurfaceKind.Cone => Cone,
+        PreviewSurfaceKind.Torus => Torus,
+        PreviewSurfaceKind.Sphere => Sphere,
+        PreviewSurfaceKind.Nurbs => Nurbs,
+        _ => Faceted
+    };
+
+    private static Color Darken(Color c, double factor) =>
+        Color.FromRgb(
+            (byte)Math.Clamp(c.R * factor, 0, 255),
+            (byte)Math.Clamp(c.G * factor, 0, 255),
+            (byte)Math.Clamp(c.B * factor, 0, 255));
 
     private static Material MaterialFor(Color colour, double specularPower)
     {
