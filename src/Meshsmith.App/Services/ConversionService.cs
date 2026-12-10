@@ -17,7 +17,9 @@ public sealed record ConversionSettings(bool Repair = true, bool VerifyArtifacts
                                         ConversionMode Mode = ConversionMode.Prismatic,
                                         FreeformDetailPreset FreeformDetail = FreeformDetailPreset.Medium,
                                         double? ThickenMm = null,
-                                        bool AutoAlign = false)
+                                        bool AutoAlign = false,
+                                        InputUnitMode InputUnits = InputUnitMode.Auto,
+                                        bool WriteIges = true)
 {
     public static ConversionSettings Default { get; } = new();
 }
@@ -40,6 +42,8 @@ public sealed class ConversionService : IConversionService
         {
             RepairMesh = settings.Repair,
             VerifyArtifacts = settings.VerifyArtifacts,
+            WriteIges = settings.WriteIges,
+            TreatNumbersAsMillimetres = settings.InputUnits.ToTreatAsMillimetres(),
             ToleranceOverride = settings.ToleranceOverride,
             Mode = settings.Mode,
             Freeform = new FreeformOptions(

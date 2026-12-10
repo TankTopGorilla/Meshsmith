@@ -89,7 +89,7 @@ public sealed class MainViewModel : ObservableObject
         ConvertCommand = new AsyncRelayCommand(_ => ConvertAsync(), _ => CanConvert);
         CancelCommand = new RelayCommand(_ => Cancel(), _ => CanCancel);
         SaveStepCommand = new RelayCommand(_ => Save(_result?.StepPath), _ => CanExport);
-        SaveIgesCommand = new RelayCommand(_ => Save(_result?.IgesPath), _ => CanExport);
+        SaveIgesCommand = new RelayCommand(_ => Save(_result?.IgesPath), _ => CanExportIges);
         ClearCommand = new RelayCommand(_ => Clear(), _ => HasSource && !IsBusy);
         SaveDiagnosticBundleCommand = new RelayCommand(_ => SaveDiagnosticBundle(), _ => HasDiagnostic);
         CopyDiagnosticsCommand = new RelayCommand(_ => CopyDiagnostics(), _ => HasDiagnostic || LogExists);
@@ -97,6 +97,7 @@ public sealed class MainViewModel : ObservableObject
         SettingsCommand = new RelayCommand(_ => SettingsRequested?.Invoke(this, EventArgs.Empty));
         OpenRecentCommand = new AsyncRelayCommand(p => OpenRecentAsync(p as string),
                                                   p => !IsBusy && p is string);
+        SyncStageLabels();
     }
 
     /// <summary>The viewport listens to these; the view model never touches WPF 3D.</summary>
@@ -155,11 +156,13 @@ public sealed class MainViewModel : ObservableObject
             if (_preferences.Mode == value) return;
             _preferences = _preferences with { Mode = value };
             _settings?.Save(_preferences);
+            SyncStageLabels();
             OnPropertyChanged(nameof(Mode));
             OnPropertyChanged(nameof(IsPrismaticMode));
             OnPropertyChanged(nameof(IsFreeformMode));
             OnPropertyChanged(nameof(IsAutoMode));
             OnPropertyChanged(nameof(ShowFreeformOptions));
+            OnPropertyChanged(nameof(ShowPrismaticOptions));
         }
     }
 
@@ -182,6 +185,8 @@ public sealed class MainViewModel : ObservableObject
     }
 
     public bool ShowFreeformOptions => Mode != ConversionMode.Prismatic;
+    public bool ShowPrismaticOptions => Mode != ConversionMode.Freeform;
+    public bool HasRecentFiles => RecentFiles.Count > 0;
 
     public FreeformDetailPreset FreeformDetail
     {
@@ -245,16 +250,19 @@ public sealed class MainViewModel : ObservableObject
     public void ApplySettings(AppSettings settings)
     {
         _preferences = settings;
+        SyncStageLabels();
         OnPropertyChanged(nameof(Preferences));
         OnPropertyChanged(nameof(Mode));
         OnPropertyChanged(nameof(IsPrismaticMode));
         OnPropertyChanged(nameof(IsFreeformMode));
         OnPropertyChanged(nameof(IsAutoMode));
         OnPropertyChanged(nameof(ShowFreeformOptions));
+        OnPropertyChanged(nameof(ShowPrismaticOptions));
         OnPropertyChanged(nameof(FreeformDetail));
         OnPropertyChanged(nameof(IsCoarseDetail));
         OnPropertyChanged(nameof(IsMediumDetail));
         OnPropertyChanged(nameof(IsFineDetail));
+        RefreshCommands();
     }
 
     /// <summary>The live preferences. The window saves this on close, never a copy taken at startup.</summary>
@@ -274,6 +282,7 @@ public sealed class MainViewModel : ObservableObject
     public bool CanConvert => HasSource && !IsBusy;
     public bool CanCancel => _conversion is not null;
     public bool CanExport => HasResult && !IsBusy;
+    public bool CanExportIges => CanExport && !string.IsNullOrEmpty(_result?.IgesPath);
     public string StageText => string.IsNullOrEmpty(_stage) ? "READY" : _stage.ToUpperInvariant();
 
     /// <summary>"2:13 · 97% CPU", plus "no progress update for 1:40" when the last real progress is
@@ -331,6 +340,7 @@ public sealed class MainViewModel : ObservableObject
     public string FacesText => _result is null ? "—" : Format.Count(_result.FaceCount);
     public string SolidsText => _result is null ? "—" : Format.Count(_result.SolidCount);
     public string VolumeText => _result is null ? "—" : Format.Volume(_result.Volume);
+    public string DeviationLabel => _result?.Kind == "freeform" ? "P95 DEVIATION  ·  MM" : "MAX DEVIATION  ·  MM";
     public string DeviationText => _result is null ? "—" : Format.Millimetres(_result.SurfaceDeviation);
     public string ToleranceText => _result is null ? "—" : Format.Millimetres(_result.FitTolerance);
     public string EdgesText => _result is null ? "—" : Format.Count(_result.Edges);
@@ -342,6 +352,23 @@ public sealed class MainViewModel : ObservableObject
         "freeform" => "FREEFORM NURBS",
         _ => "FACETED FALLBACK"
     };
+    public bool IsFreeformResult => _result?.Kind == "freeform";
+    public bool IsPrismaticResult => _result is not null && !IsFreeformResult;
+    public bool HasFormatUnits => _result is not null && (!string.IsNullOrWhiteSpace(_result.UnitNote) || !string.IsNullOrWhiteSpace(_result.SourceFormat));
+    public string FormatUnitsText => _result is null ? "—"
+        : !string.IsNullOrWhiteSpace(_result.UnitNote) ? _result.UnitNote
+        : _result.SourceFormat;
+    public string CoverageText => _result is null ? "—"
+        : string.Create(CultureInfo.InvariantCulture,
+            $"{_result.DeliveredCoverage * 100:0.0}% delivered ({_result.ReconCoverage * 100:0.0}% recognised)");
+    public string FreeformDeviationDetailText => _result is null ? "—"
+        : string.Create(CultureInfo.InvariantCulture,
+            $"med {_result.MedianDeviation:0.000} mm · p95 {_result.P95Deviation:0.000} mm");
+    public bool HasWallThickness => _result?.AppliedThicknessMm is > 0;
+    public string WallThicknessText => _result?.AppliedThicknessMm is > 0
+        ? string.Create(CultureInfo.InvariantCulture,
+            $"{_result.AppliedThicknessMm:0.00} mm ({(_result.ThinWallDetected ? "thin-wall" : "thickened")})")
+        : "—";
 
     // ── surface mix ──────────────────────────────────────────────────
     public int PlaneCount => _mix.Planes;
@@ -511,7 +538,7 @@ public sealed class MainViewModel : ObservableObject
             {
                 var settings = CurrentSettings;
                 var settingsSummary = string.Create(CultureInfo.InvariantCulture,
-                    $"mode={settings.Mode} detail={settings.FreeformDetail} repair={settings.Repair} verify={settings.VerifyArtifacts}") +
+                    $"mode={settings.Mode} detail={settings.FreeformDetail} units={settings.InputUnits} repair={settings.Repair} verify={settings.VerifyArtifacts} iges={settings.WriteIges}") +
                     (settings.ToleranceOverride is { } tolVal ? string.Create(CultureInfo.InvariantCulture, $" tol={tolVal:G}") : "") +
                     (settings.ThickenMm is { } thVal ? string.Create(CultureInfo.InvariantCulture, $" thicken={thVal:G}") : "") +
                     (settings.AutoAlign ? " align=true" : "");
@@ -750,7 +777,18 @@ public sealed class MainViewModel : ObservableObject
                                                       _preferences.Mode,
                                                       _preferences.FreeformDetail,
                                                       ParseThicken(),
-                                                      _autoAlign);
+                                                      _autoAlign,
+                                                      _preferences.InputUnits,
+                                                      _preferences.WriteIges);
+
+    private void SyncStageLabels()
+    {
+        string[] labels = _preferences.Mode == ConversionMode.Freeform
+            ? new[] { "Read mesh", "Clean & remesh", "Fit & surface", "Sew & export", "Validate" }
+            : new[] { "Read mesh", "Recognise surfaces", "Build faces", "Sew solid", "Validate" };
+        for (int i = 0; i < Math.Min(Stages.Count, labels.Length); i++)
+            Stages[i].Name = labels[i];
+    }
 
     /// <summary>Records the file the user just opened and writes the list straight through: the
     /// recent list is the one setting whose whole point is surviving a crash, not a clean close.</summary>
@@ -760,6 +798,7 @@ public sealed class MainViewModel : ObservableObject
         var updated = Services.RecentFiles.Touch(RecentFiles, path);
         RecentFiles.Clear();
         foreach (var entry in updated) RecentFiles.Add(entry);
+        OnPropertyChanged(nameof(HasRecentFiles));
 
         _preferences = _preferences with { Recent = updated };
         _settings?.Save(_preferences);
@@ -776,6 +815,7 @@ public sealed class MainViewModel : ObservableObject
             var kept = Services.RecentFiles.Without(RecentFiles, path);
             RecentFiles.Clear();
             foreach (var entry in kept) RecentFiles.Add(entry);
+            OnPropertyChanged(nameof(HasRecentFiles));
             _preferences = _preferences with { Recent = kept };
             _settings?.Save(_preferences);
             SetFeedback($"Removed {Path.GetFileName(path)}: the file is no longer on disk");

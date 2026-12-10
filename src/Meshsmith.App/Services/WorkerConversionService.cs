@@ -79,6 +79,18 @@ public sealed class WorkerConversionService : IConversionService
             arguments.Add("true");
         }
 
+        if (settings.InputUnits != InputUnitMode.Auto)
+        {
+            arguments.Add("--units");
+            arguments.Add(settings.InputUnits == InputUnitMode.Metres ? "m" : "mm");
+        }
+
+        if (!settings.WriteIges)
+        {
+            arguments.Add("--iges");
+            arguments.Add("false");
+        }
+
         return arguments;
     }
 

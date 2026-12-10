@@ -29,14 +29,14 @@
             HorizontalAlignment="Center" />
       <TextBlock Text="No model yet" FontSize="13" FontWeight="SemiBold" Margin="0,16,0,0"
                  Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Center" />
-      <TextBlock Text="Drop an STL file here, or pick one from disk."
+      <TextBlock Text="Drop a mesh file here, or pick one from disk."
                  FontSize="11.5" Margin="0,5,0,0" Foreground="{StaticResource TextMuted}"
                  HorizontalAlignment="Center" />
       <Button Style="{StaticResource PrimaryButton}" Command="{Binding OpenCommand}"
               HorizontalAlignment="Center" Margin="0,18,0,0" Padding="18,0" Height="32">
         <StackPanel Orientation="Horizontal">
           <Path Data="{StaticResource IconOpen}" Style="{StaticResource ButtonIcon}" />
-          <TextBlock Text="Open STL" Margin="7,0,0,0" />
+          <TextBlock Text="Open Mesh" Margin="7,0,0,0" />
         </StackPanel>
       </Button>
     </StackPanel>

@@ -13,6 +13,11 @@ namespace Meshsmith.Core.Freeform;
 /// </summary>
 public sealed class InstantMeshesRemesher : IQuadRemesher
 {
+    private static int _activeChildProcessId;
+
+    /// <summary>PID of the currently running <c>meshsmith-quadremesh.exe</c> child, or 0 when idle.
+    /// Allows the conversion worker heartbeat to include Instant Meshes CPU usage.</summary>
+    public static int ActiveChildProcessId => Volatile.Read(ref _activeChildProcessId);
     public QuadMesh Remesh(MeshData input, QuadRemeshOptions options, CancellationToken cancellationToken = default)
     {
         if (input.TriangleCount == 0 || input.Vertices.Length == 0)
@@ -108,33 +113,41 @@ public sealed class InstantMeshesRemesher : IQuadRemesher
         if (!proc.Start())
             throw new InvalidOperationException($"Failed to start quad remesher at '{exePath}'.");
 
-        proc.BeginOutputReadLine();
-        proc.BeginErrorReadLine();
-
-        using var reg = cancellationToken.Register(() => TryKill(proc));
-        int timeoutMs = Math.Max(5_000, timeoutSeconds * 1000);
-        bool exited = proc.WaitForExit(timeoutMs);
-
-        if (cancellationToken.IsCancellationRequested)
+        Volatile.Write(ref _activeChildProcessId, proc.Id);
+        try
         {
-            TryKill(proc);
-            cancellationToken.ThrowIfCancellationRequested();
+            proc.BeginOutputReadLine();
+            proc.BeginErrorReadLine();
+
+            using var reg = cancellationToken.Register(() => TryKill(proc));
+            int timeoutMs = Math.Max(5_000, timeoutSeconds * 1000);
+            bool exited = proc.WaitForExit(timeoutMs);
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                TryKill(proc);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            if (!exited)
+            {
+                TryKill(proc);
+                throw new TimeoutException($"Quad remesher timed out after {timeoutSeconds}s.");
+            }
+
+            // Flush async output streams
+            proc.WaitForExit();
+
+            if (proc.ExitCode != 0)
+            {
+                string details = stderr.Length > 0 ? stderr.ToString().Trim() : stdout.ToString().Trim();
+                throw new InvalidOperationException(
+                    $"Quad remesher failed with exit code {proc.ExitCode}: {details}");
+            }
         }
-
-        if (!exited)
+        finally
         {
-            TryKill(proc);
-            throw new TimeoutException($"Quad remesher timed out after {timeoutSeconds}s.");
-        }
-
-        // Flush async output streams
-        proc.WaitForExit();
-
-        if (proc.ExitCode != 0)
-        {
-            string details = stderr.Length > 0 ? stderr.ToString().Trim() : stdout.ToString().Trim();
-            throw new InvalidOperationException(
-                $"Quad remesher failed with exit code {proc.ExitCode}: {details}");
+            Volatile.Write(ref _activeChildProcessId, 0);
         }
     }
 

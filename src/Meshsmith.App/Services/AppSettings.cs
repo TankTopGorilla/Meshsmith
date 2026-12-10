@@ -3,6 +3,26 @@ using Meshsmith.Core.Pipeline;
 
 namespace Meshsmith.App.Services;
 
+public enum InputUnitMode
+{
+    /// <summary>Follow the format's specification (glTF metres ×1000, STL/OBJ/PLY/FBX millimetres ×1).</summary>
+    Auto,
+    /// <summary>Treat file coordinates as millimetres (×1).</summary>
+    Millimetres,
+    /// <summary>Treat file coordinates as metres (×1000).</summary>
+    Metres
+}
+
+public static class InputUnitModeExtensions
+{
+    public static bool? ToTreatAsMillimetres(this InputUnitMode units) => units switch
+    {
+        InputUnitMode.Millimetres => true,
+        InputUnitMode.Metres => false,
+        _ => null
+    };
+}
+
 /// <summary>What the app remembers between sessions, as one small JSON file.
 ///
 /// <para>Every field carries an <c>init</c> default on purpose. A positional record would give a
@@ -16,6 +36,8 @@ public sealed record AppSettings
     public int Version { get; init; } = CurrentVersion;
     public bool Repair { get; init; } = true;
     public bool VerifyArtifacts { get; init; } = true;
+    public bool WriteIges { get; init; } = true;
+    public InputUnitMode InputUnits { get; init; } = InputUnitMode.Auto;
     public ConversionMode Mode { get; init; } = ConversionMode.Prismatic;
     public FreeformDetailPreset FreeformDetail { get; init; } = FreeformDetailPreset.Medium;
     public string? DefaultOutputFolder { get; init; }

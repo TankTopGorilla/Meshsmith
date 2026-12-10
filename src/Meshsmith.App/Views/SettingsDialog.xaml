@@ -20,7 +20,28 @@
     <TextBlock Text="Costs about 10 ms per face, so it is skipped above 4,000 faces."
                FontSize="11" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="25,3,0,0" />
 
-    <TextBlock Style="{StaticResource SectionLabel}" Text="OUTPUT" Margin="0,22,0,8" />
+    <CheckBox Style="{StaticResource CheckSwitch}" Margin="0,14,0,0"
+              IsChecked="{Binding WriteIges}" AutomationProperties.Name="Also generate IGES output"
+              Content="Also generate IGES 5.3 output beside STEP" />
+    <TextBlock Text="Uncheck to skip redundant IGES export and speed up large conversions."
+               FontSize="11" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="25,3,0,0" />
+
+    <TextBlock Style="{StaticResource SectionLabel}" Text="INPUT UNITS" Margin="0,20,0,8" />
+    <UniformGrid Columns="3">
+      <RadioButton Style="{StaticResource SegmentRadio}" GroupName="InputUnits" Content="Auto"
+                   IsChecked="{Binding IsUnitsAuto}" Margin="0,0,4,0"
+                   AutomationProperties.Name="Automatic input units from file format" />
+      <RadioButton Style="{StaticResource SegmentRadio}" GroupName="InputUnits" Content="Millimetres (×1)"
+                   IsChecked="{Binding IsUnitsMillimetres}" Margin="2,0,2,0"
+                   AutomationProperties.Name="Treat input numbers as millimetres" />
+      <RadioButton Style="{StaticResource SegmentRadio}" GroupName="InputUnits" Content="Metres (×1000)"
+                   IsChecked="{Binding IsUnitsMetres}" Margin="4,0,0,0"
+                   AutomationProperties.Name="Treat input numbers as metres" />
+    </UniformGrid>
+    <TextBlock Text="Auto follows the format spec (glTF metres ×1000; STL/OBJ/PLY/FBX millimetres). Switch to Metres if an FBX/STL arrives 1000× too small."
+               FontSize="11" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="0,5,0,0" />
+
+    <TextBlock Style="{StaticResource SectionLabel}" Text="OUTPUT" Margin="0,20,0,8" />
     <Grid>
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="*" />

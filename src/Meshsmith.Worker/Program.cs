@@ -38,6 +38,8 @@ internal static class Program
         // silently lose repair.
         bool repair = true;
         bool verify = true;
+        bool writeIges = true;
+        bool? treatAsMillimetres = null;
         var mode = ConversionMode.Prismatic;
         var detail = Meshsmith.Core.Freeform.FreeformDetailPreset.Medium;
         double? thickenMm = null;
@@ -52,6 +54,15 @@ internal static class Program
                 case "--work": work = args[++i]; break;
                 case "--repair": repair = ReadSwitch(args[++i], fallback: true); break;
                 case "--verify": verify = ReadSwitch(args[++i], fallback: true); break;
+                case "--iges": writeIges = ReadSwitch(args[++i], fallback: true); break;
+                case "--units":
+                    treatAsMillimetres = args[++i].ToLowerInvariant() switch
+                    {
+                        "mm" => true,
+                        "m" => false,
+                        _ => null
+                    };
+                    break;
                 case "--tolerance":
                     if (double.TryParse(args[++i], System.Globalization.CultureInfo.InvariantCulture,
                                         out var value)) tolerance = value;
@@ -102,6 +113,8 @@ internal static class Program
         var self = Process.GetCurrentProcess();
         var lastBeatAt = DateTime.UtcNow;
         var lastCpu = self.TotalProcessorTime;
+        int lastChildPid = 0;
+        TimeSpan lastChildCpu = TimeSpan.Zero;
         using var beat = new Timer(_ =>
         {
             try
@@ -113,6 +126,30 @@ internal static class Program
                 double used = (cpu - lastCpu).TotalMilliseconds;
                 lastBeatAt = now;
                 lastCpu = cpu;
+
+                int childPid = Meshsmith.Core.Freeform.InstantMeshesRemesher.ActiveChildProcessId;
+                if (childPid > 0)
+                {
+                    try
+                    {
+                        using var child = Process.GetProcessById(childPid);
+                        var childCpu = child.TotalProcessorTime;
+                        if (childPid == lastChildPid && childCpu >= lastChildCpu)
+                            used += (childCpu - lastChildCpu).TotalMilliseconds;
+                        lastChildPid = childPid;
+                        lastChildCpu = childCpu;
+                    }
+                    catch
+                    {
+                        lastChildPid = 0;
+                        lastChildCpu = TimeSpan.Zero;
+                    }
+                }
+                else
+                {
+                    lastChildPid = 0;
+                    lastChildCpu = TimeSpan.Zero;
+                }
 
                 double percent = wall > 1 ? Math.Clamp(used / wall * 100, 0, 999) : 0;
                 Emit(writer, new WorkerMessage { Type = WorkerMessage.Beat, Cpu = Math.Round(percent) });
@@ -146,6 +183,8 @@ internal static class Program
                 ToleranceOverride = tolerance,
                 RepairMesh = repair,
                 VerifyArtifacts = verify,
+                WriteIges = writeIges,
+                TreatNumbersAsMillimetres = treatAsMillimetres,
                 Mode = mode,
                 Freeform = new Meshsmith.Core.Freeform.FreeformOptions(
                     Detail: detail,

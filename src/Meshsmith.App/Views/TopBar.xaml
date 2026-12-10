@@ -25,7 +25,7 @@
         <StackPanel VerticalAlignment="Center" Margin="10,0,0,0">
           <TextBlock Text="MESHSMITH" FontSize="12" FontWeight="SemiBold"
                      Foreground="{StaticResource TextPrimary}" />
-          <TextBlock Text="STL  →  STEP / IGES" FontSize="9.5" Margin="0,1,0,0"
+          <TextBlock Text="MESH  →  STEP / IGES" FontSize="9.5" Margin="0,1,0,0"
                      Foreground="{StaticResource TextMuted}" />
         </StackPanel>
       </StackPanel>
@@ -33,10 +33,10 @@
       <!-- actions -->
       <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
         <Button Style="{StaticResource GhostButton}" Command="{Binding OpenCommand}"
-                AutomationProperties.Name="Open STL" ToolTip="Open an STL mesh (Ctrl+O)">
+                AutomationProperties.Name="Open mesh" ToolTip="Open a mesh file (Ctrl+O)">
           <StackPanel Orientation="Horizontal">
             <Path Data="{StaticResource IconOpen}" Style="{StaticResource ButtonIcon}" />
-            <TextBlock Text="Open STL" Margin="7,0,0,0" />
+            <TextBlock Text="Open Mesh" Margin="7,0,0,0" />
           </StackPanel>
         </Button>
 
@@ -63,7 +63,7 @@
           <ToggleButton x:Name="RecentToggle" Style="{StaticResource IconToggle}"
                         AutomationProperties.Name="Recent files"
                         ToolTip="Open a recently converted part">
-            <Path Data="{StaticResource IconOpen}" Style="{StaticResource ButtonIcon}" />
+            <Path Data="{StaticResource IconRecent}" Style="{StaticResource ButtonIcon}" />
           </ToggleButton>
 
           <Popup IsOpen="{Binding IsChecked, ElementName=RecentToggle, Mode=TwoWay}"
@@ -71,20 +71,25 @@
                  StaysOpen="False" AllowsTransparency="True">
             <Border Style="{StaticResource Card}" Padding="6" Margin="0,4,0,0" MinWidth="260"
                     MaxWidth="420">
-              <ItemsControl ItemsSource="{Binding RecentFiles}">
-                <ItemsControl.ItemTemplate>
-                  <DataTemplate>
-                    <Button Style="{StaticResource GhostButton}" Height="24"
-                            HorizontalContentAlignment="Left" HorizontalAlignment="Stretch"
-                            Command="{Binding DataContext.OpenRecentCommand,
-                                      RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                            CommandParameter="{Binding}"
-                            ToolTip="{Binding}">
-                      <TextBlock Text="{Binding}" FontSize="11" TextTrimming="CharacterEllipsis" />
-                    </Button>
-                  </DataTemplate>
-                </ItemsControl.ItemTemplate>
-              </ItemsControl>
+              <StackPanel>
+                <TextBlock Text="No recent files" FontSize="11" Padding="8,6"
+                           Foreground="{StaticResource TextMuted}"
+                           Visibility="{Binding HasRecentFiles, Converter={StaticResource BoolToVisInverse}}" />
+                <ItemsControl ItemsSource="{Binding RecentFiles}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                      <Button Style="{StaticResource GhostButton}" Height="24"
+                              HorizontalContentAlignment="Left" HorizontalAlignment="Stretch"
+                              Command="{Binding DataContext.OpenRecentCommand,
+                                        RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                              CommandParameter="{Binding}"
+                              ToolTip="{Binding}">
+                        <TextBlock Text="{Binding}" FontSize="11" TextTrimming="CharacterEllipsis" />
+                      </Button>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
             </Border>
           </Popup>
         </Grid>
@@ -92,7 +97,7 @@
         <Button Style="{StaticResource IconButton}" Margin="4,0,0,0"
                 Command="{Binding SettingsCommand}" AutomationProperties.Name="Settings"
                 ToolTip="Settings">
-          <Path Data="{StaticResource IconFit}" Style="{StaticResource ButtonIcon}" />
+          <Path Data="{StaticResource IconSettings}" Style="{StaticResource ButtonIcon}" />
         </Button>
 
         <Border Width="1" Height="18" Background="{StaticResource Line}" Margin="16,0" />

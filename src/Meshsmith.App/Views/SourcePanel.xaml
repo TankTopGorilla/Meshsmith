@@ -30,7 +30,7 @@
       </Grid>
 
       <!-- drop card -->
-      <Border Grid.Row="1" Height="164" Padding="14"
+      <Border Grid.Row="1" Height="138" Padding="12"
               Margin="0,10,0,0" Background="{StaticResource Bg1}"
               MouseLeftButtonUp="OnBrowse">
         <Border.Style>
@@ -54,7 +54,7 @@
                   Width="20" Height="20" Stretch="Uniform" HorizontalAlignment="Center" />
             <TextBlock Text="Drop a mesh file" FontSize="12.5" Margin="0,10,0,0"
                        Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Center" />
-            <TextBlock Text="STL, OBJ, PLY, GLB, FBX" FontSize="11" Margin="0,3,0,0"
+            <TextBlock Text="STL, OBJ, PLY, GLB, glTF, FBX" FontSize="11" Margin="0,3,0,0"
                        Foreground="{StaticResource TextMuted}" HorizontalAlignment="Center" />
           </StackPanel>
 
@@ -94,7 +94,17 @@
                        ToolTip="Automatically chooses Prismatic or Freeform NURBS from mesh curvature" />
         </UniformGrid>
 
-        <StackPanel Margin="0,10,0,0"
+        <Grid Height="26" Margin="0,8,0,0"
+              Visibility="{Binding ShowPrismaticOptions, Converter={StaticResource BoolToVis}}">
+          <TextBlock Text="Tolerance · mm" FontSize="11.5" Foreground="{StaticResource TextMuted}"
+                     VerticalAlignment="Center" />
+          <TextBox Style="{StaticResource FieldBox}" Width="82" HorizontalAlignment="Right"
+                   Text="{Binding ToleranceInput, UpdateSourceTrigger=PropertyChanged}"
+                   AutomationProperties.Name="Tolerance override in millimetres"
+                   ToolTip="Leave empty to derive analytic fit tolerance from model size" />
+        </Grid>
+
+        <StackPanel Margin="0,8,0,0"
                     Visibility="{Binding ShowFreeformOptions, Converter={StaticResource BoolToVis}}">
           <UniformGrid Columns="3">
             <RadioButton Style="{StaticResource SegmentRadio}" GroupName="FfDetail" Content="Coarse"
@@ -115,10 +125,15 @@
                      AutomationProperties.Name="Wall thickness in millimetres for open scans"
                      ToolTip="Leave empty for a knitted surface body; enter e.g. 3.0 for a closed solid" />
           </Grid>
+          <CheckBox Style="{StaticResource CheckSwitch}" Margin="0,7,0,0" FontSize="11.5"
+                    IsChecked="{Binding AutoAlign}"
+                    AutomationProperties.Name="Canonical PCA alignment"
+                    Content="Auto-align scan axes (PCA)"
+                    ToolTip="Aligns raw 3D scans to principal axes before NURBS surfacing" />
         </StackPanel>
 
         <TextBlock Style="{StaticResource SectionLabel}" Text="SURFACE LEGEND"
-                   Margin="0,18,0,8" />
+                   Margin="0,14,0,6" />
       </StackPanel>
 
       <StackPanel Grid.Row="3">
