@@ -208,12 +208,8 @@ public static class QuadTopologySanitizer
         // 6. Collapse any interior valence-2 doublet vertices (2 quads sharing 2 adjacent edges at v)
         result = CollapseInteriorDoublets(result);
 
-        // 7. For closed quad cages, ensure positive signed volume (outward normals)
-        if (result.OpenEdgeCount == 0 && result.Quads.Length > 0 && SignedVolume(result) < 0)
-        {
-            foreach (var q in result.Quads) Array.Reverse(q);
-            result.RebuildTopology();
-        }
+        // 7. For each closed quad component independently, ensure positive signed volume (outward normals)
+        OrientClosedComponentsOutward(result);
 
         return result;
     }
@@ -266,15 +262,78 @@ public static class QuadTopologySanitizer
         return Compact(qm.Vertices, nextQuads);
     }
 
-    private static double SignedVolume(QuadMesh qm)
+    private static void OrientClosedComponentsOutward(QuadMesh qm)
+    {
+        int nQuads = qm.Quads.Length;
+        if (nQuads == 0) return;
+
+        var edgeToQuads = new Dictionary<(int, int), List<int>>(nQuads * 2);
+        for (int qi = 0; qi < nQuads; qi++)
+        {
+            var q = qm.Quads[qi];
+            for (int e = 0; e < 4; e++)
+            {
+                var key = QuadMesh.EdgeKey(q[e], q[(e + 1) & 3]);
+                if (!edgeToQuads.TryGetValue(key, out var list))
+                    edgeToQuads[key] = list = new List<int>(2);
+                list.Add(qi);
+            }
+        }
+
+        var visited = new bool[nQuads];
+        var queue = new Queue<int>();
+        var comp = new List<int>();
+        bool anyFlipped = false;
+
+        for (int seed = 0; seed < nQuads; seed++)
+        {
+            if (visited[seed]) continue;
+            comp.Clear();
+            visited[seed] = true;
+            queue.Enqueue(seed);
+            bool hasOpenEdge = false;
+
+            while (queue.Count > 0)
+            {
+                int u = queue.Dequeue();
+                comp.Add(u);
+                var q = qm.Quads[u];
+                for (int e = 0; e < 4; e++)
+                {
+                    var list = edgeToQuads[QuadMesh.EdgeKey(q[e], q[(e + 1) & 3])];
+                    if (list.Count != 2) hasOpenEdge = true;
+                    foreach (int nb in list)
+                    {
+                        if (!visited[nb])
+                        {
+                            visited[nb] = true;
+                            queue.Enqueue(nb);
+                        }
+                    }
+                }
+            }
+
+            if (!hasOpenEdge && SignedVolume(qm.Vertices, qm.Quads, comp) < 0)
+            {
+                foreach (int qi in comp) Array.Reverse(qm.Quads[qi]);
+                anyFlipped = true;
+            }
+        }
+
+        if (anyFlipped)
+            qm.RebuildTopology();
+    }
+
+    private static double SignedVolume(Vec3[] vertices, int[][] quads, List<int> componentQuads)
     {
         double v = 0;
-        foreach (var q in qm.Quads)
+        foreach (int qi in componentQuads)
         {
-            var p0 = qm.Vertices[q[0]];
-            var p1 = qm.Vertices[q[1]];
-            var p2 = qm.Vertices[q[2]];
-            var p3 = qm.Vertices[q[3]];
+            var q = quads[qi];
+            var p0 = vertices[q[0]];
+            var p1 = vertices[q[1]];
+            var p2 = vertices[q[2]];
+            var p3 = vertices[q[3]];
             v += Vec3.Dot(p0, Vec3.Cross(p1, p2)) + Vec3.Dot(p0, Vec3.Cross(p2, p3));
         }
         return v / 6.0;

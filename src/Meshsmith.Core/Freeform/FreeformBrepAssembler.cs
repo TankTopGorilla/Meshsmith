@@ -112,7 +112,7 @@ public static class FreeformBrepAssembler
 
         if (isSolid)
         {
-            BRepGProp.VolumeProperties(finalShape, out var vprops, true);
+            BRepGProp.VolumeProperties(finalShape, out var vprops);
             volume = Math.Abs(vprops.Mass);
         }
 
@@ -130,7 +130,7 @@ public static class FreeformBrepAssembler
             {
                 finalShape = healed;
                 isValid = true;
-                BRepGProp.VolumeProperties(finalShape, out var vprops2, true);
+                BRepGProp.VolumeProperties(finalShape, out var vprops2);
                 volume = Math.Abs(vprops2.Mass);
                 BRepGProp.SurfaceProperties(finalShape, out var sprops2, 1e-6);
                 surfaceArea = sprops2.Mass;

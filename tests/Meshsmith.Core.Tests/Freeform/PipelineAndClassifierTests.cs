@@ -13,10 +13,16 @@ namespace Meshsmith.Core.Tests.Freeform;
 
 public sealed class PipelineAndClassifierTests
 {
-    private static string WriteUvSphereObj(double radius, int latSteps, int lonSteps)
+    private static string WriteUvSphereObj(double radius, int latSteps, int lonSteps, double organicAmplitude = 0.0)
     {
         string path = Path.Combine(Path.GetTempPath(), $"meshsmith-sphere-{Guid.NewGuid():N}.obj");
-        var verts = new List<Vec3> { new(0, 0, radius) };
+        double RadiusAt(double phi, double theta) =>
+            organicAmplitude == 0.0
+                ? radius
+                : radius + organicAmplitude * Math.Sin(3.0 * theta) * Math.Sin(2.0 * phi)
+                         + 0.4 * organicAmplitude * Math.Cos(2.0 * theta + phi) * Math.Sin(phi);
+
+        var verts = new List<Vec3> { new(0, 0, RadiusAt(0, 0)) };
         for (int j = 1; j < latSteps; j++)
         {
             double phi = Math.PI * j / latSteps;
@@ -24,11 +30,12 @@ public sealed class PipelineAndClassifierTests
             for (int i = 0; i < lonSteps; i++)
             {
                 double theta = 2.0 * Math.PI * i / lonSteps;
-                verts.Add(new Vec3(radius * sp * Math.Cos(theta), radius * sp * Math.Sin(theta), radius * cp));
+                double r = RadiusAt(phi, theta);
+                verts.Add(new Vec3(r * sp * Math.Cos(theta), r * sp * Math.Sin(theta), r * cp));
             }
         }
         int south = verts.Count;
-        verts.Add(new Vec3(0, 0, -radius));
+        verts.Add(new Vec3(0, 0, -RadiusAt(Math.PI, 0)));
 
         using var sw = new StreamWriter(path, false, Encoding.ASCII);
         foreach (var v in verts)
@@ -52,8 +59,37 @@ public sealed class PipelineAndClassifierTests
         return path;
     }
 
+    private static string WriteTorusObj(double majorRadius, double minorRadius, int majorSteps, int minorSteps)
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"meshsmith-torus-{Guid.NewGuid():N}.obj");
+        using var sw = new StreamWriter(path, false, Encoding.ASCII);
+        for (int i = 0; i < majorSteps; i++)
+        {
+            double u = 2.0 * Math.PI * i / majorSteps;
+            double cu = Math.Cos(u), su = Math.Sin(u);
+            for (int j = 0; j < minorSteps; j++)
+            {
+                double v = 2.0 * Math.PI * j / minorSteps;
+                double r = majorRadius + minorRadius * Math.Cos(v);
+                double x = r * cu, y = r * su, z = minorRadius * Math.Sin(v);
+                sw.WriteLine(string.Create(CultureInfo.InvariantCulture, $"v {x:G12} {y:G12} {z:G12}"));
+            }
+        }
+        int Idx(int i, int j) => 1 + (i % majorSteps) * minorSteps + (j % minorSteps);
+        for (int i = 0; i < majorSteps; i++)
+        {
+            for (int j = 0; j < minorSteps; j++)
+            {
+                int a = Idx(i, j), b = Idx(i + 1, j), c = Idx(i + 1, j + 1), d = Idx(i, j + 1);
+                sw.WriteLine($"f {a} {b} {c}");
+                sw.WriteLine($"f {a} {c} {d}");
+            }
+        }
+        return path;
+    }
+
     [Fact]
-    public void ClassifierRoutesMechanicalPrimitivesToPrismaticAndSphereToFreeform()
+    public void ClassifierRoutesAnalyticPrimitivesToPrismaticAndOrganicShellToFreeform()
     {
         var cube = MeshWelder.Weld(StlReader.Read(StlFixtures.WriteCube(10)), 1e-6);
         Assert.Equal(ConversionMode.Prismatic, MeshModeClassifier.Classify(cube).Mode);
@@ -65,19 +101,29 @@ public sealed class PipelineAndClassifierTests
         Assert.Equal(ConversionMode.Prismatic, MeshModeClassifier.Classify(washer).Mode);
 
         string sphereObj = WriteUvSphereObj(50.0, 24, 48);
+        string torusObj = WriteTorusObj(40.0, 12.0, 36, 20);
+        string organicObj = WriteUvSphereObj(45.0, 24, 48, organicAmplitude: 6.0);
         try
         {
             var sphere = MeshWelder.Weld(Core.Import.MeshReaderRegistry.Read(sphereObj).Soup, 1e-5);
-            Assert.Equal(ConversionMode.Freeform, MeshModeClassifier.Classify(sphere).Mode);
+            Assert.Equal(ConversionMode.Prismatic, MeshModeClassifier.Classify(sphere).Mode);
+
+            var torus = MeshWelder.Weld(Core.Import.MeshReaderRegistry.Read(torusObj).Soup, 1e-5);
+            Assert.Equal(ConversionMode.Prismatic, MeshModeClassifier.Classify(torus).Mode);
+
+            var organic = MeshWelder.Weld(Core.Import.MeshReaderRegistry.Read(organicObj).Soup, 1e-5);
+            Assert.Equal(ConversionMode.Freeform, MeshModeClassifier.Classify(organic).Mode);
         }
         finally
         {
-            File.Delete(sphereObj);
+            if (File.Exists(sphereObj)) File.Delete(sphereObj);
+            if (File.Exists(torusObj)) File.Delete(torusObj);
+            if (File.Exists(organicObj)) File.Delete(organicObj);
         }
     }
 
     [Fact]
-    public void ConversionPipelineAutoRoutesCubeToPrismaticAndSphereObjToFreeform()
+    public void ConversionPipelineAutoRoutesCubeToPrismaticAndOrganicObjToFreeform()
     {
         NativeLoader.Configure();
 
@@ -88,15 +134,15 @@ public sealed class PipelineAndClassifierTests
         Assert.Equal(6, cubeRes.FaceCount);
         Assert.True(cubeRes.IsValidSolid);
 
-        // 2. Sphere OBJ in Auto -> Freeform NURBS (valid solid STEP + IGES + faces.json with Nurbs)
-        string sphereObj = WriteUvSphereObj(45.0, 22, 44);
+        // 2. Organic sculpted shell OBJ in Auto -> Freeform NURBS (valid solid STEP + IGES + faces.json with Nurbs)
+        string organicObj = WriteUvSphereObj(45.0, 22, 44, organicAmplitude: 5.5);
         try
         {
             var stages = new List<string>();
-            var res = ConversionPipeline.Run(sphereObj, new ConversionOptions
+            var res = ConversionPipeline.Run(organicObj, new ConversionOptions
             {
                 Mode = ConversionMode.Auto,
-                Freeform = new FreeformOptions(TargetQuads: 260, DenoiseIterations: 0),
+                Freeform = new FreeformOptions(TargetQuads: 280, DenoiseIterations: 0),
                 Progress = (s, _) => stages.Add(s)
             });
 
@@ -120,7 +166,7 @@ public sealed class PipelineAndClassifierTests
         }
         finally
         {
-            File.Delete(sphereObj);
+            if (File.Exists(organicObj)) File.Delete(organicObj);
         }
     }
 }

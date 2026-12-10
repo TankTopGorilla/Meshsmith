@@ -1,12 +1,13 @@
 using Meshsmith.Core.Mesh;
+using Occt;
 
 namespace Meshsmith.Core.Freeform;
 
 /// <summary>
 /// End-to-end offline Freeform / 3D-Scan Auto-Surfacing engine:
-/// ScanCleaner -> ThinWallDetector -> Deterministic Quad Remesh -> Catmull-Clark Shrinkwrap ->
-/// Optional CageSolidifier -> PatchPacker -> Packed Bicubic NURBS (+ Interior Pole Refit) ->
-/// B-Rep Sewing -> STEP/IGES Export + Round-Trip Artifact Verification + Two-Way Deviation.
+/// ScanCleaner -> Connected-Component Split -> ThinWallDetector -> Deterministic Quad Remesh ->
+/// Catmull-Clark Shrinkwrap -> Optional CageSolidifier -> PatchPacker -> Packed Bicubic NURBS
+/// (+ Interior Pole Refit) -> B-Rep Sewing -> STEP/IGES Export + Round-Trip Verification + Two-Way Deviation.
 /// </summary>
 public sealed class FreeformAutoSurfacingEngine
 {
@@ -16,6 +17,17 @@ public sealed class FreeformAutoSurfacingEngine
     {
         _remesher = remesher ?? new InstantMeshesRemesher();
     }
+
+    private sealed record ComponentSurfacingOutput(
+        List<TopoDS_Face> Faces,
+        int QuadCount,
+        int FailedFaces,
+        int InternalKnotsRemoved,
+        int PatchesRefitted,
+        bool ThinWallDetected,
+        double? AppliedThicknessMm,
+        bool SyntheticInnerWall,
+        bool ExpectSolid);
 
     public FreeformResult Convert(
         MeshData weldedMesh,
@@ -61,18 +73,159 @@ public sealed class FreeformAutoSurfacingEngine
         progress?.Report(("cleaning", 1.0));
         cancellationToken.ThrowIfCancellationRequested();
 
+        var fullIndex = new SpatialSurfaceIndex(cleaned, maxDimCells: 96);
+        var components = ExtractConnectedComponents(cleaned);
+
+        List<TopoDS_Face> allFaces;
+        int totalQuads;
+        int totalFailedFaces;
+        int totalKnotsRemoved;
+        int totalPatchesRefitted;
+        bool thinWallDetected;
+        double? appliedThickness;
+        bool syntheticInnerWall;
+        bool expectSolid;
+
+        if (components.Count <= 1)
+        {
+            // Single-body fast path: identical calls and indexes as the proven S13/MR2 pipeline.
+            var single = SurfaceComponent(
+                cleaned,
+                fullIndex,
+                options,
+                options.ResolvedTargetQuads,
+                progress,
+                cancellationToken);
+
+            allFaces = single.Faces;
+            totalQuads = single.QuadCount;
+            totalFailedFaces = single.FailedFaces;
+            totalKnotsRemoved = single.InternalKnotsRemoved;
+            totalPatchesRefitted = single.PatchesRefitted;
+            thinWallDetected = single.ThinWallDetected;
+            appliedThickness = single.AppliedThicknessMm;
+            syntheticInnerWall = single.SyntheticInnerWall;
+            expectSolid = single.ExpectSolid;
+        }
+        else
+        {
+            // Multi-body path: surface each disconnected body with area-proportional quad budget
+            // so separate components are never discarded by single-component remesh sanitizing.
+            allFaces = new List<TopoDS_Face>();
+            totalQuads = 0;
+            totalFailedFaces = 0;
+            totalKnotsRemoved = 0;
+            totalPatchesRefitted = 0;
+            thinWallDetected = false;
+            appliedThickness = null;
+            syntheticInnerWall = false;
+            expectSolid = true;
+
+            int totalBudget = options.ResolvedTargetQuads;
+            for (int ci = 0; ci < components.Count; ci++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var (compMesh, compArea) = components[ci];
+                int compTargetQuads = Math.Max(64, (int)Math.Round(totalBudget * (compArea / Math.Max(origArea, 1e-9))));
+                var compIndex = new SpatialSurfaceIndex(compMesh, maxDimCells: 64);
+
+                int idx = ci;
+                int count = components.Count;
+                IProgress<(string Stage, double Fraction)>? compProgress = progress is null
+                    ? null
+                    : new ComponentProgressForwarder(progress, idx, count);
+
+                var compOut = SurfaceComponent(
+                    compMesh,
+                    compIndex,
+                    options,
+                    compTargetQuads,
+                    compProgress,
+                    cancellationToken);
+
+                allFaces.AddRange(compOut.Faces);
+                totalQuads += compOut.QuadCount;
+                totalFailedFaces += compOut.FailedFaces;
+                totalKnotsRemoved += compOut.InternalKnotsRemoved;
+                totalPatchesRefitted += compOut.PatchesRefitted;
+                thinWallDetected |= compOut.ThinWallDetected;
+                appliedThickness ??= compOut.AppliedThicknessMm;
+                syntheticInnerWall |= compOut.SyntheticInnerWall;
+                expectSolid &= compOut.ExpectSolid;
+            }
+        }
+
+        // 8. Sew into valid B-Rep (single or compound multi-solid / surface model), export STEP/IGES,
+        // round-trip verify, measure two-way deviation, and write worker preview.
+        progress?.Report(("exporting", 0.0));
+        var assembled = FreeformBrepAssembler.AssembleExportAndVerify(
+            allFaces,
+            expectSolid: expectSolid,
+            outputPath: outputPath,
+            referenceMesh: cleaned,
+            referenceIndex: fullIndex,
+            measureOnlyAgainstReferenceMesh: !syntheticInnerWall,
+            secondaryIgesPath: secondaryIgesPath,
+            cancellationToken: cancellationToken,
+            verifyArtifacts: verifyArtifacts,
+            verifyFaceLimit: verifyFaceLimit);
+
+        if (!string.IsNullOrWhiteSpace(previewPath))
+        {
+            try
+            {
+                Meshsmith.Core.Export.PreviewMeshWriter.WriteFromShape(assembled.Shape, previewPath, cleaned.Diagonal);
+            }
+            catch
+            {
+                // Preview generation is best-effort and must never fail a completed conversion.
+            }
+        }
+        GC.KeepAlive(assembled.Shape);
+        progress?.Report(("exporting", 1.0));
+
+        return new FreeformResult(
+            QuadCount: totalQuads,
+            NurbsFaceCount: assembled.FaceCount,
+            FailedFaces: totalFailedFaces,
+            InternalKnotsRemoved: totalKnotsRemoved,
+            PatchesRefitted: totalPatchesRefitted,
+            FreeEdgeCount: assembled.FreeEdgeCount,
+            SolidCount: assembled.SolidCount,
+            IsSolid: assembled.IsSolid,
+            IsValid: assembled.IsValid,
+            ThinWallDetected: thinWallDetected,
+            AppliedThicknessMm: appliedThickness,
+            SurfaceAreaMm2: assembled.SurfaceAreaMm2,
+            VolumeMm3: assembled.VolumeMm3,
+            OriginalAreaMm2: origArea,
+            CleanReport: cleanReport,
+            Deviation: assembled.Deviation,
+            Artifact: assembled.Artifact,
+            EdgeCount: assembled.EdgeCount,
+            ExpectedSolid: expectSolid,
+            FaceSummaries: assembled.FaceSummaries);
+    }
+
+    private ComponentSurfacingOutput SurfaceComponent(
+        MeshData componentMesh,
+        SpatialSurfaceIndex componentIndex,
+        FreeformOptions options,
+        int targetQuads,
+        IProgress<(string Stage, double Fraction)>? progress,
+        CancellationToken cancellationToken)
+    {
         // 2. Detect thin-walled closed shells (e.g., 3 mm thick closed bumper like S13)
-        var thinWall = ThinWallDetector.TryDecompose(cleaned);
+        var thinWall = ThinWallDetector.TryDecompose(componentMesh);
         bool isThinWall = thinWall is not null;
 
-        MeshData remeshTarget = isThinWall ? thinWall!.OuterSkin : cleaned;
-        var fullIndex = new SpatialSurfaceIndex(cleaned, maxDimCells: 96);
-        var remeshIndex = isThinWall ? new SpatialSurfaceIndex(remeshTarget, maxDimCells: 64) : fullIndex;
+        MeshData remeshTarget = isThinWall ? thinWall!.OuterSkin : componentMesh;
+        var remeshIndex = isThinWall ? new SpatialSurfaceIndex(remeshTarget, maxDimCells: 64) : componentIndex;
 
         // 3. Deterministic field-aligned quad remeshing
         progress?.Report(("remeshing", 0.0));
         var qrOpts = new QuadRemeshOptions(
-            TargetQuadCount: options.ResolvedTargetQuads,
+            TargetQuadCount: targetQuads,
             CreaseAngleDeg: options.CreaseAngleDeg,
             AlignToBoundaries: options.AlignToBoundaries,
             Intrinsic: options.IntrinsicRemesh,
@@ -135,7 +288,6 @@ public sealed class FreeformAutoSurfacingEngine
         double? appliedThickness = null;
         int[]? quadGroupIds = null;
         SpatialSurfaceIndex? innerIndex = null;
-        int outerQuadCount = baseCage.Quads.Length;
         bool syntheticInnerWall = false;
 
         if (isThinWall)
@@ -152,7 +304,6 @@ public sealed class FreeformAutoSurfacingEngine
 
             finalCage = solid.Cage;
             finalCreases = solid.CreaseEdges;
-            outerQuadCount = solid.OuterQuadCount;
             quadGroupIds = BuildWallGroups(solid);
             expectSolid = true;
         }
@@ -169,7 +320,6 @@ public sealed class FreeformAutoSurfacingEngine
 
             finalCage = solid.Cage;
             finalCreases = solid.CreaseEdges;
-            outerQuadCount = solid.OuterQuadCount;
             quadGroupIds = BuildWallGroups(solid);
             syntheticInnerWall = true;
             expectSolid = true;
@@ -187,9 +337,6 @@ public sealed class FreeformAutoSurfacingEngine
         var patches = PatchPacker.Pack(finalCage, evaluator, finalCreases, quadGroupIds);
 
         // Select exact scan target for interior control-pole refit per patch (never refit synthetic offset/rim walls!)
-        // On thickened open scans (syntheticInnerWall), skip interior pole refit after solidification because
-        // CageSolidifier adaptively thins narrow concave gaps down to ~0.1 mm and post-hoc outer pole shifts
-        // could graze the opposing offset wall in Parasolid booleans.
         Func<PackedPatch, SpatialSurfaceIndex?>? refitSelector = null;
         if (options.RefitInteriorPoles && !syntheticInnerWall)
         {
@@ -215,55 +362,138 @@ public sealed class FreeformAutoSurfacingEngine
         progress?.Report(("surfacing", 1.0));
         cancellationToken.ThrowIfCancellationRequested();
 
-        // 8. Sew into valid B-Rep, export STEP/IGES, round-trip verify, measure two-way deviation
-        progress?.Report(("exporting", 0.0));
-        var assembled = FreeformBrepAssembler.AssembleExportAndVerify(
-            nurbsBuild.Faces,
-            expectSolid: expectSolid,
-            outputPath: outputPath,
-            referenceMesh: cleaned,
-            referenceIndex: fullIndex,
-            measureOnlyAgainstReferenceMesh: !syntheticInnerWall,
-            secondaryIgesPath: secondaryIgesPath,
-            cancellationToken: cancellationToken,
-            verifyArtifacts: verifyArtifacts,
-            verifyFaceLimit: verifyFaceLimit);
-
-        if (!string.IsNullOrWhiteSpace(previewPath))
-        {
-            try
-            {
-                Meshsmith.Core.Export.PreviewMeshWriter.WriteFromShape(assembled.Shape, previewPath, cleaned.Diagonal);
-            }
-            catch
-            {
-                // Preview generation is best-effort and must never fail a completed conversion.
-            }
-        }
-        GC.KeepAlive(assembled.Shape);
-        progress?.Report(("exporting", 1.0));
-
-        return new FreeformResult(
+        return new ComponentSurfacingOutput(
+            Faces: nurbsBuild.Faces,
             QuadCount: finalCage.Quads.Length,
-            NurbsFaceCount: assembled.FaceCount,
             FailedFaces: nurbsBuild.FailedFaces,
             InternalKnotsRemoved: nurbsBuild.InternalKnotsRemoved,
             PatchesRefitted: nurbsBuild.PatchesRefitted,
-            FreeEdgeCount: assembled.FreeEdgeCount,
-            SolidCount: assembled.SolidCount,
-            IsSolid: assembled.IsSolid,
-            IsValid: assembled.IsValid,
             ThinWallDetected: isThinWall,
             AppliedThicknessMm: appliedThickness,
-            SurfaceAreaMm2: assembled.SurfaceAreaMm2,
-            VolumeMm3: assembled.VolumeMm3,
-            OriginalAreaMm2: origArea,
-            CleanReport: cleanReport,
-            Deviation: assembled.Deviation,
-            Artifact: assembled.Artifact,
-            EdgeCount: assembled.EdgeCount,
-            ExpectedSolid: expectSolid,
-            FaceSummaries: assembled.FaceSummaries);
+            SyntheticInnerWall: syntheticInnerWall,
+            ExpectSolid: expectSolid);
+    }
+
+    private readonly struct EdgeKey : IEquatable<EdgeKey>
+    {
+        public readonly int U, V;
+        public EdgeKey(int a, int b)
+        {
+            if (a < b) { U = a; V = b; }
+            else { U = b; V = a; }
+        }
+        public bool Equals(EdgeKey other) => U == other.U && V == other.V;
+        public override bool Equals(object? obj) => obj is EdgeKey o && Equals(o);
+        public override int GetHashCode() => unchecked((U * 73856093) ^ (V * 19349663));
+    }
+
+    /// <summary>Splits a triangle mesh into edge-connected sub-meshes sorted by descending surface area.
+    /// Returns a 1-element list holding the original reference without copying when already connected.</summary>
+    internal static List<(MeshData Mesh, double Area)> ExtractConnectedComponents(MeshData mesh)
+    {
+        int n = mesh.TriangleCount;
+        if (n == 0) return new List<(MeshData, double)>();
+
+        var edgeFirst = new Dictionary<EdgeKey, int>(n * 2);
+        var nbr = new int[n * 3];
+        Array.Fill(nbr, -1);
+
+        void Link(int t, int e, int u, int v)
+        {
+            var k = new EdgeKey(u, v);
+            if (!edgeFirst.TryGetValue(k, out int firstEnc))
+            {
+                edgeFirst[k] = (t << 2) | e;
+            }
+            else if (firstEnc >= 0)
+            {
+                int ft = firstEnc >> 2;
+                int fe = firstEnc & 3;
+                nbr[ft * 3 + fe] = t;
+                nbr[t * 3 + e] = ft;
+                edgeFirst[k] = -1;
+            }
+        }
+
+        for (int t = 0; t < n; t++)
+        {
+            int a = mesh.Indices[t * 3];
+            int b = mesh.Indices[t * 3 + 1];
+            int c = mesh.Indices[t * 3 + 2];
+            Link(t, 0, a, b);
+            Link(t, 1, b, c);
+            Link(t, 2, c, a);
+        }
+
+        var visited = new bool[n];
+        var queue = new Queue<int>();
+        var rawComps = new List<(List<int> Tris, double Area)>();
+
+        for (int seed = 0; seed < n; seed++)
+        {
+            if (visited[seed]) continue;
+            visited[seed] = true;
+            queue.Enqueue(seed);
+            var tris = new List<int>();
+            double area = 0;
+            while (queue.Count > 0)
+            {
+                int u = queue.Dequeue();
+                tris.Add(u);
+                area += mesh.Area(u);
+                for (int e = 0; e < 3; e++)
+                {
+                    int v = nbr[u * 3 + e];
+                    if (v >= 0 && !visited[v])
+                    {
+                        visited[v] = true;
+                        queue.Enqueue(v);
+                    }
+                }
+            }
+            rawComps.Add((tris, area));
+        }
+
+        if (rawComps.Count <= 1)
+            return new List<(MeshData, double)> { (mesh, rawComps.Count == 1 ? rawComps[0].Area : 0.0) };
+
+        rawComps.Sort((a, b) => b.Area.CompareTo(a.Area));
+        var result = new List<(MeshData, double)>(rawComps.Count);
+        foreach (var (tris, area) in rawComps)
+        {
+            var remap = new Dictionary<int, int>(tris.Count);
+            var verts = new List<Geometry.Vec3>(tris.Count);
+            var indices = new int[tris.Count * 3];
+            for (int i = 0; i < tris.Count; i++)
+            {
+                int t = tris[i];
+                for (int k = 0; k < 3; k++)
+                {
+                    int oldV = mesh.Indices[t * 3 + k];
+                    if (!remap.TryGetValue(oldV, out int newV))
+                    {
+                        newV = verts.Count;
+                        remap[oldV] = newV;
+                        verts.Add(mesh.Vertices[oldV]);
+                    }
+                    indices[i * 3 + k] = newV;
+                }
+            }
+            result.Add((new MeshData { Vertices = verts.ToArray(), Indices = indices }, area));
+        }
+        return result;
+    }
+
+    private sealed class ComponentProgressForwarder(
+        IProgress<(string Stage, double Fraction)> inner, int index, int count)
+        : IProgress<(string Stage, double Fraction)>
+    {
+        public void Report((string Stage, double Fraction) value)
+        {
+            // Keep monotonic stage progress across components.
+            double scaled = (index + Math.Clamp(value.Fraction, 0.0, 1.0)) / Math.Max(1, count);
+            inner.Report((value.Stage, scaled));
+        }
     }
 
     private static int[] BuildWallGroups(CageSolidifier.SolidifiedCage solid)

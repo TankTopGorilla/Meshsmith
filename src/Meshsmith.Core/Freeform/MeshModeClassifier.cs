@@ -1,14 +1,16 @@
 using System.Globalization;
+using Meshsmith.Core.Fit;
 using Meshsmith.Core.Geometry;
 using Meshsmith.Core.Mesh;
 using Meshsmith.Core.Pipeline;
+using Meshsmith.Core.Report;
 
 namespace Meshsmith.Core.Freeform;
 
 /// <summary>
 /// Fast deterministic classifier backing <see cref="ConversionMode.Auto"/>.
-/// Distinguishes prismatic/developable mechanical parts (planes, cylinders, cones — zero Gaussian
-/// curvature on smooth interiors) from doubly-curved 3D scans and organic freeform shells.
+/// Distinguishes prismatic/analytic mechanical parts (planes, cylinders, cones, clean spheres and
+/// tori) from doubly-curved 3D scans and organic freeform shells.
 /// </summary>
 public static class MeshModeClassifier
 {
@@ -105,6 +107,19 @@ public static class MeshModeClassifier
             (smoothInterior >= 100 && doublyCurvedShare >= 0.10 && flatShare < 0.48) ||
             (mesh.TriangleCount >= 5_000 && openRatio > 0.003 && flatShare < 0.45);
 
+        // Closed, moderate-sized meshes with doubly-curved vertices may still be pure analytic
+        // mechanical CAD shapes (spheres, tori, or parts with spherical/toroidal bosses/fillets).
+        // Keep large automotive/organic scans (>25k tris) and open shells directly on Freeform.
+        if (looksFreeform && openRatio < 0.005 && mesh.TriangleCount <= 25_000)
+        {
+            if (TryDetectAnalyticMechanicalMesh(mesh, out string analyticReason))
+            {
+                return new Classification(
+                    ConversionMode.Prismatic, flatShare, doublyCurvedShare, openRatio,
+                    $"Auto selected Prismatic ({analyticReason})");
+            }
+        }
+
         if (looksFreeform)
         {
             return new Classification(
@@ -117,6 +132,79 @@ public static class MeshModeClassifier
             ConversionMode.Prismatic, flatShare, doublyCurvedShare, openRatio,
             string.Create(CultureInfo.InvariantCulture,
                 $"Auto selected Prismatic (flat={flatShare * 100:0.0}%, doubly-curved={doublyCurvedShare * 100:0.0}%)"));
+    }
+
+    /// <summary>Fast analytic pre-check: detects exact spheres, tori, and composite analytic
+    /// mechanical CAD models before handing a closed doubly-curved mesh off to Freeform NURBS.</summary>
+    private static bool TryDetectAnalyticMechanicalMesh(MeshData mesh, out string reason)
+    {
+        reason = "";
+        double diag = mesh.Diagonal;
+        if (diag <= 1e-9) return false;
+        double tol = Math.Clamp(2e-4 * diag, 1e-7, 0.5);
+
+        // 1. Single exact analytic sphere
+        var sphere = Fitters.FitSphere(mesh.Vertices, tol, diag);
+        if (sphere is not null && sphere.Radius >= 0.05 * diag && sphere.FitMax <= tol)
+        {
+            reason = string.Create(CultureInfo.InvariantCulture,
+                $"analytic sphere R={sphere.Radius:0.##} mm");
+            return true;
+        }
+
+        // 2. Single exact analytic torus (area-weighted vertex normals have slight discrete sagitta
+        // tilt on coarse minor rings, so allow up to 0.1% of diagonal while still rejecting organic scans)
+        var vNormals = ComputeVertexNormals(mesh);
+        double torusTol = Math.Max(tol * 3.0, 0.001 * diag);
+        var torus = Fitters.FitTorus(mesh.Vertices, vNormals, torusTol, diag);
+        if (torus is not null && torus.FitMax <= torusTol)
+        {
+            reason = string.Create(CultureInfo.InvariantCulture,
+                $"analytic torus R={torus.MajorRadius:0.##}/r={torus.MinorRadius:0.##} mm");
+            return true;
+        }
+
+        // 3. Composite analytic mechanical part (e.g., planes/cylinders + spherical or toroidal fillets)
+        if (mesh.TriangleCount <= 12_000)
+        {
+            var regions = PrimitiveClassifier.Classify(mesh, new PrimitiveClassifier.Options(tol, 12, 3));
+            int usableAnalyticTris = 0;
+            foreach (var r in regions)
+            {
+                if (r.Primitive is not FacetedPrimitive && r.Triangles.Length >= 16)
+                    usableAnalyticTris += r.Triangles.Length;
+            }
+            double usableShare = (double)usableAnalyticTris / Math.Max(1, mesh.TriangleCount);
+            if (usableShare >= 0.90)
+            {
+                reason = string.Create(CultureInfo.InvariantCulture,
+                    $"{usableShare * 100:0.0}% analytic mechanical surfaces");
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static Vec3[] ComputeVertexNormals(MeshData mesh)
+    {
+        var normals = new Vec3[mesh.Vertices.Length];
+        for (int t = 0; t < mesh.TriangleCount; t++)
+        {
+            int ia = mesh.Indices[t * 3];
+            int ib = mesh.Indices[t * 3 + 1];
+            int ic = mesh.Indices[t * 3 + 2];
+            var cross = Vec3.Cross(mesh.Vertices[ib] - mesh.Vertices[ia], mesh.Vertices[ic] - mesh.Vertices[ia]);
+            normals[ia] += cross;
+            normals[ib] += cross;
+            normals[ic] += cross;
+        }
+        for (int i = 0; i < normals.Length; i++)
+        {
+            double len = normals[i].Length;
+            normals[i] = len > 1e-12 ? normals[i] / len : new Vec3(0, 0, 1);
+        }
+        return normals;
     }
 
     private static double CornerAngle(Vec3 e1, Vec3 e2)
