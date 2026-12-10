@@ -78,6 +78,9 @@ public class ContrastTests
     [InlineData("KindPlane", "Bg1")]
     [InlineData("KindCylinder", "Bg1")]
     [InlineData("KindCone", "Bg1")]
+    [InlineData("KindTorus", "Bg1")]
+    [InlineData("KindSphere", "Bg1")]
+    [InlineData("KindNurbs", "Bg1")]
     [InlineData("KindFaceted", "Bg1")]
     public void Non_text_marks_meet_wcag_aa_for_graphics(string foreground, string background)
     {

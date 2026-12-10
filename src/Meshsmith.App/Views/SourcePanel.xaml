@@ -122,7 +122,7 @@
       </StackPanel>
 
       <StackPanel Grid.Row="3">
-        <Grid Height="26">
+        <Grid Height="22">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="*" />
@@ -130,13 +130,13 @@
           </Grid.ColumnDefinitions>
           <Border Width="10" Height="10" CornerRadius="2" Background="{StaticResource KindPlane}"
                   VerticalAlignment="Center" />
-          <TextBlock Grid.Column="1" Text="Plane" FontSize="12" Margin="9,0,0,0"
+          <TextBlock Grid.Column="1" Text="Plane" FontSize="11.5" Margin="9,0,0,0"
                      Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
-          <TextBlock Grid.Column="2" Text="{Binding PlaneCount}" FontSize="12"
+          <TextBlock Grid.Column="2" Text="{Binding PlaneCount}" FontSize="11.5"
                      Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
         </Grid>
 
-        <Grid Height="26">
+        <Grid Height="22">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="*" />
@@ -144,13 +144,13 @@
           </Grid.ColumnDefinitions>
           <Border Width="10" Height="10" CornerRadius="2" Background="{StaticResource KindCylinder}"
                   VerticalAlignment="Center" />
-          <TextBlock Grid.Column="1" Text="Cylinder" FontSize="12" Margin="9,0,0,0"
+          <TextBlock Grid.Column="1" Text="Cylinder" FontSize="11.5" Margin="9,0,0,0"
                      Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
-          <TextBlock Grid.Column="2" Text="{Binding CylinderCount}" FontSize="12"
+          <TextBlock Grid.Column="2" Text="{Binding CylinderCount}" FontSize="11.5"
                      Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
         </Grid>
 
-        <Grid Height="26">
+        <Grid Height="22">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="*" />
@@ -158,13 +158,41 @@
           </Grid.ColumnDefinitions>
           <Border Width="10" Height="10" CornerRadius="2" Background="{StaticResource KindCone}"
                   VerticalAlignment="Center" />
-          <TextBlock Grid.Column="1" Text="Cone" FontSize="12" Margin="9,0,0,0"
+          <TextBlock Grid.Column="1" Text="Cone" FontSize="11.5" Margin="9,0,0,0"
                      Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
-          <TextBlock Grid.Column="2" Text="{Binding ConeCount}" FontSize="12"
+          <TextBlock Grid.Column="2" Text="{Binding ConeCount}" FontSize="11.5"
                      Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
         </Grid>
 
-        <Grid Height="24">
+        <Grid Height="22">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+          </Grid.ColumnDefinitions>
+          <Border Width="10" Height="10" CornerRadius="2" Background="{StaticResource KindTorus}"
+                  VerticalAlignment="Center" />
+          <TextBlock Grid.Column="1" Text="Torus" FontSize="11.5" Margin="9,0,0,0"
+                     Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+          <TextBlock Grid.Column="2" Text="{Binding TorusCount}" FontSize="11.5"
+                     Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
+        </Grid>
+
+        <Grid Height="22">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+          </Grid.ColumnDefinitions>
+          <Border Width="10" Height="10" CornerRadius="2" Background="{StaticResource KindSphere}"
+                  VerticalAlignment="Center" />
+          <TextBlock Grid.Column="1" Text="Sphere" FontSize="11.5" Margin="9,0,0,0"
+                     Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+          <TextBlock Grid.Column="2" Text="{Binding SphereCount}" FontSize="11.5"
+                     Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
+        </Grid>
+
+        <Grid Height="22">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="*" />
@@ -172,13 +200,13 @@
           </Grid.ColumnDefinitions>
           <Border Width="10" Height="10" CornerRadius="2" Background="{StaticResource KindNurbs}"
                   VerticalAlignment="Center" />
-          <TextBlock Grid.Column="1" Text="NURBS" FontSize="12" Margin="9,0,0,0"
+          <TextBlock Grid.Column="1" Text="NURBS" FontSize="11.5" Margin="9,0,0,0"
                      Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
-          <TextBlock Grid.Column="2" Text="{Binding NurbsCount}" FontSize="12"
+          <TextBlock Grid.Column="2" Text="{Binding NurbsCount}" FontSize="11.5"
                      Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
         </Grid>
 
-        <Grid Height="24">
+        <Grid Height="22">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="*" />
@@ -186,9 +214,9 @@
           </Grid.ColumnDefinitions>
           <Border Width="10" Height="10" CornerRadius="2" Background="{StaticResource KindFaceted}"
                   VerticalAlignment="Center" />
-          <TextBlock Grid.Column="1" Text="Faceted" FontSize="12" Margin="9,0,0,0"
+          <TextBlock Grid.Column="1" Text="Faceted" FontSize="11.5" Margin="9,0,0,0"
                      Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
-          <TextBlock Grid.Column="2" Text="{Binding FacetedTriangles}" FontSize="12"
+          <TextBlock Grid.Column="2" Text="{Binding FacetedTriangles}" FontSize="11.5"
                      Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
         </Grid>
       </StackPanel>

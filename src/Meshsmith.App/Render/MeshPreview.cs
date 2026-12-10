@@ -16,6 +16,8 @@ public static class MeshPreview
     private static readonly Color Plane = Color.FromRgb(0x93, 0xA3, 0xB5);
     private static readonly Color Cylinder = Color.FromRgb(0xE3, 0xA4, 0x55);
     private static readonly Color Cone = Color.FromRgb(0x7F, 0xC0, 0x8D);
+    private static readonly Color Torus = Color.FromRgb(0xB7, 0x8B, 0xFA);
+    private static readonly Color Sphere = Color.FromRgb(0x4C, 0xC9, 0xB0);
     private static readonly Color Nurbs = Color.FromRgb(0x5B, 0xC0, 0xEB);
     private static readonly Color Faceted = Color.FromRgb(0xE2, 0x70, 0x5E);
 
@@ -77,6 +79,8 @@ public static class MeshPreview
                     GeomAbs_SurfaceType.GeomAbs_Plane => Plane,
                     GeomAbs_SurfaceType.GeomAbs_Cylinder => Cylinder,
                     GeomAbs_SurfaceType.GeomAbs_Cone => Cone,
+                    GeomAbs_SurfaceType.GeomAbs_Torus => Torus,
+                    GeomAbs_SurfaceType.GeomAbs_Sphere => Sphere,
                     GeomAbs_SurfaceType.GeomAbs_BSplineSurface => Nurbs,
                     GeomAbs_SurfaceType.GeomAbs_BezierSurface => Nurbs,
                     _ => Faceted

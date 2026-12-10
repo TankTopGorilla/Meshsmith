@@ -347,14 +347,20 @@ public sealed class MainViewModel : ObservableObject
     public int PlaneCount => _mix.Planes;
     public int CylinderCount => _mix.Cylinders;
     public int ConeCount => _mix.Cones;
+    public int TorusCount => _mix.Toruses;
+    public int SphereCount => _mix.Spheres;
     public int NurbsCount => _mix.Nurbs;
     public double PlaneShare => _mix.PlaneShare;
     public double CylinderShare => _mix.CylinderShare;
     public double ConeShare => _mix.ConeShare;
+    public double TorusShare => _mix.TorusShare;
+    public double SphereShare => _mix.SphereShare;
     public double NurbsShare => _mix.NurbsShare;
     public string PlanePercentText => Percent(_mix.PlaneShare);
     public string CylinderPercentText => Percent(_mix.CylinderShare);
     public string ConePercentText => Percent(_mix.ConeShare);
+    public string TorusPercentText => Percent(_mix.TorusShare);
+    public string SpherePercentText => Percent(_mix.SphereShare);
     public string NurbsPercentText => Percent(_mix.NurbsShare);
 
     private static string Percent(double share) =>

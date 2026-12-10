@@ -47,4 +47,15 @@ public class FaceMixTests
     [Fact]
     public void Corrupt_json_returns_empty_instead_of_throwing() =>
         Assert.Equal(FaceMix.Empty, FaceMix.FromFile(TempFiles.Json("{ not json ]")));
+
+    [Fact]
+    public void Torus_and_sphere_contribute_shares_to_surface_mix()
+    {
+        var mix = new FaceMix(Planes: 0, Cylinders: 0, Cones: 0, FacetedTriangles: 0, Toruses: 3, Spheres: 1);
+
+        Assert.Equal(4, mix.Total);
+        Assert.Equal(0.75, mix.TorusShare);
+        Assert.Equal(0.25, mix.SphereShare);
+        Assert.Equal(0.0, mix.PlaneShare);
+    }
 }

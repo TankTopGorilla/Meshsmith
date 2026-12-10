@@ -16,6 +16,8 @@ public sealed record FaceMix(int Planes, int Cylinders, int Cones, int FacetedTr
     public double PlaneShare => Share(Planes);
     public double CylinderShare => Share(Cylinders);
     public double ConeShare => Share(Cones);
+    public double TorusShare => Share(Toruses);
+    public double SphereShare => Share(Spheres);
     public double NurbsShare => Share(Nurbs);
 
     private double Share(int count) => Total == 0 ? 0 : (double)count / Total;

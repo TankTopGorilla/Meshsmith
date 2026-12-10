@@ -12,6 +12,9 @@ public class ThemeMatchTests
     [InlineData("Plane")]
     [InlineData("Cylinder")]
     [InlineData("Cone")]
+    [InlineData("Torus")]
+    [InlineData("Sphere")]
+    [InlineData("Nurbs")]
     [InlineData("Faceted")]
     public void The_legend_swatch_matches_the_material(string kind)
     {

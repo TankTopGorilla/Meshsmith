@@ -114,6 +114,10 @@
                            Width="{Binding CylinderShare, Converter={StaticResource ShareToWidth}, ConverterParameter={StaticResource ShareBarWidth}}" />
                 <Rectangle Fill="{StaticResource KindCone}"
                            Width="{Binding ConeShare, Converter={StaticResource ShareToWidth}, ConverterParameter={StaticResource ShareBarWidth}}" />
+                <Rectangle Fill="{StaticResource KindTorus}"
+                           Width="{Binding TorusShare, Converter={StaticResource ShareToWidth}, ConverterParameter={StaticResource ShareBarWidth}}" />
+                <Rectangle Fill="{StaticResource KindSphere}"
+                           Width="{Binding SphereShare, Converter={StaticResource ShareToWidth}, ConverterParameter={StaticResource ShareBarWidth}}" />
                 <Rectangle Fill="{StaticResource KindNurbs}"
                            Width="{Binding NurbsShare, Converter={StaticResource ShareToWidth}, ConverterParameter={StaticResource ShareBarWidth}}" />
               </StackPanel>
@@ -155,7 +159,7 @@
                          VerticalAlignment="Center" />
             </Grid>
 
-            <Grid Height="26">
+            <Grid Height="24">
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
@@ -173,7 +177,43 @@
                          VerticalAlignment="Center" />
             </Grid>
 
-            <Grid Height="26">
+            <Grid Height="24">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="44" />
+              </Grid.ColumnDefinitions>
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Border Width="8" Height="8" CornerRadius="2" Background="{StaticResource KindTorus}" />
+                <TextBlock Text="Torus" FontSize="11.5" Margin="8,0,0,0"
+                           Foreground="{StaticResource TextSecondary}" />
+              </StackPanel>
+              <TextBlock Grid.Column="1" Text="{Binding TorusCount}" FontSize="11.5"
+                         Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="2" Text="{Binding TorusPercentText}" FontSize="11.5"
+                         HorizontalAlignment="Right" Foreground="{StaticResource TextMuted}"
+                         VerticalAlignment="Center" />
+            </Grid>
+
+            <Grid Height="24">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="44" />
+              </Grid.ColumnDefinitions>
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Border Width="8" Height="8" CornerRadius="2" Background="{StaticResource KindSphere}" />
+                <TextBlock Text="Sphere" FontSize="11.5" Margin="8,0,0,0"
+                           Foreground="{StaticResource TextSecondary}" />
+              </StackPanel>
+              <TextBlock Grid.Column="1" Text="{Binding SphereCount}" FontSize="11.5"
+                         Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="2" Text="{Binding SpherePercentText}" FontSize="11.5"
+                         HorizontalAlignment="Right" Foreground="{StaticResource TextMuted}"
+                         VerticalAlignment="Center" />
+            </Grid>
+
+            <Grid Height="24">
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
@@ -248,12 +288,16 @@
             <ItemsControl ItemsSource="{Binding Warnings}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate>
-                  <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                  <Grid Margin="0,0,0,6">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="Auto" />
+                      <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
                     <Ellipse Width="5" Height="5" Fill="{StaticResource Warning}" VerticalAlignment="Top"
                              Margin="0,6,0,0" />
-                    <TextBlock Text="{Binding}" FontSize="11.5" Margin="8,0,0,0"
+                    <TextBlock Grid.Column="1" Text="{Binding}" FontSize="11.5" Margin="8,0,0,0"
                                Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" />
-                  </StackPanel>
+                  </Grid>
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>

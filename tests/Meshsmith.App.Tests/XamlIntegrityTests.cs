@@ -56,4 +56,14 @@ public class XamlIntegrityTests
         foreach (var control in new[] { "TopBar", "SourcePanel", "ViewportPanel", "InspectorPanel", "StatusBarView" })
             Assert.Contains(control, text);
     }
+
+    [Fact]
+    public void Inspector_warnings_use_grid_layout_so_text_wrapping_works()
+    {
+        var inspector = RepoRoot.Load(Path.Combine(RepoRoot.Path, "src", "Meshsmith.App", "Views", "InspectorPanel.xaml"));
+        var items = inspector.Descendants().First(e => e.Name.LocalName == "ItemsControl"
+                                                    && e.Attribute("ItemsSource")?.Value.Contains("Warnings") == true);
+        var templateRoot = items.Descendants().First(e => e.Name.LocalName == "DataTemplate").Elements().First();
+        Assert.Equal("Grid", templateRoot.Name.LocalName);
+    }
 }
