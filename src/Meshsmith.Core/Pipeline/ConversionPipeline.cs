@@ -606,7 +606,8 @@ public static class ConversionPipeline
         }
 
         var igesPath = Path.Combine(work, "part.igs");
-        IgesExporter.Write(sewed.Shape, igesPath);
+        if (options.WriteIges)
+            IgesExporter.Write(sewed.Shape, igesPath);
 
         // The face cap keeps the happy path fast; it must never decide a verdict. A body that just
         // failed the in-memory check is exactly the case where the file has to be read back.
@@ -624,7 +625,8 @@ public static class ConversionPipeline
             admittedOpenShell = false;
             sewed = RebuildAllFaceted(resetFallbacks: true);
             StepExporter.Write(sewed.Shape, stepPath);
-            IgesExporter.Write(sewed.Shape, igesPath);
+            if (options.WriteIges)
+                IgesExporter.Write(sewed.Shape, igesPath);
 
             bodyValid = sewed.IsValid;
             overTheLimit = sewed.Faces > options.VerifyFaceLimit;
@@ -753,7 +755,7 @@ public static class ConversionPipeline
         return new ConversionResult
         {
             StepPath = stepPath,
-            IgesPath = igesPath,
+            IgesPath = options.WriteIges ? igesPath : "",
             FacesPath = facesPath,
             FaceCount = sewed.Faces,
             SolidCount = sewed.Shells,
@@ -1170,7 +1172,7 @@ public static class ConversionPipeline
             ffOpts,
             stageProgress,
             cancellationToken,
-            secondaryIgesPath: igesPath,
+            secondaryIgesPath: options.WriteIges ? igesPath : null,
             repairMesh: options.RepairMesh,
             verifyArtifacts: options.VerifyArtifacts,
             verifyFaceLimit: options.VerifyFaceLimit);
@@ -1311,7 +1313,7 @@ public static class ConversionPipeline
         return new ConversionResult
         {
             StepPath = stepPath,
-            IgesPath = igesPath,
+            IgesPath = options.WriteIges ? igesPath : "",
             FacesPath = facesPath,
             FaceCount = ff.NurbsFaceCount,
             SolidCount = ff.SolidCount,

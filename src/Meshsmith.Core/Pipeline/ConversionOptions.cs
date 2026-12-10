@@ -14,6 +14,10 @@ public sealed class ConversionOptions
     /// nobody checked is a claim, not a result.</summary>
     public bool VerifyArtifacts { get; init; } = true;
 
+    /// <summary>Also write an IGES 5.3 file beside the STEP. On by default for backwards compatibility;
+    /// disable with <c>--no-iges</c> (CLI) or Settings to skip redundant IGES transfer on large parts.</summary>
+    public bool WriteIges { get; init; } = true;
+
     /// <summary>Reading a STEP back costs roughly 10 ms per face, so the check is skipped above
     /// this size: on a 12,767-face body it added two minutes to a 30 s conversion. Raise it with
     /// <c>--verify</c> when the file matters more than the wait.</summary>
