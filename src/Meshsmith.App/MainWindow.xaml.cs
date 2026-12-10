@@ -55,7 +55,9 @@ public partial class MainWindow : Window
 
     private void OnSettingsRequested(object? sender, EventArgs e)
     {
-        var dialog = new SettingsDialog(new SettingsViewModel(_settings, new WpfFileDialogService(this)))
+        // Always edit the live ViewModel preferences so recent files, surfacing mode, and detail
+        // changes made during this session are never clobbered by the startup snapshot.
+        var dialog = new SettingsDialog(new SettingsViewModel(ViewModel.Preferences, new WpfFileDialogService(this)))
         {
             Owner = this
         };

@@ -13,7 +13,8 @@ public sealed record DiagnosticInputs(
     string FailureText,
     string Stage,
     string AppVersion,
-    DateTime TimestampUtc);
+    DateTime TimestampUtc,
+    string? SettingsSummary = null);
 
 /// <summary>
 /// Writes the file that makes a bug report reproducible: the failure text (which already carries the
@@ -48,7 +49,11 @@ public static class DiagnosticBundle
         if (previousExists) Write(archive, "log-prev-tail.txt", Tail(previousLogPath));
 
         if (copyModel)
-            archive.CreateEntryFromFile(inputs.SourcePath!, "model.stl", CompressionLevel.Optimal);
+        {
+            string ext = Path.GetExtension(inputs.SourcePath!);
+            if (string.IsNullOrWhiteSpace(ext)) ext = ".stl";
+            archive.CreateEntryFromFile(inputs.SourcePath!, "model" + ext.ToLowerInvariant(), CompressionLevel.Optimal);
+        }
     }
 
     private static string Describe(DiagnosticInputs inputs, string? hash, long maxModelBytes,
@@ -62,6 +67,8 @@ public static class DiagnosticBundle
         text.AppendLine($"runtime: {RuntimeInformation.FrameworkDescription}");
         text.AppendLine($"culture: {System.Globalization.CultureInfo.CurrentCulture.Name}");
         text.AppendLine($"stage: {inputs.Stage}");
+        if (!string.IsNullOrWhiteSpace(inputs.SettingsSummary))
+            text.AppendLine($"settings: {inputs.SettingsSummary}");
         text.AppendLine();
         text.AppendLine($"failure: {inputs.FailureTitle}");
         text.AppendLine(inputs.FailureText);

@@ -9,7 +9,8 @@ public static class DeviationChecker
 {
     /// <summary>Farthest sampled distance mesh->model and model->mesh, in model units.</summary>
     public static double Compute(MeshData mesh, IReadOnlyList<ClassifiedRegion> regions,
-                                 int[] triangleRegion, TopoDS_Shape shape, double tol)
+                                 int[] triangleRegion, TopoDS_Shape shape, double tol,
+                                 bool[]? regionShippedAsAnalytic = null)
     {
         double worst = 0;
 
@@ -18,6 +19,7 @@ public static class DeviationChecker
         {
             int id = triangleRegion[t];
             if (id < 0 || id >= regions.Count) continue;
+            if (regionShippedAsAnalytic is not null && !regionShippedAsAnalytic[id]) continue;
             var prim = regions[id].Primitive;
             if (prim is FacetedPrimitive) continue;
 
@@ -35,10 +37,13 @@ public static class DeviationChecker
         while (ex.More)
         {
             var face = (TopoDS_Face)ex.Current;
-            var tri = BRep_Tool.Triangulation(face, out _);
+            var tri = BRep_Tool.Triangulation(face, out var loc);
             if (tri != null)
+            {
+                var trsf = loc.Transformation;
                 for (int i = 1; i <= tri.NbNodes; i++)
-                    worst = Math.Max(worst, grid.DistanceToSurface(Vec3.From(tri.Node(i))));
+                    worst = Math.Max(worst, grid.DistanceToSurface(Vec3.From(tri.Node(i).Transformed(trsf))));
+            }
             ex.Next();   // unconditional: a continue that skips this is an infinite native loop
         }
 

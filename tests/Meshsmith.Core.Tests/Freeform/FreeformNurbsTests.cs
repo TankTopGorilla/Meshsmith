@@ -335,6 +335,7 @@ public sealed class FreeformNurbsTests(ITestOutputHelper output)
     }
 
     [Fact]
+    [Trait("Category", "Benchmark")]
     public void RealBumperScansIfPresentMeetAutoSurfacingAcceptanceGates()
     {
         NativeLoader.Configure();

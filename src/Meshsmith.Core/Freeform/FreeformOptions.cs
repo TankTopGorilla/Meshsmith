@@ -50,6 +50,13 @@ public sealed record FreeformDeviationReport(
     public double CombinedMaxMm => Math.Max(MeshToNurbsMaxMm, NurbsToMeshMaxMm);
 }
 
+/// <summary>Compact per-face summary for a constructed NURBS patch.</summary>
+public sealed record FreeformFaceSummary(
+    int Id,
+    double Area,
+    double[] Center,
+    double[] Normal);
+
 /// <summary>Complete structured output from <see cref="FreeformAutoSurfacingEngine"/>.</summary>
 public sealed record FreeformResult(
     int QuadCount,
@@ -68,4 +75,7 @@ public sealed record FreeformResult(
     double OriginalAreaMm2,
     ScanCleanReport CleanReport,
     FreeformDeviationReport Deviation,
-    ArtifactCheck Artifact);
+    ArtifactCheck Artifact,
+    int EdgeCount = 0,
+    bool ExpectedSolid = false,
+    IReadOnlyList<FreeformFaceSummary>? FaceSummaries = null);

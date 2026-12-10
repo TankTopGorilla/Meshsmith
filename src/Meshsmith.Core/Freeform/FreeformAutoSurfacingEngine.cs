@@ -23,21 +23,36 @@ public sealed class FreeformAutoSurfacingEngine
         FreeformOptions? options = null,
         IProgress<(string Stage, double Fraction)>? progress = null,
         CancellationToken cancellationToken = default,
-        string? secondaryIgesPath = null)
+        string? secondaryIgesPath = null,
+        bool repairMesh = true,
+        bool verifyArtifacts = true,
+        int verifyFaceLimit = 4000)
     {
         options ??= new FreeformOptions();
         cancellationToken.ThrowIfCancellationRequested();
 
         // 1. Clean raw scan (drop floating islands, resolve non-manifold, fill small pinholes, bilateral denoise)
         progress?.Report(("cleaning", 0.0));
-        var cleanOpts = new ScanCleanOptions(
-            MinComponentAreaRatio: options.MinComponentAreaRatio,
-            MaxHolePerimeterMm: options.MaxHolePerimeterMm,
-            DenoiseIterations: options.DenoiseIterations,
-            CreaseAngleDeg: options.CreaseAngleDeg,
-            AutoAlign: options.AutoAlign);
+        MeshData cleaned;
+        ScanCleanReport cleanReport;
+        if (repairMesh)
+        {
+            var cleanOpts = new ScanCleanOptions(
+                MinComponentAreaRatio: options.MinComponentAreaRatio,
+                MaxHolePerimeterMm: options.MaxHolePerimeterMm,
+                DenoiseIterations: options.DenoiseIterations,
+                CreaseAngleDeg: options.CreaseAngleDeg,
+                AutoAlign: options.AutoAlign);
 
-        var (cleaned, cleanReport) = ScanCleaner.Clean(weldedMesh, cleanOpts, cancellationToken);
+            (cleaned, cleanReport) = ScanCleaner.Clean(weldedMesh, cleanOpts, cancellationToken);
+        }
+        else
+        {
+            cleaned = weldedMesh;
+            cleanReport = new ScanCleanReport(
+                weldedMesh.TriangleCount, weldedMesh.TriangleCount,
+                0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, false, null);
+        }
         if (cleaned.TriangleCount == 0)
             throw new InvalidOperationException("Scan cleanup left zero triangles.");
 
@@ -209,7 +224,9 @@ public sealed class FreeformAutoSurfacingEngine
             referenceIndex: fullIndex,
             measureOnlyAgainstReferenceMesh: !syntheticInnerWall,
             secondaryIgesPath: secondaryIgesPath,
-            cancellationToken: cancellationToken);
+            cancellationToken: cancellationToken,
+            verifyArtifacts: verifyArtifacts,
+            verifyFaceLimit: verifyFaceLimit);
         progress?.Report(("exporting", 1.0));
 
         return new FreeformResult(
@@ -229,7 +246,10 @@ public sealed class FreeformAutoSurfacingEngine
             OriginalAreaMm2: origArea,
             CleanReport: cleanReport,
             Deviation: assembled.Deviation,
-            Artifact: assembled.Artifact);
+            Artifact: assembled.Artifact,
+            EdgeCount: assembled.EdgeCount,
+            ExpectedSolid: expectSolid,
+            FaceSummaries: assembled.FaceSummaries);
     }
 
     private static int[] BuildWallGroups(CageSolidifier.SolidifiedCage solid)

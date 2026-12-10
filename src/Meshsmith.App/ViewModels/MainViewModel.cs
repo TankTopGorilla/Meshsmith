@@ -31,6 +31,7 @@ public sealed class MainViewModel : ObservableObject
     private ConversionResult? _result;
     private FaceMix _mix = FaceMix.Empty;
     private string _stage = "";
+    private string _lastFailedStage = "";
     private double _progress;
     private bool _isBusy;
 
@@ -241,7 +242,20 @@ public sealed class MainViewModel : ObservableObject
 
     /// <summary>The dialog's answer, applied to everything the next run reads. Nothing else on the
     /// view model changes, so an open result stays on screen after OK.</summary>
-    public void ApplySettings(AppSettings settings) => _preferences = settings;
+    public void ApplySettings(AppSettings settings)
+    {
+        _preferences = settings;
+        OnPropertyChanged(nameof(Preferences));
+        OnPropertyChanged(nameof(Mode));
+        OnPropertyChanged(nameof(IsPrismaticMode));
+        OnPropertyChanged(nameof(IsFreeformMode));
+        OnPropertyChanged(nameof(IsAutoMode));
+        OnPropertyChanged(nameof(ShowFreeformOptions));
+        OnPropertyChanged(nameof(FreeformDetail));
+        OnPropertyChanged(nameof(IsCoarseDetail));
+        OnPropertyChanged(nameof(IsMediumDetail));
+        OnPropertyChanged(nameof(IsFineDetail));
+    }
 
     /// <summary>The live preferences. The window saves this on close, never a copy taken at startup.</summary>
     public AppSettings Preferences => _preferences;
@@ -394,6 +408,7 @@ public sealed class MainViewModel : ObservableObject
             _mix = FaceMix.Empty;
             _progress = 0;
             _stage = "";
+            _lastFailedStage = "";
             _stageIndex = -1;
             MarkStages(-1);
             _error = null;
@@ -426,10 +441,11 @@ public sealed class MainViewModel : ObservableObject
         BeginBusy();
         _progress = 0;
         _stage = "reading";
+        _lastFailedStage = "";
         _stageIndex = 0;
         _feedback = null;
         _diagnosticPath = null;
-        _eta.Start(DateTime.UtcNow, _sourceInfo?.TriangleCount ?? 0);
+        _eta.Start(DateTime.UtcNow, _sourceInfo?.TriangleCount ?? 0, _preferences.Mode);
         _etaText = "";
         MarkStages(0);
         _error = null;
@@ -453,6 +469,7 @@ public sealed class MainViewModel : ObservableObject
             _result = result;
             _mix = FaceMix.FromFile(result.FacesPath);
             Warnings.Clear();
+            foreach (var warning in result.ImportWarnings) Warnings.Add(warning);
             foreach (var warning in result.Warnings) Warnings.Add(warning);
             _progress = 100;
             _stage = "";
@@ -476,6 +493,7 @@ public sealed class MainViewModel : ObservableObject
         {
             if (generation != _generation) return;
             string failedStage = _stage;
+            _lastFailedStage = failedStage;
             _error = ex.Message;
             _errorTitle = ConversionFailedTitle;
             _stage = "";
@@ -485,9 +503,15 @@ public sealed class MainViewModel : ObservableObject
             // the UI thread: hashing the model is disk work, and the window must stay alive.
             if (_diagnostics is not null)
             {
+                var settings = CurrentSettings;
+                var settingsSummary = string.Create(CultureInfo.InvariantCulture,
+                    $"mode={settings.Mode} detail={settings.FreeformDetail} repair={settings.Repair} verify={settings.VerifyArtifacts}") +
+                    (settings.ToleranceOverride is { } tolVal ? string.Create(CultureInfo.InvariantCulture, $" tol={tolVal:G}") : "") +
+                    (settings.ThickenMm is { } thVal ? string.Create(CultureInfo.InvariantCulture, $" thicken={thVal:G}") : "") +
+                    (settings.AutoAlign ? " align=true" : "");
                 var inputs = new DiagnosticInputs(_sourcePath, _errorTitle, ex.Message, failedStage,
                     typeof(MainViewModel).Assembly.GetName().Version?.ToString() ?? "unknown",
-                    DateTime.UtcNow);
+                    DateTime.UtcNow, settingsSummary);
                 _diagnosticPath = await Task.Run(() => _diagnostics.Capture(inputs));
                 OnPropertyChanged(nameof(DiagnosticPath));
                 OnPropertyChanged(nameof(HasDiagnostic));
@@ -519,6 +543,7 @@ public sealed class MainViewModel : ObservableObject
         _mix = FaceMix.Empty;
         _progress = 0;
         _stage = "";
+        _lastFailedStage = "";
         _etaText = "";
         _stageIndex = -1;
         _feedback = null;
@@ -604,12 +629,15 @@ public sealed class MainViewModel : ObservableObject
 
         string version = typeof(MainViewModel).Assembly.GetName().Version?.ToString(3) ?? "unknown";
         string failure = HasError ? $"{_errorTitle}: {_error}" : "no failure recorded";
+        string reportedStage = !string.IsNullOrEmpty(_stage) ? _stage
+            : !string.IsNullOrEmpty(_lastFailedStage) ? _lastFailedStage
+            : "none";
 
         _clipboard.SetText(string.Join(Environment.NewLine, new[]
         {
             $"Meshsmith {version} · {DateTime.Now:yyyy-MM-dd HH:mm:ss zzz}",
             failure,
-            $"stage: {(string.IsNullOrEmpty(_stage) ? "none" : _stage)}",
+            $"stage: {reportedStage}",
             evidence
         }));
 

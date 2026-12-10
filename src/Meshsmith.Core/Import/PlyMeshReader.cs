@@ -48,10 +48,17 @@ public sealed class PlyMeshReader : IMeshReader
         Vec3[] verts = [];
         var pts = new List<Vec3>();
 
-        if (format == PlyFormat.Ascii)
-            ReadAsciiBody(fs, elements, scale, ref verts, pts, totalBytes, byteProgress, token);
-        else
-            ReadBinaryBody(fs, elements, format == PlyFormat.BinaryBigEndian, scale, ref verts, pts, totalBytes, byteProgress, token);
+        try
+        {
+            if (format == PlyFormat.Ascii)
+                ReadAsciiBody(fs, elements, scale, ref verts, pts, totalBytes, byteProgress, token);
+            else
+                ReadBinaryBody(fs, elements, format == PlyFormat.BinaryBigEndian, scale, ref verts, pts, totalBytes, byteProgress, token);
+        }
+        catch (Exception ex) when (ex is FormatException or OverflowException or IndexOutOfRangeException or EndOfStreamException)
+        {
+            throw new MeshFormatException($"PLY '{Path.GetFileName(path)}' contains malformed data: {ex.Message}", "malformed ply");
+        }
 
         if (pts.Count == 0)
             throw new MeshFormatException($"PLY file '{Path.GetFileName(path)}' contains no triangle faces.", "no triangle geometry");
@@ -108,7 +115,8 @@ public sealed class PlyMeshReader : IMeshReader
             }
             else if (p[0] == "element" && p.Length >= 3)
             {
-                int count = int.Parse(p[2], CultureInfo.InvariantCulture);
+                if (!int.TryParse(p[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int count) || count < 0)
+                    throw new MeshFormatException($"PLY '{Path.GetFileName(path)}' has invalid element count '{p[2]}'.", "malformed header");
                 current = new PlyElement(p[1], count, new List<PlyProperty>());
                 elements.Add(current);
             }
@@ -196,6 +204,8 @@ public sealed class PlyMeshReader : IMeshReader
                         if (!prop.IsList) { cursor++; continue; }
 
                         int cnt = int.Parse(tok[cursor++], CultureInfo.InvariantCulture);
+                        if (cnt < 0)
+                            throw new MeshFormatException("PLY face vertex count is negative.", "malformed face");
                         if (p == listPropIdx && cnt >= 3 && cursor + cnt <= tok.Length)
                         {
                             int i0 = int.Parse(tok[cursor], CultureInfo.InvariantCulture);
@@ -300,6 +310,8 @@ public sealed class PlyMeshReader : IMeshReader
                         }
 
                         int cnt = (int)ReadScalar(br, prop.CountType!, bigEndian);
+                        if (cnt < 0 || cnt > 10_000)
+                            throw new MeshFormatException($"PLY binary face has invalid vertex count {cnt}.", "malformed face");
                         if (cnt > idxBuf.Length) idxBuf = new int[cnt];
                         for (int k = 0; k < cnt; k++)
                             idxBuf[k] = (int)ReadScalar(br, prop.ValueType, bigEndian);

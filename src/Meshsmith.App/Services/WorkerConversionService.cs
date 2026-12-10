@@ -108,11 +108,11 @@ public sealed class WorkerConversionService : IConversionService
             ?? throw new InvalidOperationException("could not start the conversion worker");
 
         var noise = new StringBuilder();
-        var drain = Task.Run(() =>
-        {
-            Drain(worker.StandardOutput, noise);
-            Drain(worker.StandardError, noise);
-        });
+        // Drain stdout and stderr concurrently so a child writing >4 KB to stderr before stdout
+        // closes cannot deadlock on a full Windows pipe buffer.
+        var drainOut = Task.Run(() => Drain(worker.StandardOutput, noise));
+        var drainErr = Task.Run(() => Drain(worker.StandardError, noise));
+        var drain = Task.WhenAll(drainOut, drainErr);
 
         // A worker that dies at startup must say so immediately, not after the connect timeout.
         var connecting = pipe.WaitForConnectionAsync();

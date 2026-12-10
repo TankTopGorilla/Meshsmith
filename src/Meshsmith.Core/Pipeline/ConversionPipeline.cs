@@ -649,7 +649,9 @@ public static class ConversionPipeline
 
         Mark("verifying");
         options.Progress?.Invoke("validating", 0.90);
-        var deviation = DeviationChecker.Compute(mesh, regions, triangleRegion, sewed.Shape, tol);
+        var regionShippedAsAnalytic = new bool[regions.Count];
+        for (int r = 0; r < regions.Count; r++) regionShippedAsAnalytic[r] = regionFaces[r] is not null;
+        var deviation = DeviationChecker.Compute(mesh, regions, triangleRegion, sewed.Shape, tol, regionShippedAsAnalytic);
 
         // The last checkpoint: validation takes seconds on a dense mesh, and a cancel that lands
         // inside it must not still hand back a finished result.
@@ -1136,7 +1138,8 @@ public static class ConversionPipeline
         var stageProgress = new SynchronousStageProgress((stage, frac) =>
         {
             // Map Freeform engine sub-stages onto the standard 5-stage progress vocabulary so the
-            // WPF checklist, ETA estimator, and CLI progress parser work identically.
+            // WPF checklist, ETA estimator, and CLI progress parser work identically. Emit "sewing"
+            // only once so EtaEstimator does not mistake completion for a Prismatic faceted fallback.
             switch (stage)
             {
                 case "cleaning":
@@ -1152,45 +1155,86 @@ public static class ConversionPipeline
                     options.Progress?.Invoke("building", 0.65 + 0.15 * frac);
                     break;
                 case "exporting":
-                    options.Progress?.Invoke("sewing", 0.80 + 0.15 * frac);
+                    if (frac < 0.5)
+                        options.Progress?.Invoke("sewing", 0.80);
+                    else
+                        options.Progress?.Invoke("validating", 0.94);
                     break;
             }
         });
 
         var engine = new FreeformAutoSurfacingEngine();
-        var ff = engine.Convert(mesh, stepPath, ffOpts, stageProgress, cancellationToken, secondaryIgesPath: igesPath);
+        var ff = engine.Convert(
+            mesh,
+            stepPath,
+            ffOpts,
+            stageProgress,
+            cancellationToken,
+            secondaryIgesPath: igesPath,
+            repairMesh: options.RepairMesh,
+            verifyArtifacts: options.VerifyArtifacts,
+            verifyFaceLimit: options.VerifyFaceLimit);
         Mark("surfacing");
 
         options.Progress?.Invoke("validating", 0.96);
 
         var warnings = new List<string>();
         if (autoReason is not null) warnings.Add(autoReason);
-        warnings.Add(ff.CleanReport.Describe());
+        if (options.RepairMesh) warnings.Add(ff.CleanReport.Describe());
         if (ff.ThinWallDetected)
             warnings.Add(string.Create(CultureInfo.InvariantCulture,
                 $"thin-walled closed shell detected (~{ff.AppliedThicknessMm:0.00} mm); remeshed outer skin and solidified onto real inner wall"));
         else if (ff.AppliedThicknessMm is > 0)
             warnings.Add(string.Create(CultureInfo.InvariantCulture,
                 $"open scan thickened by {ff.AppliedThicknessMm:0.00} mm into a closed solid body"));
+
+        if (ff.ExpectedSolid && !ff.IsSolid)
+            warnings.Add($"solidification did not close cleanly ({ff.FreeEdgeCount} free edges remain); exported open surface model instead");
         else if (!ff.IsSolid)
             warnings.Add($"open surface model exported ({ff.FreeEdgeCount} perimeter edges); pass --thicken <mm> for a solid body");
         if (ff.FailedFaces > 0)
             warnings.Add($"{ff.FailedFaces} NURBS patch(es) failed face creation");
+        if (ff.Artifact.Status == ArtifactStatus.Mismatch)
+            warnings.Add($"the written STEP does not match the converted body: {ff.Artifact.Detail}");
 
-        bool artifactOk = ff.Artifact.Status != ArtifactStatus.Mismatch;
+        var verdict = SolidVerdict.Decide(
+            ff.IsValid,
+            ff.Artifact,
+            closed: ff.IsSolid,
+            freeEdges: ff.FreeEdgeCount,
+            requireClosedSolid: options.RequireClosedSolid);
+        if (verdict.Note is not null && ff.IsSolid) warnings.Add(verdict.Note);
+
         bool isOpenShell = !ff.IsSolid;
-        bool accepted = ff.IsSolid
-            ? (ff.IsValid && artifactOk)
-            : (!options.RequireClosedSolid && ff.IsValid && artifactOk);
+        bool accepted = verdict.Valid;
 
         double diag = mesh.Diagonal;
         double tol = options.ToleranceOverride ?? Math.Clamp(2e-4 * diag, 1e-7, 0.5);
-        int edgeEstimate = ff.NurbsFaceCount * 2;
+        int edgeCount = ff.EdgeCount > 0 ? ff.EdgeCount : ff.NurbsFaceCount * 2;
+
+        var nurbsFaceRecords = new List<FaceRecord>(ff.FaceSummaries?.Count ?? 0);
+        if (ff.FaceSummaries is not null)
+        {
+            foreach (var fs in ff.FaceSummaries)
+            {
+                nurbsFaceRecords.Add(new FaceRecord
+                {
+                    Id = fs.Id,
+                    Category = "nurbs",
+                    Area = fs.Area,
+                    Center = fs.Center,
+                    Normal = fs.Normal,
+                    SourceTriangles = 0,
+                    Surface = new Dictionary<string, object?> { ["kind"] = "nurbs" }
+                });
+            }
+        }
 
         var doc = new FacesDocument
         {
             Kind = "freeform",
             Tolerance = tol,
+            Faces = nurbsFaceRecords,
             Summary = new Summary
             {
                 Faces = ff.NurbsFaceCount,
@@ -1199,7 +1243,7 @@ public static class ConversionPipeline
                 FacetedTriangles = 0,
                 ReconCoverage = 1.0,
                 RegionFallbacks = ff.FailedFaces,
-                Edges = edgeEstimate,
+                Edges = edgeCount,
                 UsableFaceShare = 1.0
             }
         };
@@ -1215,6 +1259,14 @@ public static class ConversionPipeline
             previousMark = at;
         }
         timings["total"] = Math.Round(sw.Elapsed.TotalSeconds, 3);
+
+        var repairReport = new RepairReport(
+            DegenerateDropped: ff.CleanReport.DegenerateDropped,
+            DuplicatesDropped: ff.CleanReport.DuplicatesDropped,
+            Flipped: ff.CleanReport.FlippedTriangles,
+            HolesFilled: ff.CleanReport.HolesFilled,
+            HoleEdges: 0,
+            NonManifoldEdges: ff.CleanReport.NonManifoldEdgesFixed);
 
         File.WriteAllText(Path.Combine(work, "report.json"),
             System.Text.Json.JsonSerializer.Serialize(new ConversionReport
@@ -1240,20 +1292,21 @@ public static class ConversionPipeline
                 Warnings = warnings.Concat(read.Warnings).ToList(),
                 ArtifactStatus = ff.Artifact.Status.ToString(),
                 ArtifactDetail = ff.Artifact.Detail,
+                Repair = new Dictionary<string, int>
+                {
+                    ["degenerate_dropped"] = repairReport.DegenerateDropped,
+                    ["duplicates_dropped"] = repairReport.DuplicatesDropped,
+                    ["flipped"] = repairReport.Flipped,
+                    ["holes_filled"] = repairReport.HolesFilled,
+                    ["hole_edges"] = repairReport.HoleEdges,
+                    ["non_manifold_edges"] = repairReport.NonManifoldEdges
+                },
                 Timings = timings,
                 ElapsedSeconds = sw.Elapsed.TotalSeconds
             }, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
 
         options.Progress?.Invoke("validating", 1.0);
         sw.Stop();
-
-        var repairReport = new RepairReport(
-            DegenerateDropped: ff.CleanReport.DegenerateDropped,
-            DuplicatesDropped: ff.CleanReport.DuplicatesDropped,
-            Flipped: ff.CleanReport.FlippedTriangles,
-            HolesFilled: ff.CleanReport.HolesFilled,
-            HoleEdges: 0,
-            NonManifoldEdges: ff.CleanReport.NonManifoldEdgesFixed);
 
         return new ConversionResult
         {
@@ -1262,7 +1315,7 @@ public static class ConversionPipeline
             FacesPath = facesPath,
             FaceCount = ff.NurbsFaceCount,
             SolidCount = ff.SolidCount,
-            IsValidSolid = ff.IsSolid && ff.IsValid && artifactOk,
+            IsValidSolid = verdict.Valid && !isOpenShell,
             IsOpenShell = isOpenShell,
             FreeEdges = ff.FreeEdgeCount,
             Accepted = accepted,
@@ -1279,7 +1332,7 @@ public static class ConversionPipeline
             ReconCoverage = 1.0,
             UsableFaceShare = 1.0,
             RegionFallbacks = ff.FailedFaces,
-            Edges = edgeEstimate,
+            Edges = edgeCount,
             TriangleCount = mesh.TriangleCount,
             Kind = "freeform",
             Artifact = ff.Artifact,

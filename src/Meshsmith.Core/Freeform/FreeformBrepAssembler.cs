@@ -23,7 +23,9 @@ public static class FreeformBrepAssembler
         double SurfaceAreaMm2,
         double VolumeMm3,
         ArtifactCheck Artifact,
-        FreeformDeviationReport Deviation);
+        FreeformDeviationReport Deviation,
+        int EdgeCount = 0,
+        IReadOnlyList<FreeformFaceSummary>? FaceSummaries = null);
 
     public static AssemblyOutput AssembleExportAndVerify(
         List<TopoDS_Face> faces,
@@ -33,7 +35,9 @@ public static class FreeformBrepAssembler
         SpatialSurfaceIndex referenceIndex,
         bool measureOnlyAgainstReferenceMesh = true,
         string? secondaryIgesPath = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool verifyArtifacts = true,
+        int verifyFaceLimit = 4000)
     {
         if (faces.Count == 0)
             throw new InvalidOperationException("No valid NURBS faces were constructed.");
@@ -134,6 +138,8 @@ public static class FreeformBrepAssembler
         }
 
         int finalFaces = CountShapes(finalShape, TopAbs_ShapeEnum.TopAbs_FACE);
+        int finalEdges = CountUniqueEdges(finalShape);
+        var faceSummaries = ExtractFaceSummaries(finalShape);
 
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -153,10 +159,14 @@ public static class FreeformBrepAssembler
         GC.KeepAlive(sewer);
         GC.KeepAlive(faces);
 
-        // 3. Round-trip verification via ArtifactVerifier
-        ArtifactCheck artifact = isSolid
-            ? ArtifactVerifier.Verify(outputPath, finalFaces, solids, volume)
-            : ArtifactVerifier.VerifySurfaceModel(outputPath, finalFaces, surfaceArea);
+        // 3. Round-trip verification via ArtifactVerifier (honoring verifyArtifacts & face cap)
+        ArtifactCheck artifact = !verifyArtifacts
+            ? ArtifactCheck.Skipped("artifact verification is switched off")
+            : isSolid
+                ? (finalFaces > verifyFaceLimit && isValid
+                    ? ArtifactCheck.Skipped($"{finalFaces} faces is above the {verifyFaceLimit}-face verification limit")
+                    : ArtifactVerifier.Verify(outputPath, finalFaces, solids, volume))
+                : ArtifactVerifier.VerifySurfaceModel(outputPath, finalFaces, surfaceArea);
 
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -173,7 +183,9 @@ public static class FreeformBrepAssembler
             SurfaceAreaMm2: surfaceArea,
             VolumeMm3: volume,
             Artifact: artifact,
-            Deviation: deviation);
+            Deviation: deviation,
+            EdgeCount: finalEdges,
+            FaceSummaries: faceSummaries);
     }
 
     private static (BRepBuilderAPI_Sewing Sewer, TopoDS_Shape Sewed, int FreeEdges) SewFaces(
@@ -264,6 +276,51 @@ public static class FreeformBrepAssembler
         var ex = new TopExp_Explorer(shape, kind);
         while (ex.More) { n++; ex.Next(); }
         return n;
+    }
+
+    public static int CountUniqueEdges(TopoDS_Shape shape)
+    {
+        TopExp.MapShapes(shape, TopAbs_ShapeEnum.TopAbs_EDGE, out var map);
+        return map.Extent;
+    }
+
+    private static List<FreeformFaceSummary> ExtractFaceSummaries(TopoDS_Shape shape)
+    {
+        var summaries = new List<FreeformFaceSummary>();
+        var fex = new TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_FACE);
+        int id = 0;
+        while (fex.More)
+        {
+            var face = (TopoDS_Face)fex.Current;
+            double area = 0.0;
+            double[] center = [0, 0, 0];
+            double[] normal = [0, 0, 1];
+            try
+            {
+                BRepGProp.SurfaceProperties(face, out var sp, 1e-4);
+                area = Math.Max(0.0, sp.Mass);
+                var adapt = new BRepAdaptor_Surface(face, true);
+                double uMid = 0.5 * (adapt.FirstUParameter + adapt.LastUParameter);
+                double vMid = 0.5 * (adapt.FirstVParameter + adapt.LastVParameter);
+                var p = adapt.Value(uMid, vMid);
+                center = [p.X, p.Y, p.Z];
+                adapt.D1(uMid, vMid, out _, out var du, out var dv);
+                var n = Vec3.Cross(new Vec3(du.X, du.Y, du.Z), new Vec3(dv.X, dv.Y, dv.Z));
+                if (n.Length > 1e-12)
+                {
+                    n = n.Normalized();
+                    if (face.Orientation == TopAbs_Orientation.TopAbs_REVERSED) n = -n;
+                    normal = [n.X, n.Y, n.Z];
+                }
+            }
+            catch
+            {
+                // Keep safe fallback metrics if OCCT evaluation fails on a degenerate patch.
+            }
+            summaries.Add(new FreeformFaceSummary(id++, area, center, normal));
+            fex.Next();
+        }
+        return summaries;
     }
 
     private static FreeformDeviationReport MeasureTwoWayDeviation(

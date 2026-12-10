@@ -23,13 +23,23 @@ public sealed class StlMeshReader : IMeshReader
         byteProgress?.Report(0.0);
 
         var soup = StlReader.Read(path, byteProgress, token);
+        bool asMetres = options.TreatNumbersAsMillimetres == false;
+        double scale = asMetres ? 1000.0 : 1.0;
+
+        if (asMetres)
+        {
+            var scaled = new Geometry.Vec3[soup.Points.Length];
+            for (int i = 0; i < soup.Points.Length; i++)
+                scaled[i] = soup.Points[i] * scale;
+            soup = new TriangleSoup { Points = scaled };
+        }
 
         return new MeshReadResult
         {
             Soup = soup,
             Format = Format,
-            UnitNote = "STL · millimetres",
-            AppliedScale = 1.0
+            UnitNote = asMetres ? "STL · metres (user override) · ×1000" : "STL · millimetres",
+            AppliedScale = scale
         };
     }
 }

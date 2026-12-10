@@ -1,4 +1,5 @@
 using System.Globalization;
+using Meshsmith.Core.Pipeline;
 
 namespace Meshsmith.App.Services;
 
@@ -46,6 +47,7 @@ public sealed class EtaEstimator
 
     private bool _started;
     private long _triangles;
+    private ConversionMode _mode = ConversionMode.Prismatic;
     private string? _stage;
     private DateTime _stageStarted;
     private double _fraction;
@@ -59,12 +61,13 @@ public sealed class EtaEstimator
 
     /// <summary>Begins a run. <paramref name="triangles"/> is the mesh size the priors scale with;
     /// zero means "not known", which falls back to the smallest measured run.</summary>
-    public void Start(DateTime now, long triangles)
+    public void Start(DateTime now, long triangles, ConversionMode mode = ConversionMode.Prismatic)
     {
         _ratios.Clear();
         _done.Clear();
         _started = true;
         _triangles = Math.Max(0, triangles);
+        _mode = mode;
         _stage = null;
         _stageStarted = now;
         _fraction = 0;
@@ -81,14 +84,14 @@ public sealed class EtaEstimator
 
         var key = stage.Trim().ToLowerInvariant();
 
-        // The faceted fallback is the only way `sewing` can report twice - ConversionPipeline emits
-        // `sewing 0.85` on the per-body rebuild and again on the faceted path. The stage restarted,
-        // so the countdown is allowed to grow once and says why. `reading` also emits twice
-        // (0.05 / 0.15); that is the decimation sub-step, not a restart.
+        // The faceted fallback is the only way `sewing` can report twice in Prismatic mode -
+        // ConversionPipeline emits `sewing 0.85` on the per-body rebuild and again on the faceted
+        // path. The stage restarted, so the countdown is allowed to grow once and says why.
+        // Freeform mode has no faceted fallback, so repeated sewing reports there are not re-bases.
         if (key == "sewing")
         {
             _sewingReports++;
-            if (_sewingReports > 1)
+            if (_sewingReports > 1 && _mode != ConversionMode.Freeform)
             {
                 _stage = key;
                 _stageStarted = now;
