@@ -1,3 +1,4 @@
+using System.Globalization;
 using Meshsmith.Core.Geometry;
 using Meshsmith.Core.Mesh;
 using Meshsmith.Core.Pipeline;
@@ -98,21 +99,24 @@ public static class MeshModeClassifier
 
         double doublyCurvedShare = (double)doublyCurved / Math.Max(1, smoothInterior);
 
-        // Decision: Freeform when doubly-curved smooth surface dominates OR it is a large open organic scan
+        // Decision: Freeform when doubly-curved smooth surface is significant (developable prismatic
+        // primitives — planes, cylinders, cones, washers — measure ~0.000) OR it is a large open organic scan.
         bool looksFreeform =
-            (smoothInterior >= 100 && doublyCurvedShare >= 0.18 && flatShare < 0.50) ||
-            (mesh.TriangleCount >= 5_000 && openRatio > 0.003 && flatShare < 0.35);
+            (smoothInterior >= 100 && doublyCurvedShare >= 0.10 && flatShare < 0.48) ||
+            (mesh.TriangleCount >= 5_000 && openRatio > 0.003 && flatShare < 0.45);
 
         if (looksFreeform)
         {
             return new Classification(
                 ConversionMode.Freeform, flatShare, doublyCurvedShare, openRatio,
-                $"Auto selected Freeform NURBS (doubly-curved={doublyCurvedShare * 100:0.0}%, flat={flatShare * 100:0.0}%, open={openRatio * 100:0.1}%)");
+                string.Create(CultureInfo.InvariantCulture,
+                    $"Auto selected Freeform NURBS (doubly-curved={doublyCurvedShare * 100:0.0}%, flat={flatShare * 100:0.0}%, open={openRatio * 100:0.0}%)"));
         }
 
         return new Classification(
             ConversionMode.Prismatic, flatShare, doublyCurvedShare, openRatio,
-            $"Auto selected Prismatic (flat={flatShare * 100:0.0}%, doubly-curved={doublyCurvedShare * 100:0.0}%)");
+            string.Create(CultureInfo.InvariantCulture,
+                $"Auto selected Prismatic (flat={flatShare * 100:0.0}%, doubly-curved={doublyCurvedShare * 100:0.0}%)"));
     }
 
     private static double CornerAngle(Vec3 e1, Vec3 e2)

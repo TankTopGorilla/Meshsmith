@@ -11,4 +11,12 @@
     <PackageReference Include="Occt.NET" Version="7.9.0" />
     <ProjectReference Include="../Meshsmith.Core/Meshsmith.Core.csproj" />
   </ItemGroup>
+  <Target Name="PublishOcctNatives" AfterTargets="Publish">
+    <ItemGroup>
+      <OcctPublish Include="$(OutDir)occt/**/*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(OcctPublish)"
+          DestinationFiles="@(OcctPublish->'$(PublishDir)occt\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+  </Target>
 </Project>
