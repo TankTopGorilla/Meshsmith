@@ -48,7 +48,8 @@ public partial class App : Application
 
         if (e.Args.Length >= 2 && e.Args[0] == "--shot")
         {
-            CaptureShot(e.Args.Length >= 3 ? e.Args[2] : null, e.Args[1]);
+            CaptureShot(e.Args.Length >= 3 ? e.Args[2] : null, e.Args[1],
+                        e.Args.Length >= 4 ? e.Args[3] : null);
             Shutdown();
             return;
         }
@@ -92,9 +93,10 @@ public partial class App : Application
 
     /// <summary>Renders the window off-screen and saves a PNG.
     /// Used by the plan's visual verification step:
-    ///   --shot out.png                 (empty shell)
-    ///   --shot out.png fixtures/cube_10.stl (loaded + converted)</summary>
-    private void CaptureShot(string? stlPath, string pngPath)
+    ///   --shot out.png                             (empty shell)
+    ///   --shot out.png fixtures/cube_10.stl        (loaded + converted)
+    ///   --shot out.png part.stl freeform           (explicit mode: prismatic|freeform|auto)</summary>
+    private void CaptureShot(string? stlPath, string pngPath, string? modeArg = null)
     {
         var window = new MainWindow
         {
@@ -109,6 +111,13 @@ public partial class App : Application
         window.Show();
 
         var viewModel = window.ViewModel;
+
+        if (string.Equals(modeArg, "freeform", StringComparison.OrdinalIgnoreCase))
+            viewModel.IsFreeformMode = true;
+        else if (string.Equals(modeArg, "auto", StringComparison.OrdinalIgnoreCase))
+            viewModel.IsAutoMode = true;
+        else if (string.Equals(modeArg, "prismatic", StringComparison.OrdinalIgnoreCase))
+            viewModel.IsPrismaticMode = true;
 
         if (stlPath is not null)
         {

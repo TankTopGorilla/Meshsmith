@@ -1,176 +1,191 @@
+<div align="center">
+
+<img src="icon/icon_raw.png" alt="Meshsmith Logo" width="196" />
+
 # Meshsmith
 
-An offline **STL → STEP / IGES** converter for mechanical parts. It reads a triangle mesh, finds the
-analytic surfaces inside it (planes, cylinders, cones, tori, spheres), trims and sews them into a
-solid, and writes an editable STEP AP214 or IGES 5.3 file.
+**Offline Mesh → Editable CAD (`STEP` / `IGES`) Converter for Mechanical Parts & 3D Scans**
 
-No network, no server, no account. The same input gives the same output, and every export is read back
-from disk and checked before the app calls it a success.
+[![Latest Release](https://img.shields.io/github/v/release/TankTopGorilla/Meshsmith?style=for-the-badge&color=0ea5e9&label=Release)](https://github.com/TankTopGorilla/Meshsmith/releases/latest)
+[![Platform](https://img.shields.io/badge/Windows-x64%20%C2%B7%20.NET%208-2563eb?style=for-the-badge&logo=windows)](https://github.com/TankTopGorilla/Meshsmith/releases/latest)
+[![Tests](https://img.shields.io/badge/Tests-450%20Passing-10b981?style=for-the-badge)](#build-from-source)
+[![Offline](https://img.shields.io/badge/100%25%20Offline-Zero%20Network-6366f1?style=for-the-badge)](#offline--verified-by-design)
+[![License](https://img.shields.io/badge/License-MIT%20%2B%20Commons%20Clause-475569?style=for-the-badge)](#license)
 
-![Meshsmith converting pin.stl: 274 triangles become a 4-face valid solid — 2 planes, 1 cylinder, 1 cone, in 0.52 s](docs/images/meshsmith-pin.png)
+<p>
+  <a href="https://github.com/TankTopGorilla/Meshsmith/releases/latest"><strong>⬇ Download Windows Release</strong></a>
+  &nbsp;·&nbsp;
+  <a href="#showcase">UI Showcase</a>
+  &nbsp;·&nbsp;
+  <a href="#features">Features</a>
+  &nbsp;·&nbsp;
+  <a href="#cli-usage">CLI Usage</a>
+  &nbsp;·&nbsp;
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
 
-## Status
+</div>
 
-- **0.1.6**, Windows desktop app (WPF, .NET 8) with a headless CLI and an isolated conversion worker. Full release history in [CHANGELOG.md](CHANGELOG.md).
-- **0.1.6 highlights (measured):**
-  - **Analytic delivery & seam quality:** region-junction boundary splitting, reflex-arc wrap repair, and actual 2D wire winding raised `Body11-1` delivered coverage `0.0 → 96.4 %` (`71` faces, valid solid) and lifted the 25-part corpus median to **`95.4 %`** (`23/25` valid, `0` crashes, `38.95 s → 27.69 s`).
-  - **Open analytic shells:** salvaged open shells now export honestly as STEP `SHELL_BASED_SURFACE_MODEL` verified by surface area (`OPEN SHELL` in the UI, `--strict-solid` in the CLI to require a closed solid), with automatic faceted fallback if STEP verification fails.
-  - **CAD extrusion & speed:** pre-stitched faceted shells (`FacetedBuilder.BuildShells`), coarse-fillet cross-section refit, and un-subdivided CAD wall recovery took a `1,000 mm` 45×45 aluminum sigma profile from **`52.2 s / 1.7 %` delivered** to **`5.8 s / 81.3 %` delivered** (`658` faces, `valid=True`, `artifact=verified`), and converted a `151 k`-triangle part (`Poşet Mandalı`) in `40.4 s` at **`83.8 %`** delivered (`valid=True`).
-  - **Crash fix:** `BRepLib.BuildCurves3d` before `ShapeUpgrade_UnifySameDomain` eliminated native `0xC0000005` crashes on split edges (`Body308-1`, `Body374-1`).
-- **Opens `.stl`, `.glb`, `.gltf` and `.fbx`** from the file dialog — glTF is metres by spec, so a
-  `0.01`-unit cube arrives as **10 mm / 1,000 mm³ exactly** (the unit actually applied is printed in the
-  report). FBX declares no usable unit (`UnitScaleFactor=1.0` whatever Blender's unit setting), so the
-  app **warns on every FBX read** rather than guessing. Draco/meshopt-compressed glTF and points/lines
-  fail with a named message instead of a stack trace.
-- `Meshsmith.Core` **223** tests, `Meshsmith.App` **160** tests (383 total, all green).
-- **R1.2**, measured through the CLI: IKI KATLI MONT P1 and Part 2 now export **2,024 faces** (was
-  2,784) as 8 solids at 96.8 % analytic coverage, `artifact=verified`; `pin.stl` is unchanged at
-  4 faces, valid.
-- **R1.3**, measured through the CLI: `clamp.stl` now exports **4,444 faces, `valid=True`,
-  `artifact=verified`, exit 0** (33.6 % coverage — every clamp body is faceted, so the face count is
-  the fallback's). The faceted body was never the problem: its exact 5,076-triangle shell is a valid
-  solid, and `ShapeUpgrade_UnifySameDomain` was turning it into an invalid one by merging a coplanar
-  jaw region that is not a disc. `SolidBuilder` now verifies the merge and repairs it with
-  `ShapeFix_Shell`, keeping the exact facets if that also fails.
-- **R3**, measured through the CLI: a synthetic **two-torus** part (2 bodies, 8,192 triangles) now
-  classifies **100.0 % as torus** with `faceted=0`, and exports **4 faces, 2 solids, `valid=True`,
-  `artifact=verified`** — exact volume 3,553.06 mm³. Tori are fitted *after* cone (a sphere fit
-  accepts a cylinder and a cone exactly, so trying it earlier drops `pin.stl` from 100 % to 32.5 %)
-  and the sphere fit carries a latitude guard, because two concentric circles are exactly a sphere.
-  No real part moved: `pin.stl` 4 faces / 100 %, `clamp.stl` 4,444 / 34.3 %,
-  `IKI KATLI MONT P1` 2,024 / 96.8 %, `IKI KATLI MONT` 7,266 / 99.2 %, `ATLAS` 935 / 64.7 %.
-- **R3, the honest half:** `clamp.stl`'s 3,372-triangle leftover is **not** a torus, not a sphere and
-  not a surface of revolution about *any* axis — the best of 2,000 candidate axes leaves a
-  meridional residual of 7.96 mm against a 0.012 mm tolerance (666×), and an unconstrained torus fit
-  over 500 axis starts bottoms out at 10.75 mm. Clamp's coverage half of the R1 gate is therefore
-  **not reachable** by adding primitives; it needs segmentation work, not a new surface.
-- **R2**, measured through the CLI: the leftover region now gets a **second chance** — the residual is
-  re-grown at 20°, refitted with exactly the rule the primary seeds use, and split 12/6/3 where the fit
-  still fails, behind a 16-triangle floor and a **monotone acceptance rule** (a piece is kept only if
-  its fit keeps at least as many triangles as the piece takes from analytic regions), so coverage
-  cannot fall. `ATLAS` **64.7 → 79.0 %** (935 faces, `valid=True`, `artifact=verified`, exit 0),
-  `clamp.stl` **34.3 → 55.4 %** (4,444 faces, `valid=True`, `artifact=verified`, exit 0), and the
-  in-repo witness `fixtures/clamp_body0.stl` **33.9 → 57.9 %**. Nothing else moved: `pin.stl` 4 faces /
-  100 %, `IKI KATLI MONT P1` 2,024 / 96.8 %, `IKI KATLI MONT` 7,266 / 99.2 %, the washer fixture
-  4 faces / 100 %, the 64×32 two-torus 100 %.
-- **R2, the honest half:** **the knob is not recognised by segmentation** — its classifier already
-  returns one 369,852-triangle region (96 % of the mesh), and the split ladder only turns that into
-  5,091 regions at **40.5 %** "coverage" (154,256 of the 156,522 gained triangles are planes), so it
-  needs a primitive-hypothesis segmenter, not a grower. The coarse two-torus fixtures are unchanged at
-  **33.3 %** (`24×12`, `48×24`) and **0 %** (`32×16`): `24×12` cannot fit at the pipeline tolerance for a
-  tessellation reason, and `48×24` loses a third of each body to a bogus `cone`.
-- **R4**, measured through the CLI: `knob.stl` (**386,266 triangles**, which previously died at the 900 s
-  timeout) now **converts — `exit 0`, `valid=True`, `artifact=verified`**, 1 solid, `faces=59,849`
-  (down from 386,266), volume 9575.456 mm³. Meshes above 200,000 triangles are reduced to 60,000 by
-  geometry3Sharp 1.0.324's quadric-error `Reducer` *before* classification (the fits have to see a
-  tessellation fine enough to resolve their surfaces — see R3's sagitta finding), then re-repaired so a
-  collapse boundary cannot hand the sewer an open shell. The reduction itself is measured at **1.08 s**
-  (R4 probe) and moves the surface by **0.228× the fit tolerance** — the measured "detail erased"
-  number, printed as `decim=`. Below the threshold the branch never fires, which is why every corpus
-  part, `clamp`, `pin` and all fixtures are byte-identical (the corpus table is unchanged).
-- **R4, the honest half:** the knob is now **convertible, not analytic** — `coverage=4.5 %`, because
-  the analytic sew failed (2,010 free edges) and the exact faceted solid was exported instead, at
-  decimated density. Also measured and **not** met: the 10-minute bound. `total=1159.83s`, of which
-  `sewing=938s` — re-sewing 60,000 facets is what makes the knob slow now, not recognition
-  (`recognising=20.90s`). The decimation itself is not the cost.
-- **R6, the answer we did not want: a better segmenter does not fix the knob.** A RANSAC-class
-  primitive-hypothesis segmenter was built and passes every synthetic check (100 % per primitive, a
-  two-primitive scene split exactly, 60 k triangles in 0.27 s) and ships behind `--segmenter ransac`
-  with `flood` still the default. On the real knob it raises coverage only **4.5 % → 6.6 %** while
-  making the exported solid **14.7× less accurate** against the source mesh (deviation 0.0058 →
-  0.0850 mm) at **+66 %** runtime. That is a net loss, so it is not wired in. The knurled grip's ~95 %
-  faceted mass is not a segmentation problem at this density — it needs a freeform/NURBS
-  reverse-engineering engine, which is a different product, not another phase.
-- **P10a**, measured through the CLI: `.glb`, `.gltf` and `.fbx` now open through one `IMeshReader`
-  registry that carries cancellation and byte progress from birth. glTF is metres by spec, so a
-  `0.01`-unit cube arrives as **10 mm / 1,000 mm³ exactly**, printed as `units="glTF · metres · ×1000"`;
-  TRIANGLES/STRIP/FAN, non-indexed primitives, nested transforms and instances all expand correctly;
-  Draco/meshopt glTF and points/lines fail with a **named** message instead of a stack trace. A
-  Blender FBX reads its 12 triangles and **warns every time** that `UnitScaleFactor=1.0` is not a
-  usable unit — the ambiguity is surfaced, never guessed. STL is untouched: all four fixtures keep
-  byte-identical STEP output (masked-timestamp SHA-256 equal before and after the refactor).
-- **P6**, measured: the ETA is keyed on **measured stage durations**, not the bar fraction — on Part 1
-  the fraction implies 27.7 s left at `sewing` when 82.5 s remain (3.0×), and 133× on the knob, so the
-  estimator re-fits on observed stages, smooths over the last three and allows exactly one labelled
-  re-baseline for the faceted fallback. Cancel now works **during the read** (token checked every
-  4,096 triangles ≈ 0.16 ms of parse), the log rotates to `meshsmith-app.1.log` instead of being
-  deleted, `Copy diagnostics` puts a real path on the clipboard with no dialog, and a test reads the
-  shipped assemblies' metadata and fails the build if any of them ever references `System.Net`.
+---
 
-## Requirements
+**Meshsmith** turns triangle meshes (**`.stl` · `.obj` · `.ply` · `.glb` · `.gltf` · `.fbx`**) into clean, editable **STEP AP214** and **IGES 5.3** B-Rep geometry ready for SolidWorks, Fusion, FreeCAD, Inventor, or NX.
 
-- Windows 10 or 11, 64-bit
-- .NET 8 Desktop Runtime (the app is framework-dependent)
+- **Prismatic CAD parts** → fits exact analytic surfaces (**planes, cylinders, cones, tori, spheres**), trims and sews them into watertight solids.
+- **3D scans & organic shapes** → cleans, quad-remeshes, and fits fold-free **C¹ bicubic NURBS** patches with automatic thin-wall solidification.
+- **Zero cloud, zero account, zero telemetry** — deterministic local processing with mandatory disk read-back verification on every export.
 
-## Build
+---
+
+## Showcase
+
+### Freeform NURBS Auto-Surfacing — 3D-Scanned Automotive Bumper
+> `S13_Custom_Bumper.stl` (`40,376` triangles) → **`882` bicubic NURBS faces**, **`1` valid watertight solid**, **`0.123 mm` median deviation**, automatic `3.00 mm` thin-wall solidification, STEP verified in **`11.32 s`**.
+
+![Meshsmith Freeform NURBS surfacing S13_Custom_Bumper.stl into 882 bicubic NURBS faces and 1 valid solid in 11.32 seconds](docs/images/meshsmith-freeform-bumper.png)
+
+### Prismatic Analytic CAD — Multi-Primitive Mechanical Part
+> `test_tube_stand.stl` (`5,188` triangles) → exact **20 planes, 18 cylinders, 8 cones** recognized with CAD boundary edges overlaid, **`1` valid watertight solid**, **`0.0205 mm` max deviation** in **`3.56 s`**.
+
+![Meshsmith Prismatic analytic CAD conversion of test_tube_stand.stl recognizing planes, cylinders, and cones into a valid solid in 3.56 seconds](docs/images/meshsmith-prismatic-stand.png)
+
+---
+
+## Features
+
+| Capability | Details |
+| :--- | :--- |
+| **Dual Surfacing Engine** | Switch between **`Prismatic`** (analytic CAD primitives), **`Freeform`** (packed bicubic NURBS), or **`Auto`** (curvature & analytic pre-check auto-detection). |
+| **Analytic Primitive Fitting** | Recognizes **planes, cylinders, cones, tori, and spheres**, splits region-junction boundaries cleanly, and falls back honestly to verified `SHELL_BASED_SURFACE_MODEL` open shells or exact faceted solids when a seam cannot close. |
+| **Freeform NURBS Auto-Surfacing** | Built-in scan cleaning, bilateral denoising, offline deterministic **Instant Meshes** quad remeshing, Catmull-Clark shrinkwrap, fold-free C¹ bicubic NURBS packing, multi-body handling, PCA axis alignment, and collision-free thin-wall solidification (`--thicken`). |
+| **6 Mesh Input Formats** | Opens **`.stl`**, **`.obj`**, **`.ply`** (ASCII & binary), **`.glb`**, **`.gltf`**, and **`.fbx`** with explicit unit handling (`Auto`, `mm`, `m`). glTF metres (`×1000`) are applied automatically; ambiguous FBX units surface an explicit warning rather than guessing. |
+| **Interactive 3D CAD Viewport** | Color-coded surface legend & mix bar, **Before / After** source mesh comparison toggle, **CAD boundary edges** overlay, turntable orbit, ViewCube, and worker-isolated binary preview loading (`part-preview.bin`). |
+| **Crash-Isolated Architecture** | All OCCT & remeshing work runs in an isolated `Meshsmith.Worker` child process over IPC with live stage ETA, child CPU beats, mid-read cancellation, and one-click diagnostic bundles (`%TEMP%\meshsmith-diag-*.zip`). |
+| **Headless CLI** | Full automation & batch scripting via `Meshsmith.Cli.exe` with deterministic `InvariantCulture` output and explicit exit codes. |
+
+---
+
+## Quick Download & Install
+
+1. Download **`Meshsmith-0.2.0-win-x64.zip`** from the [**Latest Release**](https://github.com/TankTopGorilla/Meshsmith/releases/latest).
+2. Extract anywhere and run **`Meshsmith.App.exe`**.
+3. Drop any `.stl`, `.obj`, `.ply`, `.glb`, `.gltf`, or `.fbx` file onto the window and click **Convert** (`F5`).
+
+### Requirements
+- **Windows 10 or 11 (64-bit)**
+- [**.NET 8 Desktop Runtime (x64)**](https://dotnet.microsoft.com/download/dotnet/8.0) — the app is framework-dependent; OCCT 7.9.0, Assimp, and the Instant Meshes quad remesher are bundled inside the zip.
+
+---
+
+## How It Works
+
+```text
+  Input Mesh (.stl / .obj / .ply / .glb / .gltf / .fbx)
+                         │
+            ┌────────────┴────────────┐
+            ▼                         ▼
+     PRISMATIC MODE             FREEFORM MODE
+  1. Weld & repair mesh       1. Scan clean, denoise & fill pinholes
+  2. Segment & fit analytic   2. Offline quad remesh (Instant Meshes)
+     planes/cyls/cones/       3. Catmull-Clark shrinkwrap & C1 bicubic
+     tori/spheres                NURBS patch packing
+  3. Trim & sew B-Rep         4. Thin-wall solidification / multi-body
+     solid (or honest open       B-Rep assembly
+     shell / faceted solid)
+            └────────────┬────────────┘
+                         ▼
+       Export STEP AP214 (+ optional IGES 5.3)
+                         │
+                         ▼
+     Mandatory Disk Read-Back & Artifact Verification
+   (face count · volume · watertightness · surface deviation)
+```
+
+---
+
+## CLI Usage
 
 ```bash
-dotnet build Meshsmith.slnx
-dotnet test
+# Analytic mechanical part (default prismatic mode)
+Meshsmith.Cli.exe convert part.stl -o part.step
+
+# 3D scan / organic bumper -> bicubic NURBS STEP (skip IGES)
+Meshsmith.Cli.exe convert scan.stl --mode freeform --detail medium --no-iges -o scan.step
+
+# Auto-detect mode with wall thickening for an open scan
+Meshsmith.Cli.exe convert open_scan.obj --mode auto --thicken 3.0 --align -o solid.step
+
+# Require a watertight solid (refuse open shells) and override units
+Meshsmith.Cli.exe convert part.ply --strict-solid --units mm -o part.step
+
+# Inspect an exported STEP or IGES file
+Meshsmith.Cli.exe probe part.step
 ```
 
-Run the app: `src/Meshsmith.App/bin/Debug/net8.0-windows/Meshsmith.App.exe`
-Run the CLI: `src/Meshsmith.Cli/bin/Debug/net8.0-windows7.0/Meshsmith.Cli.exe convert part.stl -o part.step`
+Key flags: `--mode prismatic|freeform|auto`, `--detail coarse|medium|fine`, `--thicken <mm>`, `--align`, `--units auto|mm|m`, `--tolerance <mm>`, `--no-iges`, `--strict-solid`, `--segmenter flood|ransac`, `--decimate`, `--quiet`.
 
-The OCCT native payload is copied next to the executables by the build; nothing else needs installing.
+---
 
-## How it works
+## Offline & Verified by Design
 
-1. **Read and weld** the STL into a shared-vertex mesh, then repair it (degenerate triangles, exact
-   duplicate faces, winding, holes on manifold surfaces). Every change is counted and reported.
-2. **Classify** the mesh into regions and fit a primitive to each (plane, cylinder, cone, torus,
-   sphere).
-3. **Build** trimmed OCCT faces for the regions and **sew** them into a solid. If the analytic body does
-   not close, the exact faceted solid is exported instead and the reason is reported.
-4. **Write** STEP and IGES, then **read the file back** and compare face count, volume and validity.
-   The checked file decides whether the conversion succeeded.
-5. On any failure, write a diagnostic bundle (`%TEMP%\meshsmith-diag-*.zip`: error text, model, log
-   tail) and show it on the error card.
+- **Zero network code:** An automated test inspects the compiled assemblies' metadata and fails the build if any shipped binary ever references `System.Net`.
+- **No silent bad exports:** Every STEP file is read back from disk via OCCT and checked against the in-memory B-Rep (face count, solid count, volume/area, and validity) before Meshsmith reports success.
+- **Deterministic output:** Same input and settings produce repeatable results without cloud services or GPU dependencies.
 
-The conversion runs in a separate worker process, so an OCCT crash cannot take the window down.
+---
 
-## Project layout
+## Build from Source
 
-```
-src/Meshsmith.Core     mesh, fitting, B-Rep building, exporters, verification
-src/Meshsmith.App      WPF shell, view models, services
-src/Meshsmith.Worker   the child process that owns the pipeline
-src/Meshsmith.Cli      headless conversion
-tests/                 Core and App test suites
-fixtures/              small STL fixtures used by the tests
-tools/                 corpus runner and other development scripts
-HANDBOOK.md            engineering notes: pipeline, lessons, measurements
+```bash
+# Build solution (Debug or Release)
+dotnet build Meshsmith.slnx -c Release
+
+# Run full test suite (450 tests: 263 Core + 187 App)
+dotnet test Meshsmith.slnx -c Release
+
+# Publish self-contained folder (includes Worker, OCCT 7.9.0 natives, and quadremesh)
+dotnet publish src/Meshsmith.App/Meshsmith.App.csproj -c Release -o dist/Meshsmith
 ```
 
-## Known limits
+### Project Layout
 
-- The STL is read before the busy state appears; cancelling during that read is not possible yet.
-- A part that needs the faceted fallback produces a large STEP (one face per triangle) and its surfaces
-  are not editable as cylinders.
-- Models above ~100k triangles are outside the tested envelope (they work, but slowly and with a large
-  memory footprint).
-- One conversion at a time; STEP AP214 and IGES 5.3 only.
+```text
+src/Meshsmith.Core      mesh readers, repair, analytic fitting, Freeform NURBS engine, B-Rep & verification
+src/Meshsmith.App       WPF dark CAD desktop shell, HelixToolkit 3D viewport, view models, IPC client
+src/Meshsmith.Worker    isolated child process that runs OCCT and quad remeshing safely out-of-process
+src/Meshsmith.Cli       headless CLI converter and STEP/IGES probe
+native/quadremesh       offline headless Instant Meshes quad remesher (C++ source + win-x64 static binary)
+tests/                  Meshsmith.Core.Tests (263) + Meshsmith.App.Tests (187)
+fixtures/               unit & regression test meshes
+tools/                  corpus benchmark runner and evaluation scripts
+```
 
-## Third-party
+---
 
-- [OCCT](https://dev.opencascade.org/) via [Occt.NET](https://www.nuget.org/packages/Occt.NET) — LGPL 2.1
-  with exception; shipped as separate native libraries.
-- [HelixToolkit.Wpf](https://github.com/helix-toolkit/helix-toolkit) — MIT.
+## Known Limits
+
+- **Very dense meshes (`> 200k` triangles in Prismatic mode):** Automatically quadric-decimated to `60k` triangles before analytic classification to stay within bounded memory/time.
+- **Broken / non-manifold meshes:** Severe input defects (self-intersections, non-manifold edges) are surfaced honestly as input defects rather than silently exporting invalid solids.
+- **Single conversion at a time:** One active job per app window; exports STEP AP214 and IGES 5.3.
+
+---
+
+## Third-Party Components
+
+- [**Open CASCADE Technology (OCCT) 7.9.0**](https://dev.opencascade.org/) via [**Occt.NET**](https://www.nuget.org/packages/Occt.NET) — LGPL 2.1 with OCCT exception (shipped as separate unmodified native DLLs).
+- [**Instant Meshes**](https://github.com/wjakob/instant-meshes) — BSD 3-Clause (static headless CLI in `quadremesh/meshsmith-quadremesh.exe`).
+- [**HelixToolkit.Wpf 3.1.2**](https://github.com/helix-toolkit/helix-toolkit) — MIT.
+- [**geometry3Sharp 1.0.324**](https://github.com/gradientspace/geometry3Sharp) — Boost Software License 1.0.
+- [**SharpGLTF.Core 1.0.7**](https://github.com/vpenades/SharpGLTF) — MIT.
+- [**AssimpNet 4.1.0**](https://github.com/assimp/assimp-net) (MIT) & [**Open Asset Import Library (assimp)**](https://github.com/assimp/assimp) (BSD 3-Clause).
+
+Full notices and licence texts are shipped in `THIRD-PARTY-NOTICES.txt` and `licenses/` inside every release package.
+
+---
 
 ## License
 
-**Source-available, free to use — not free to sell.** MIT, plus the
-[Commons Clause](https://commonsclause.com/) condition:
+**Source-available, free to use — not free to sell.** MIT plus the [**Commons Clause**](https://commonsclause.com/) condition (see [LICENSE](LICENSE)):
 
-- ✅ **Use it for anything, including commercial work.** Run it in your shop, in your company, on
-  client parts, in your own products; modify it for your own use.
-- ✅ **Share it**, with the licence attached.
-- ❌ **Don't sell it** — not the app, not a bundle containing it, and not a paid service whose value
-  derives substantially from Meshsmith itself.
-
-That last line is the whole point: this is a tool for people who make things, not a product for
-someone else to resell. It is *source-available*, not OSI "open source" — the phrase means exactly this
-kind of restriction.
-
-Third-party components keep their own licences (OCCT is LGPL 2.1 with exception; HelixToolkit is MIT)
-and are not covered by the above.
+- ✅ **Use it for anything, including commercial work** — run it in your shop, company, on client parts, or modify it for your own use.
+- ✅ **Share it** with the licence attached.
+- ❌ **Don't sell it** — not the app, not a bundle containing it, and not a paid service whose value derives substantially from Meshsmith itself.

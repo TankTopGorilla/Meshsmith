@@ -4,6 +4,38 @@ All notable changes to Meshsmith are documented in this file. Every benchmark an
 
 ---
 
+## [0.2.0] - 2026-12-12
+
+### Freeform NURBS Auto-Surfacing (3D Scans & Organic Geometry)
+- **Full offline Freeform NURBS pipeline:** Meshsmith now converts organic shapes and 3D scans (such as automotive bumpers and thin-walled shells) into editable bicubic NURBS STEP/IGES bodies — completely offline and deterministically:
+  - **Scan cleaning & diagnostics (`ScanCleaner`, `SpatialSurfaceIndex`, `ThinWallDetector`):** bilateral denoising, isolated/small component cleanup, pinhole filling, thin-wall detection, and optional canonical PCA alignment (`--align`).
+  - **Offline deterministic quad remesher (`native/quadremesh/meshsmith-quadremesh.exe`):** static MSVC x64 headless Instant Meshes build (BSD 3-Clause, zero external DLL dependencies) paired with `QuadTopologySanitizer` and per-component quad orientation.
+  - **Catmull-Clark shrinkwrap & bicubic NURBS fitting (`CageShrinkwrapFitter`, `CatmullClarkBezierEvaluator`, `PatchPacker`, `SubdToNurbsBuilder`, `FreeformBrepAssembler`):** packs quad strips into fold-free C¹ bicubic B-spline patches and assembles valid OCCT B-Rep shells/solids.
+  - **Collision-free thin-wall solidification (`CageSolidifier`):** detects thin-walled closed scans and solidifies the remeshed outer skin onto the real inner wall (or thickens open scans with `--thicken <mm>`) for SolidWorks-clean boolean operations.
+  - **Multi-body freeform & `Auto` mode:** handles multi-component freeform meshes independently and adds `Auto` surfacing mode (`MeshModeClassifier`) with analytic pre-checks to automatically pick between Prismatic and Freeform NURBS.
+  - **Measured on `S13_Custom_Bumper.stl` (`40,376` triangles, `1703 × 400 × 602 mm`):** **`882` bicubic NURBS faces, `1` valid closed solid, `100.0%` delivered (`0` faceted), median deviation `0.123 mm` (p95 `1.499 mm`), `3.00 mm` thin-wall solidified, `artifact=verified` in `11.32 s`** (UI) / `12.86 s` (CLI).
+
+### New Input Formats
+- **Added `.obj` (`ObjMeshReader`) and `.ply` (`PlyMeshReader` — ASCII & binary little/big endian)** alongside `.stl`, `.glb`, `.gltf`, and `.fbx` through the unified `IMeshReader` registry.
+
+### Desktop UI & Viewport Overhaul
+- **Surfacing Mode controls:** `Prismatic` / `Freeform` / `Auto` mode selector in the Source panel with Freeform detail presets (`Coarse` / `Medium` / `Fine`), `Thicken open · mm`, `Auto-align scan axes (PCA)`, and pre-run analytic tolerance override.
+- **Before / After & CAD Boundary Edges:** new floating viewport toolbar toggles to compare the original source mesh against the converted B-Rep solid and overlay CAD boundary edges.
+- **Worker-isolated preview (`part-preview.bin`) & cancellable LOD probe:** large scans load asynchronously with cancellation support and never require in-process OCCT tessellation on the UI thread.
+- **Expanded Surface Legend & Inspector:** added Torus, Sphere, and NURBS entries to the Surface Legend, Surface Mix bar, and preview colors; added input unit selector (`Auto` / `mm` / `m`), optional IGES export toggle, child-process CPU activity beats, warning text wrapping, and rich NURBS/wall-thickness Inspector metrics.
+
+### CLI & Pipeline Hardening
+- **Strict CLI parsing & new flags:** added `--mode prismatic|freeform|auto`, `--units auto|mm|m`, `--no-iges`, `--detail coarse|medium|fine`, `--target-quads`, `--crease`, `--hard-crease`, `--fill-holes`, `--denoise`, `--thicken`, `--align`, `--no-repair`, `--no-verify`, and `--tolerance`; enforced `InvariantCulture` formatting and automatic temp-directory cleanup.
+- **Stability & IPC fixes:** resolved pipeline, IPC, settings persistence, reader, and diagnostic bundle edge cases; published OCCT natives alongside the CLI target.
+
+### Tests & Verification
+- `Meshsmith.Core.Tests`: **263/263** passing (up from 223 in `0.1.6`)
+- `Meshsmith.App.Tests`: **187/187** passing (up from 160 in `0.1.6`)
+- Total: **450/450** passing (`0` failures).
+- Published package `Meshsmith-0.2.0-win-x64.zip` (`169,703,135` bytes, `SHA-256: E10FB28273F881999D8926723038C75E503EF3D90DB1A55B143501203B3CEFEE`) verified from a clean zip extraction (`--selftest` + WPF/Worker `--shot`).
+
+---
+
 ## [0.1.6] - 2026-11-28
 
 ### Analytic Surface Delivery & B-Rep Seam Quality
