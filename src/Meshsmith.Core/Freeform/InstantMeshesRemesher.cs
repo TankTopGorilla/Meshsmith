@@ -47,7 +47,8 @@ public sealed class InstantMeshesRemesher : IQuadRemesher
             var args = new List<string>
             {
                 "-o", outObj,
-                "-f", imFaces.ToString(CultureInfo.InvariantCulture)
+                "-f", imFaces.ToString(CultureInfo.InvariantCulture),
+                "-S", Math.Clamp(options.SmoothIterations, 0, 16).ToString(CultureInfo.InvariantCulture)
             };
             if (options.Deterministic) args.Add("-d");
             if (options.CreaseAngleDeg > 0 && options.CreaseAngleDeg < 180)

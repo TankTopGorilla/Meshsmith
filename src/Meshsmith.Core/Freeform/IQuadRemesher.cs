@@ -9,7 +9,8 @@ public sealed record QuadRemeshOptions(
     bool AlignToBoundaries = true,
     bool Intrinsic = false,
     bool Deterministic = true,
-    int TimeoutSeconds = 180);
+    int TimeoutSeconds = 180,
+    int SmoothIterations = 6);
 
 /// <summary>Abstraction for offline triangle-to-quad remeshing engines.</summary>
 public interface IQuadRemesher
