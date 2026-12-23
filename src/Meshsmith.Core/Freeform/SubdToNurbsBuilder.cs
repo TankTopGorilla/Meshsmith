@@ -229,8 +229,8 @@ public static class SubdToNurbsBuilder
 
     /// <summary>
     /// Refines strictly interior B-spline control poles toward <paramref name="targetIndex"/> using
-    /// damped basis-weighted updates while keeping ALL outer boundary poles (and outer C1 cross-tangent
-    /// rings on multi-span patches) 100% locked. Verifies zero normal folds before committing.
+    /// damped basis-weighted updates while keeping ALL outer boundary poles and outer C1/G1 cross-tangent
+    /// rings 100% locked. Verifies zero normal folds before committing.
     /// </summary>
     private static bool RefitInteriorPoles(
         Geom_BSplineSurface surf,
@@ -241,19 +241,19 @@ public static class SubdToNurbsBuilder
     {
         int nu = surf.NbUPoles;
         int nv = surf.NbVPoles;
-        if (nu < 4 || nv < 4) return false;
+        if (nu < 5 || nv < 5) return false;
 
-        // Lock outer C0 boundary ALWAYS; on multi-span directions (nPoles >= 5), ALSO lock outer C1 tangent ring!
-        int uLo = nu >= 5 ? 3 : 2;
-        int uHi = nu >= 5 ? nu - 2 : nu - 1;
-        int vLo = nv >= 5 ? 3 : 2;
-        int vHi = nv >= 5 ? nv - 2 : nv - 1;
+        // Unconditionally lock outer C0 boundary (1, nu / 1, nv) AND outer G1/C1 cross-tangent ring
+        // (2, nu-1 / 2, nv-1) so interior refitting never breaks cross-boundary tangency.
+        int uLo = 3;
+        int uHi = nu - 2;
+        int vLo = 3;
+        int vHi = nv - 2;
         if (uLo > uHi || vLo > vHi) return false;
 
-        bool isSingleSpanBoundary = (nu == 4 || nv == 4);
-        double lambda = isSingleSpanBoundary ? 0.55 : 0.15;
-        double alpha = isSingleSpanBoundary ? 0.55 : 0.75;
-        int iterations = isSingleSpanBoundary ? 2 : 3;
+        const double lambda = 0.15;
+        const double alpha = 0.75;
+        const int iterations = 3;
 
         var flatU = BuildFlatKnots(surf, isU: true);
         var flatV = BuildFlatKnots(surf, isU: false);
@@ -271,7 +271,7 @@ public static class SubdToNurbsBuilder
             spanCnt++;
         }
         double avgPoleSpacing = spanCnt > 0 ? spanLenSum / spanCnt : 10.0;
-        double maxTotalShift = Math.Max(avgPoleSpacing * (isSingleSpanBoundary ? 0.25 : 0.45), 0.1);
+        double maxTotalShift = Math.Max(avgPoleSpacing * 0.45, 0.1);
         if (maxShiftCapMm.HasValue)
             maxTotalShift = Math.Min(maxTotalShift, maxShiftCapMm.Value);
         double maxSampleResidual = Math.Max(avgPoleSpacing * 1.5, 5.0);
@@ -393,7 +393,7 @@ public static class SubdToNurbsBuilder
         return true;
     }
 
-    private static bool SurfaceHasNormalFold(Geom_BSplineSurface surf, int m, int n)
+    internal static bool SurfaceHasNormalFold(Geom_BSplineSurface surf, int m, int n)
     {
         int su = Math.Min(m * 2, 64);
         int sv = Math.Min(n * 2, 64);
@@ -419,7 +419,7 @@ public static class SubdToNurbsBuilder
         return false;
     }
 
-    private static double[] BuildFlatKnots(Geom_BSplineSurface surf, bool isU)
+    internal static double[] BuildFlatKnots(Geom_BSplineSurface surf, bool isU)
     {
         int nK = isU ? surf.NbUKnots : surf.NbVKnots;
         var list = new List<double>(nK + 8);
@@ -432,7 +432,7 @@ public static class SubdToNurbsBuilder
         return list.ToArray();
     }
 
-    private static int FindSpan(int nPoles, int p, double u, double[] flatKnots)
+    internal static int FindSpan(int nPoles, int p, double u, double[] flatKnots)
     {
         int n = nPoles - 1;
         if (u >= flatKnots[n + 1]) return n;
@@ -447,7 +447,7 @@ public static class SubdToNurbsBuilder
         return mid;
     }
 
-    private static double[] BasisFuns(int span, double u, int p, double[] U)
+    internal static double[] BasisFuns(int span, double u, int p, double[] U)
     {
         var N = new double[p + 1];
         var left = new double[p + 1];
@@ -470,7 +470,7 @@ public static class SubdToNurbsBuilder
         return N;
     }
 
-    private static TopoDS_Wire BuildSplitRectangularWire(
+    internal static TopoDS_Wire BuildSplitRectangularWire(
         QuadMesh qm, int[] quadToPatch, PackedPatch patch, Geom_BSplineSurface surf)
     {
         int m = patch.M, n = patch.N;

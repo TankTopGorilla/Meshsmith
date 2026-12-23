@@ -1,0 +1,580 @@
+using Meshsmith.Core.Geometry;
+using Occt;
+
+namespace Meshsmith.Core.Freeform;
+
+/// <summary>
+/// Hybrid analytic plane promoter for freeform B-Rep face collections:
+/// identifies B-spline faces bounded exclusively by sharp creases (dihedral &gt;= 28°) or open
+/// boundaries so smooth curved G¹ panels are never broken, fits a least-squares plane to all
+/// B-spline poles, verifies tight pole and 3D boundary curve planarity, projects boundary edges
+/// cleanly onto an exact <see cref="Geom_Plane"/>, and replaces the face only if BRepCheck and
+/// area agreement (&lt;= 0.5%) succeed.
+/// </summary>
+public static class PlanarPatchPromoter
+{
+    private const double SharpCreaseCutoffDeg = 28.0;
+    private const double MaxBoundaryCurveDistMm = 4e-4;
+    private const double MaxAreaDeltaRatio = 0.005;
+
+    public static (List<TopoDS_Face> Faces, int PromotedCount) TryPromotePlanarFaces(
+        IReadOnlyList<TopoDS_Face> faces,
+        double planarityTolMm = 0.08,
+        double minAreaMm2 = 150.0)
+    {
+        ArgumentNullException.ThrowIfNull(faces);
+
+        int count = faces.Count;
+        var result = new List<TopoDS_Face>(count);
+        if (count == 0) return (result, 0);
+
+        // 1. Pre-sew to identify faces sharing any smooth seam (< 28 deg dihedral).
+        //    Never use TopoDS_Face/TopoDS_Edge as C# Dictionary keys; use TopExp maps only.
+        var hasSmoothSeam = DetectFacesWithSmoothSeams(faces);
+
+        int promoted = 0;
+        for (int i = 0; i < count; i++)
+        {
+            var origFace = faces[i];
+            if (!hasSmoothSeam[i] && TryPromoteSingleFace(origFace, planarityTolMm, minAreaMm2, out var planeFace))
+            {
+                result.Add(planeFace);
+                promoted++;
+            }
+            else
+            {
+                result.Add(origFace);
+            }
+        }
+
+        return (result, promoted);
+    }
+
+    private static bool[] DetectFacesWithSmoothSeams(IReadOnlyList<TopoDS_Face> faces)
+    {
+        int count = faces.Count;
+        var hasSmooth = new bool[count];
+        if (count <= 1) return hasSmooth;
+
+        try
+        {
+            var sewer = new BRepBuilderAPI_Sewing(1e-3);
+            for (int i = 0; i < count; i++) sewer.Add(faces[i]);
+            sewer.Perform();
+            var sewed = sewer.SewedShape;
+
+            TopExp.MapShapes(sewed, TopAbs_ShapeEnum.TopAbs_FACE, out var sewnFaceMap);
+            int sewnCount = sewnFaceMap.Extent;
+            var sewnToInput = new int[sewnCount + 1];
+            Array.Fill(sewnToInput, -1);
+
+            for (int i = 0; i < count; i++)
+            {
+                int sIdx = 0;
+                if (sewer.IsModified(faces[i]))
+                    sIdx = sewnFaceMap.FindIndex(sewer.Modified(faces[i]));
+                if (sIdx == 0)
+                    sIdx = sewnFaceMap.FindIndex(faces[i]);
+                if (sIdx > 0 && sIdx <= sewnCount)
+                    sewnToInput[sIdx] = i;
+            }
+
+            TopExp.MapShapesAndAncestors(sewed, TopAbs_ShapeEnum.TopAbs_EDGE, TopAbs_ShapeEnum.TopAbs_FACE, out var edgeFaces);
+            for (int ei = 1; ei <= edgeFaces.Size; ei++)
+            {
+                var edge = (TopoDS_Edge)edgeFaces.FindKey(ei);
+                if (BRep_Tool.Degenerated(edge)) continue;
+
+                var adj = edgeFaces.FindFromIndex(ei);
+                if (adj.Size != 2) continue;
+
+                var f1 = (TopoDS_Face)adj.First;
+                var f2 = (TopoDS_Face)adj.Last;
+                if (f1.IsSame(f2)) continue;
+
+                bool measured = FreeformQualityAuditor.TryMeasureEdgeDihedralDeg(edge, f1, f2, out _, out double minDeg);
+                if (!measured || minDeg < SharpCreaseCutoffDeg)
+                {
+                    int idx1 = sewnFaceMap.FindIndex(f1);
+                    int idx2 = sewnFaceMap.FindIndex(f2);
+                    if (idx1 > 0 && sewnToInput[idx1] >= 0) hasSmooth[sewnToInput[idx1]] = true;
+                    if (idx2 > 0 && sewnToInput[idx2] >= 0) hasSmooth[sewnToInput[idx2]] = true;
+                }
+            }
+
+            GC.KeepAlive(sewer);
+        }
+        catch
+        {
+            // Conservative fallback: if pre-sewing fails, skip promotion rather than risking broken tangency.
+            Array.Fill(hasSmooth, true);
+        }
+
+        return hasSmooth;
+    }
+
+    private static bool TryPromoteSingleFace(
+        TopoDS_Face face,
+        double planarityTolMm,
+        double minAreaMm2,
+        out TopoDS_Face planeFace)
+    {
+        planeFace = null!;
+        try
+        {
+            var adapt = new BRepAdaptor_Surface(face, true);
+            if (adapt.Type != GeomAbs_SurfaceType.GeomAbs_BSplineSurface)
+                return false;
+
+            // Use 3-arg SurfaceProperties overload (2-arg returns perimeter in Occt.NET 7.9.0!).
+            BRepGProp.SurfaceProperties(face, out var origProps, 1e-6);
+            double origArea = Math.Abs(origProps.Mass);
+            if (!double.IsFinite(origArea) || origArea < minAreaMm2)
+                return false;
+
+            var bs = adapt.BSpline; // Property in Occt.NET 7.9.0
+            var trsf = adapt.Trsf;
+            int nu = bs.NbUPoles, nv = bs.NbVPoles;
+            var poles = new List<Vec3>(nu * nv);
+            for (int r = 1; r <= nu; r++)
+            for (int c = 1; c <= nv; c++)
+                poles.Add(Vec3.From(bs.Pole(r, c).Transformed(trsf)));
+
+            if (!TryFitPlanePca(poles, out var origin, out var normal))
+                return false;
+
+            // Orient fitted plane normal to match the original face's outward normal.
+            double uMid = 0.5 * (adapt.FirstUParameter + adapt.LastUParameter);
+            double vMid = 0.5 * (adapt.FirstVParameter + adapt.LastVParameter);
+            adapt.D1(uMid, vMid, out _, out var du, out var dv);
+            var faceN = Vec3.Cross(new Vec3(du.X, du.Y, du.Z), new Vec3(dv.X, dv.Y, dv.Z));
+            if (faceN.Length < 1e-12) return false;
+            faceN = faceN.Normalized();
+            if (face.Orientation == TopAbs_Orientation.TopAbs_REVERSED) faceN = -faceN;
+            if (Vec3.Dot(normal, faceN) < 0) normal = -normal;
+
+            // Verify pole planarity.
+            double maxPoleDist = MaxPlaneDistance(poles, origin, normal);
+            if (maxPoleDist > planarityTolMm) return false;
+
+            // Collect wires and sample 3D boundary curves to verify <= 4e-4 mm planarity.
+            var origWires = new List<TopoDS_Wire>();
+            var wEx = new TopExp_Explorer(face, TopAbs_ShapeEnum.TopAbs_WIRE);
+            while (wEx.More)
+            {
+                origWires.Add((TopoDS_Wire)wEx.Current);
+                wEx.Next();
+            }
+            if (origWires.Count == 0) return false;
+
+            double minBndSigned = double.MaxValue;
+            double maxBndSigned = double.MinValue;
+            int bndSamples = 0;
+            foreach (var wire in origWires)
+            {
+                var we = new BRepTools_WireExplorer(wire, face);
+                while (we.More)
+                {
+                    var edge = we.Current;
+                    if (!BRep_Tool.Degenerated(edge))
+                    {
+                        var c3d = new BRepAdaptor_Curve(edge);
+                        double t0 = c3d.FirstParameter, t1 = c3d.LastParameter;
+                        if (!double.IsFinite(t0) || !double.IsFinite(t1) || Math.Abs(t1 - t0) < 1e-12)
+                            return false;
+                        for (int s = 0; s <= 16; s++)
+                        {
+                            double t = t0 + (t1 - t0) * s / 16.0;
+                            double sd = Vec3.Dot(Vec3.From(c3d.Value(t)) - origin, normal);
+                            if (sd < minBndSigned) minBndSigned = sd;
+                            if (sd > maxBndSigned) maxBndSigned = sd;
+                            bndSamples++;
+                        }
+                    }
+                    we.Next();
+                }
+            }
+            if (bndSamples == 0) return false;
+
+            double maxBndDist = Math.Max(Math.Abs(minBndSigned), Math.Abs(maxBndSigned));
+            if (maxBndDist > MaxBoundaryCurveDistMm)
+            {
+                // If boundary curves are planar to within tolerance around a slight constant offset,
+                // shift plane origin along normal as long as all poles still satisfy planarityTolMm.
+                double halfRange = 0.5 * (maxBndSigned - minBndSigned);
+                if (halfRange > MaxBoundaryCurveDistMm) return false;
+                double shift = 0.5 * (maxBndSigned + minBndSigned);
+                var shiftedOrigin = origin + normal * shift;
+                if (MaxPlaneDistance(poles, shiftedOrigin, normal) > planarityTolMm)
+                    return false;
+                origin = shiftedOrigin;
+            }
+
+            // Build exact Geom_Plane with right-handed orthonormal basis (uAxis, vAxis, normal).
+            var helper = Math.Abs(normal.Z) < 0.9 ? new Vec3(0, 0, 1) : new Vec3(1, 0, 0);
+            var uAxis = Vec3.Cross(helper, normal).Normalized();
+            var vAxis = Vec3.Cross(normal, uAxis).Normalized();
+            var plane = new Geom_Plane(new gp_Ax3(
+                origin.ToPnt(),
+                new gp_Dir(normal.X, normal.Y, normal.Z),
+                new gp_Dir(uAxis.X, uAxis.Y, uAxis.Z)));
+
+            // Project each wire's 3D boundary edges onto Geom_Plane.
+            var projectedWires = new List<(TopoDS_Wire Wire, double SignedArea)>(origWires.Count);
+            foreach (var origWire in origWires)
+            {
+                if (!TryProjectWireOntoPlane(origWire, face, plane, origin, uAxis, vAxis, out var newWire))
+                    return false;
+                double signedArea = ComputeWire2dArea(newWire, plane);
+                if (Math.Abs(signedArea) < 1e-9) return false;
+                projectedWires.Add((newWire, signedArea));
+            }
+
+            // Largest |area| is outer wire (CCW > 0); remaining wires are holes (CW < 0).
+            projectedWires.Sort((a, b) => Math.Abs(b.SignedArea).CompareTo(Math.Abs(a.SignedArea)));
+            var outer = projectedWires[0].SignedArea > 0
+                ? projectedWires[0].Wire
+                : (TopoDS_Wire)projectedWires[0].Wire.Reversed;
+
+            var faceMaker = new BRepBuilderAPI_MakeFace(plane, outer);
+            for (int w = 1; w < projectedWires.Count; w++)
+            {
+                var hole = projectedWires[w].SignedArea < 0
+                    ? projectedWires[w].Wire
+                    : (TopoDS_Wire)projectedWires[w].Wire.Reversed;
+                faceMaker.Add(hole);
+            }
+
+            if (!faceMaker.IsDone) return false;
+            var candidate = faceMaker.Face;
+
+            if (!new BRepCheck_Analyzer(candidate).IsValid())
+                return false;
+
+            BRepGProp.SurfaceProperties(candidate, out var newProps, 1e-6);
+            double newArea = Math.Abs(newProps.Mass);
+            if (!double.IsFinite(newArea) || Math.Abs(newArea - origArea) / origArea > MaxAreaDeltaRatio)
+                return false;
+
+            // Double-check promoted face normal agrees with original outward normal.
+            var candAdapt = new BRepAdaptor_Surface(candidate, true);
+            candAdapt.D1(0.0, 0.0, out _, out var cdu, out var cdv);
+            var candN = Vec3.Cross(new Vec3(cdu.X, cdu.Y, cdu.Z), new Vec3(cdv.X, cdv.Y, cdv.Z)).Normalized();
+            if (candidate.Orientation == TopAbs_Orientation.TopAbs_REVERSED) candN = -candN;
+            if (Vec3.Dot(candN, faceN) < 0.99) return false;
+
+            planeFace = candidate;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool TryProjectWireOntoPlane(
+        TopoDS_Wire origWire,
+        TopoDS_Face origFace,
+        Geom_Plane plane,
+        Vec3 origin,
+        Vec3 uAxis,
+        Vec3 vAxis,
+        out TopoDS_Wire projectedWire)
+    {
+        projectedWire = null!;
+
+        var edgeData = new List<(TopoDS_Edge Edge, BRepAdaptor_Curve Curve, double T0, double T1, bool Reversed, (double U, double V) StartUv, (double U, double V) EndUv)>();
+        var we = new BRepTools_WireExplorer(origWire, origFace);
+        while (we.More)
+        {
+            var edge = we.Current;
+            if (!BRep_Tool.Degenerated(edge))
+            {
+                var c3d = new BRepAdaptor_Curve(edge);
+                double t0 = c3d.FirstParameter, t1 = c3d.LastParameter;
+                if (!double.IsFinite(t0) || !double.IsFinite(t1) || Math.Abs(t1 - t0) < 1e-12)
+                    return false;
+
+                var p0 = Vec3.From(c3d.Value(t0));
+                var p1 = Vec3.From(c3d.Value(t1));
+                var vStartPt = Vec3.From(BRep_Tool.Pnt(we.CurrentVertex));
+                double d0 = (vStartPt - p0).Length;
+                double d1 = (vStartPt - p1).Length;
+                bool rev = (p1 - p0).Length > 1e-7
+                    ? d1 < d0
+                    : we.Orientation == TopAbs_Orientation.TopAbs_REVERSED;
+
+                var pStart = rev ? p1 : p0;
+                var pEnd = rev ? p0 : p1;
+                edgeData.Add((edge, c3d, t0, t1, rev, Project2d(pStart, origin, uAxis, vAxis), Project2d(pEnd, origin, uAxis, vAxis)));
+            }
+            we.Next();
+        }
+
+        if (edgeData.Count == 0) return false;
+
+        // Verify loop closure in 2D and create shared corner vertices exactly on the plane.
+        int n = edgeData.Count;
+        var verts = new TopoDS_Vertex[n];
+        for (int i = 0; i < n; i++)
+        {
+            var prev = edgeData[(i - 1 + n) % n];
+            var cur = edgeData[i];
+            double du = prev.EndUv.U - cur.StartUv.U;
+            double dv = prev.EndUv.V - cur.StartUv.V;
+            if (Math.Sqrt(du * du + dv * dv) > 1e-2) return false;
+
+            double u = 0.5 * (prev.EndUv.U + cur.StartUv.U);
+            double v = 0.5 * (prev.EndUv.V + cur.StartUv.V);
+            verts[i] = new BRepBuilderAPI_MakeVertex(plane.Value(u, v)).Vertex;
+        }
+
+        var wireMaker = new BRepBuilderAPI_MakeWire();
+        for (int i = 0; i < n; i++)
+        {
+            var item = edgeData[i];
+            var vStart = verts[i];
+            var vEnd = verts[(i + 1) % n];
+
+            if (!TryMakeProjectedEdge(item.Curve, item.T0, item.T1, item.Reversed, plane, origin, uAxis, vAxis, vStart, vEnd, out var newEdge))
+                return false;
+
+            wireMaker.Add(newEdge);
+        }
+
+        if (!wireMaker.IsDone) return false;
+        projectedWire = wireMaker.Wire;
+        BRepLib.BuildCurves3d(projectedWire, 1e-9);
+        return true;
+    }
+
+    private static bool TryMakeProjectedEdge(
+        BRepAdaptor_Curve c3d,
+        double t0,
+        double t1,
+        bool reversed,
+        Geom_Plane plane,
+        Vec3 origin,
+        Vec3 uAxis,
+        Vec3 vAxis,
+        TopoDS_Vertex vStart,
+        TopoDS_Vertex vEnd,
+        out TopoDS_Edge edge)
+    {
+        edge = null!;
+
+        // 1. Check if the projected 2D curve is a straight line within 1e-5 mm.
+        var pStart = Vec3.From(BRep_Tool.Pnt(vStart));
+        var pEnd = Vec3.From(BRep_Tool.Pnt(vEnd));
+        var uvStart = Project2d(pStart, origin, uAxis, vAxis);
+        var uvEnd = Project2d(pEnd, origin, uAxis, vAxis);
+        double dx = uvEnd.U - uvStart.U;
+        double dy = uvEnd.V - uvStart.V;
+        double chord = Math.Sqrt(dx * dx + dy * dy);
+
+        if (chord > 1e-7)
+        {
+            bool isStraight = true;
+            for (int s = 1; s < 16; s++)
+            {
+                double t = t0 + (t1 - t0) * s / 16.0;
+                var uv = Project2d(Vec3.From(c3d.Value(t)), origin, uAxis, vAxis);
+                double perp = Math.Abs((uv.U - uvStart.U) * dy - (uv.V - uvStart.V) * dx) / chord;
+                if (perp > 1e-5) { isStraight = false; break; }
+            }
+            if (isStraight)
+            {
+                var line2d = new Geom2d_Line(new gp_Pnt2d(uvStart.U, uvStart.V), new gp_Dir2d(dx / chord, dy / chord));
+                var trimmed = new Geom2d_TrimmedCurve(line2d, 0.0, chord);
+                var em = new BRepBuilderAPI_MakeEdge(trimmed, plane, vStart, vEnd, 0.0, chord);
+                if (!em.IsDone) return false;
+                edge = em.Edge;
+                return true;
+            }
+        }
+
+        // 2. Exact affine projection for 3D B-spline curves (projects poles directly to 2D).
+        if (c3d.Type == GeomAbs_CurveType.GeomAbs_BSplineCurve)
+        {
+            var bs3 = c3d.BSpline;
+            var trsf = c3d.Trsf;
+            int np = bs3.NbPoles;
+            var poles2d = new TColgp_Array1OfPnt2d(1, np);
+            for (int k = 1; k <= np; k++)
+            {
+                var pt = Vec3.From(bs3.Pole(k).Transformed(trsf));
+                var uv = Project2d(pt, origin, uAxis, vAxis);
+                poles2d[k] = new gp_Pnt2d(uv.U, uv.V);
+            }
+
+            int nk = bs3.NbKnots;
+            var knots = new TColStd_Array1OfReal(1, nk);
+            var mults = new TColStd_Array1OfInteger(1, nk);
+            for (int k = 1; k <= nk; k++)
+            {
+                knots[k] = bs3.Knot(k);
+                mults[k] = bs3.Multiplicity(k);
+            }
+
+            Geom2d_BSplineCurve bs2;
+            if (bs3.IsRational)
+            {
+                var weights = new TColStd_Array1OfReal(1, np);
+                for (int k = 1; k <= np; k++) weights[k] = bs3.Weight(k);
+                bs2 = new Geom2d_BSplineCurve(poles2d, weights, knots, mults, bs3.Degree, bs3.IsPeriodic);
+            }
+            else
+            {
+                bs2 = new Geom2d_BSplineCurve(poles2d, knots, mults, bs3.Degree, bs3.IsPeriodic);
+            }
+
+            var trimmed = new Geom2d_TrimmedCurve(bs2, t0, t1);
+            var vFirst = reversed ? vEnd : vStart;
+            var vLast = reversed ? vStart : vEnd;
+            var em = new BRepBuilderAPI_MakeEdge(trimmed, plane, vFirst, vLast, t0, t1);
+            if (!em.IsDone) return false;
+            edge = reversed ? (TopoDS_Edge)em.Edge.Reversed : em.Edge;
+            return true;
+        }
+
+        // 3. General curve fallback: sample 2D projected points and fit C2 2D B-spline.
+        const int Samples = 17;
+        var arr = new TColgp_Array1OfPnt2d(1, Samples);
+        arr[1] = new gp_Pnt2d(uvStart.U, uvStart.V);
+        arr[Samples] = new gp_Pnt2d(uvEnd.U, uvEnd.V);
+        for (int s = 1; s < Samples - 1; s++)
+        {
+            double frac = (double)s / (Samples - 1);
+            double t = reversed ? t1 - frac * (t1 - t0) : t0 + frac * (t1 - t0);
+            var uv = Project2d(Vec3.From(c3d.Value(t)), origin, uAxis, vAxis);
+            arr[s + 1] = new gp_Pnt2d(uv.U, uv.V);
+        }
+
+        var fitter = new Geom2dAPI_PointsToBSpline(arr, 3, 8, GeomAbs_Shape.GeomAbs_C2, 1e-6);
+        if (!fitter.IsDone) return false;
+        var curve2d = fitter.Curve;
+        double f0 = curve2d.FirstParameter, f1 = curve2d.LastParameter;
+        var emGen = new BRepBuilderAPI_MakeEdge(new Geom2d_TrimmedCurve(curve2d, f0, f1), plane, vStart, vEnd, f0, f1);
+        if (!emGen.IsDone) return false;
+        edge = emGen.Edge;
+        return true;
+    }
+
+    private static (double U, double V) Project2d(Vec3 p, Vec3 origin, Vec3 uAxis, Vec3 vAxis)
+    {
+        var d = p - origin;
+        return (Vec3.Dot(d, uAxis), Vec3.Dot(d, vAxis));
+    }
+
+    private static double ComputeWire2dArea(TopoDS_Wire wire, Geom_Surface surface)
+    {
+        var pts = new List<gp_Pnt2d>();
+        var loc = new TopLoc_Location();
+        var wex = new BRepTools_WireExplorer(wire);
+        while (wex.More)
+        {
+            var edge = wex.Current;
+            var pc = BRep_Tool.CurveOnSurface(edge, surface, loc, out double first, out double last);
+            if (pc is not null)
+            {
+                bool rev = edge.Orientation == TopAbs_Orientation.TopAbs_REVERSED;
+                const int Samples = 8;
+                for (int k = 0; k < Samples; k++)
+                {
+                    double frac = (double)k / Samples;
+                    double t = rev ? last - frac * (last - first) : first + frac * (last - first);
+                    pts.Add(pc.Value(t));
+                }
+            }
+            wex.Next();
+        }
+        if (pts.Count < 3) return 0.0;
+
+        double area = 0.0;
+        for (int i = 0; i < pts.Count; i++)
+        {
+            var p = pts[i];
+            var q = pts[(i + 1) % pts.Count];
+            area += p.X * q.Y - q.X * p.Y;
+        }
+        return area * 0.5;
+    }
+
+    private static double MaxPlaneDistance(List<Vec3> pts, Vec3 origin, Vec3 normal)
+    {
+        double max = 0.0;
+        for (int i = 0; i < pts.Count; i++)
+        {
+            double d = Math.Abs(Vec3.Dot(pts[i] - origin, normal));
+            if (d > max) max = d;
+        }
+        return max;
+    }
+
+    /// <summary>
+    /// Exact orientation-invariant least-squares plane fit via 3x3 symmetric covariance Jacobi eigensolver.
+    /// </summary>
+    private static bool TryFitPlanePca(IReadOnlyList<Vec3> pts, out Vec3 centroid, out Vec3 normal)
+    {
+        centroid = Vec3.Zero;
+        normal = Vec3.Zero;
+        if (pts.Count < 3) return false;
+
+        centroid = Vec3.Mean(pts);
+        double[,] cov = new double[3, 3];
+        for (int i = 0; i < pts.Count; i++)
+        {
+            var d = pts[i] - centroid;
+            cov[0, 0] += d.X * d.X; cov[0, 1] += d.X * d.Y; cov[0, 2] += d.X * d.Z;
+            cov[1, 1] += d.Y * d.Y; cov[1, 2] += d.Y * d.Z;
+            cov[2, 2] += d.Z * d.Z;
+        }
+        cov[1, 0] = cov[0, 1];
+        cov[2, 0] = cov[0, 2];
+        cov[2, 1] = cov[1, 2];
+
+        double[,] V = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+        for (int iter = 0; iter < 32; iter++)
+        {
+            int p = 0, q = 1;
+            double maxOff = Math.Abs(cov[0, 1]);
+            if (Math.Abs(cov[0, 2]) > maxOff) { maxOff = Math.Abs(cov[0, 2]); p = 0; q = 2; }
+            if (Math.Abs(cov[1, 2]) > maxOff) { maxOff = Math.Abs(cov[1, 2]); p = 1; q = 2; }
+            if (maxOff < 1e-18) break;
+
+            double diff = cov[q, q] - cov[p, p];
+            double tau = diff / (2.0 * cov[p, q]);
+            double t = (tau >= 0.0 ? 1.0 : -1.0) / (Math.Abs(tau) + Math.Sqrt(1.0 + tau * tau));
+            double c = 1.0 / Math.Sqrt(1.0 + t * t);
+            double s = t * c;
+
+            double app = cov[p, p], aqq = cov[q, q], apq = cov[p, q];
+            cov[p, p] = c * c * app - 2.0 * s * c * apq + s * s * aqq;
+            cov[q, q] = s * s * app + 2.0 * s * c * apq + c * c * aqq;
+            cov[p, q] = cov[q, p] = 0.0;
+
+            int r = 3 - p - q;
+            double arp = cov[r, p], arq = cov[r, q];
+            cov[r, p] = cov[p, r] = c * arp - s * arq;
+            cov[r, q] = cov[q, r] = s * arp + c * arq;
+
+            for (int row = 0; row < 3; row++)
+            {
+                double vp = V[row, p], vq = V[row, q];
+                V[row, p] = c * vp - s * vq;
+                V[row, q] = s * vp + c * vq;
+            }
+        }
+
+        int minCol = 0;
+        if (cov[1, 1] < cov[minCol, minCol]) minCol = 1;
+        if (cov[2, 2] < cov[minCol, minCol]) minCol = 2;
+
+        // Degenerate collinear point set check: require two substantial in-plane eigenvalues.
+        int c1 = (minCol + 1) % 3, c2 = (minCol + 2) % 3;
+        if (cov[c1, c1] < 1e-10 || cov[c2, c2] < 1e-10) return false;
+
+        normal = new Vec3(V[0, minCol], V[1, minCol], V[2, minCol]).Normalized();
+        return normal.Length > 0.5;
+    }
+}
