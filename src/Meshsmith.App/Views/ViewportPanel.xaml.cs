@@ -15,12 +15,18 @@ public partial class ViewportPanel : UserControl
     private ModelVisual3D? _sceneVisual;
     private Model3DGroup? _sourceGroup;
     private Model3DGroup? _resultGroup;
+    private Model3DGroup? _curvatureGroup;
     private LinesVisual3D? _edgesVisual;
+    private LinesVisual3D? _isoVisual;
+    private Point3DCollection? _isoPoints;
     private LinesVisual3D? _minorGrid;
     private LinesVisual3D? _majorGrid;
     private bool _gridVisible = true;
     private bool _showSourceMesh;
     private bool _showEdges = true;
+    private bool _showIsoCurves;
+    private bool _showCurvatureMap;
+    private Task _activePreviewTask = Task.CompletedTask;
 
     /// <summary>The padded model frame used by the last ReplaceScene, so Fit reframes the part
     /// rather than the (much larger) ground grid. Null when no model is loaded.</summary>
@@ -35,6 +41,10 @@ public partial class ViewportPanel : UserControl
         DataContextChanged += OnDataContextChanged;
         DropTarget.Attach(this);
     }
+
+    /// <summary>Completes once any in-flight source or converted preview load finishes applying to
+    /// the 3D viewport. Used by off-screen screenshot capture and deterministic UI tests.</summary>
+    public Task WaitForPreviewAsync() => _activePreviewTask;
 
     private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
@@ -57,6 +67,8 @@ public partial class ViewportPanel : UserControl
             SetGridVisible(_viewModel.ShowGrid);
             _showSourceMesh = _viewModel.ShowSourceMesh;
             _showEdges = _viewModel.ShowEdges;
+            _showIsoCurves = _viewModel.ShowIsoCurves;
+            _showCurvatureMap = _viewModel.ShowCurvatureMap;
             ApplyDisplayedModel();
         }
     }
@@ -75,14 +87,31 @@ public partial class ViewportPanel : UserControl
             _showEdges = _viewModel.ShowEdges;
             SyncEdgesAttachment();
         }
+        if (e.PropertyName is nameof(MainViewModel.ShowIsoCurves) or "")
+        {
+            _showIsoCurves = _viewModel.ShowIsoCurves;
+            SyncIsoAttachment();
+        }
+        if (e.PropertyName is nameof(MainViewModel.ShowCurvatureMap) or "")
+        {
+            _showCurvatureMap = _viewModel.ShowCurvatureMap;
+            ApplyDisplayedModel();
+        }
     }
 
-    private async void OnSourceLoaded(object? sender, string path)
+    private void OnSourceLoaded(object? sender, string path)
+    {
+        _activePreviewTask = LoadSourceAsync(path);
+    }
+
+    private async Task LoadSourceAsync(string path)
     {
         int generation = ++_showGeneration;
         var cachedPreview = _viewModel?.LastSourcePreview;
         _resultGroup = null;
+        _curvatureGroup = null;
         RemoveEdges();
+        RemoveIso();
 
         try
         {
@@ -104,7 +133,12 @@ public partial class ViewportPanel : UserControl
         }
     }
 
-    private async void OnResultReady(object? sender, ConversionResult result)
+    private void OnResultReady(object? sender, ConversionResult result)
+    {
+        _activePreviewTask = LoadResultAsync(result);
+    }
+
+    private async Task LoadResultAsync(ConversionResult result)
     {
         int generation = ++_showGeneration;
         try
@@ -119,17 +153,22 @@ public partial class ViewportPanel : UserControl
                 var fallback = await Task.Run(() => MeshPreview.FromStep(result.StepPath));
                 var emptyEdges = new Point3DCollection();
                 emptyEdges.Freeze();
-                scene = new StepPreviewScene(fallback, emptyEdges);
+                var emptyIso = new Point3DCollection();
+                emptyIso.Freeze();
+                scene = new StepPreviewScene(fallback, emptyEdges, emptyIso, null);
             }
 
             if (generation != _showGeneration) return;
 
             _resultGroup = scene.Surface;
+            _curvatureGroup = scene.CurvatureSurface;
             SetEdgesGeometry(scene.Edges);
+            SetIsoGeometry(scene.IsoEdges);
 
-            var active = _showSourceMesh && _sourceGroup is not null ? _sourceGroup : _resultGroup;
+            var active = ResolveActiveModel() ?? _resultGroup;
             ReplaceScene(active);
             SyncEdgesAttachment();
+            SyncIsoAttachment();
             RenderError.Visibility = Visibility.Collapsed;
         }
         catch (Exception ex)
@@ -143,10 +182,13 @@ public partial class ViewportPanel : UserControl
     private void OnSourceCleared(object? sender, EventArgs e)
     {
         _showGeneration++;               // a preview still decoding must not land on an empty viewport
+        _activePreviewTask = Task.CompletedTask;
         _modelFrame = null;
         _sourceGroup = null;
         _resultGroup = null;
+        _curvatureGroup = null;
         RemoveEdges();
+        RemoveIso();
         if (_sceneVisual is not null)
         {
             Viewport.Children.Remove(_sceneVisual);
@@ -156,21 +198,28 @@ public partial class ViewportPanel : UserControl
         RenderError.Visibility = Visibility.Collapsed;
     }
 
-    /// <summary>Swaps between source mesh and converted B-Rep without moving the camera.</summary>
+    private Model3DGroup? ResolveActiveModel()
+    {
+        if (_showSourceMesh || _resultGroup is null)
+            return _sourceGroup;
+        if (_showCurvatureMap && _curvatureGroup is not null)
+            return _curvatureGroup;
+        return _resultGroup;
+    }
+
+    /// <summary>Swaps between source mesh, converted B-Rep, and curvature map without moving the camera.</summary>
     private void ApplyDisplayedModel()
     {
-        var active = (_showSourceMesh || _resultGroup is null) ? _sourceGroup : _resultGroup;
-        if (active is null) return;
-
-        if (_sceneVisual is null)
+        var active = ResolveActiveModel();
+        if (active is not null)
         {
-            ReplaceScene(active);
-        }
-        else
-        {
-            _sceneVisual.Content = active;
+            if (_sceneVisual is null)
+                ReplaceScene(active);
+            else
+                _sceneVisual.Content = active;
         }
         SyncEdgesAttachment();
+        SyncIsoAttachment();
     }
 
     private void ReplaceScene(Model3DGroup group)
@@ -231,6 +280,42 @@ public partial class ViewportPanel : UserControl
             Viewport.Children.Add(_edgesVisual);
         else if (!shouldShow && attached)
             Viewport.Children.Remove(_edgesVisual);
+    }
+
+    private void SetIsoGeometry(Point3DCollection? isoEdges)
+    {
+        RemoveIso();
+        if (isoEdges is not { Count: >= 2 }) return;
+
+        _isoPoints = isoEdges;
+        _isoVisual = new LinesVisual3D
+        {
+            Points = isoEdges,
+            Color = Color.FromRgb(0x7D, 0xD3, 0xFC),
+            Thickness = 0.85
+        };
+    }
+
+    private void RemoveIso()
+    {
+        if (_isoVisual is not null)
+        {
+            Viewport.Children.Remove(_isoVisual);
+            _isoVisual = null;
+        }
+        _isoPoints = null;
+    }
+
+    private void SyncIsoAttachment()
+    {
+        if (_isoVisual is null) return;
+
+        bool shouldShow = _showIsoCurves && !_showSourceMesh && _resultGroup is not null && _isoPoints is { Count: > 0 };
+        bool attached = Viewport.Children.Contains(_isoVisual);
+        if (shouldShow && !attached)
+            Viewport.Children.Add(_isoVisual);
+        else if (!shouldShow && attached)
+            Viewport.Children.Remove(_isoVisual);
     }
 
     /// <summary>Two screen-space line sets: a faint minor grid and a brighter major grid every fifth line.</summary>

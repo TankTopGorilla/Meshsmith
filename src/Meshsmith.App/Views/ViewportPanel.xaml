@@ -71,6 +71,18 @@
                       ToolTip="Show CAD boundary edges">
           <Path Data="{StaticResource IconWireframe}" Style="{StaticResource ButtonIcon}" Width="14" Height="14" />
         </ToggleButton>
+        <ToggleButton Style="{StaticResource IconToggle}" IsChecked="{Binding ShowIsoCurves, Mode=TwoWay}"
+                      IsEnabled="{Binding HasResult}"
+                      AutomationProperties.Name="Iso-curves"
+                      ToolTip="Show NURBS U/V iso-curves">
+          <Path Data="{StaticResource IconIsoCurves}" Style="{StaticResource ButtonIcon}" Width="14" Height="14" />
+        </ToggleButton>
+        <ToggleButton Style="{StaticResource IconToggle}" IsChecked="{Binding ShowCurvatureMap, Mode=TwoWay}"
+                      IsEnabled="{Binding HasResult}"
+                      AutomationProperties.Name="Curvature map"
+                      ToolTip="Show surface mean curvature map">
+          <Path Data="{StaticResource IconCurvatureMap}" Style="{StaticResource ButtonIcon}" Width="14" Height="14" />
+        </ToggleButton>
       </StackPanel>
     </Border>
 

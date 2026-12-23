@@ -85,6 +85,11 @@ public partial class App : Application
     /// continuations need the UI thread, so blocking on it directly would deadlock.</summary>
     private void Pump(Task task)
     {
+        if (task.IsCompleted)
+        {
+            task.GetAwaiter().GetResult();
+            return;
+        }
         var frame = new DispatcherFrame();
         task.ContinueWith(_ => frame.Continue = false, TaskScheduler.FromCurrentSynchronizationContext());
         Dispatcher.PushFrame(frame);
@@ -122,7 +127,9 @@ public partial class App : Application
         if (stlPath is not null)
         {
             Pump(viewModel.LoadFileAsync(stlPath));
+            Pump(window.WaitForViewportIdleAsync());
             Pump(viewModel.ConvertAsync());
+            Pump(window.WaitForViewportIdleAsync());
         }
 
         window.UpdateLayout();

@@ -11,6 +11,7 @@ namespace Meshsmith.App;
 public partial class MainWindow : Window
 {
     private readonly SettingsStore? _store;
+    private readonly ViewportPanel? _viewport;
     private AppSettings _settings;
 
     public MainViewModel ViewModel { get; }
@@ -23,6 +24,7 @@ public partial class MainWindow : Window
     {
         App.Log("window ctor");
         InitializeComponent();
+        _viewport = FindViewportPanel(this);
 
         _store = store;
         _settings = settings ?? AppSettings.Default;
@@ -35,6 +37,25 @@ public partial class MainWindow : Window
         ViewModel.SettingsRequested += OnSettingsRequested;
         ApplyPlacement();
         App.Log("window initialized");
+    }
+
+    /// <summary>Completes once the viewport finishes applying any in-flight source or converted
+    /// preview load so off-screen captures never race ahead of <c>part-preview.bin</c>.</summary>
+    public Task WaitForViewportIdleAsync() =>
+        (_viewport ?? FindViewportPanel(this))?.WaitForPreviewAsync() ?? Task.CompletedTask;
+
+    private static ViewportPanel? FindViewportPanel(DependencyObject root)
+    {
+        foreach (var child in LogicalTreeHelper.GetChildren(root))
+        {
+            if (child is ViewportPanel panel) return panel;
+            if (child is DependencyObject dep)
+            {
+                var nested = FindViewportPanel(dep);
+                if (nested is not null) return nested;
+            }
+        }
+        return null;
     }
 
     /// <summary>Runs before Show(), so the first frame is already in the right place.</summary>

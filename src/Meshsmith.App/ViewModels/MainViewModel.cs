@@ -49,6 +49,8 @@ public sealed class MainViewModel : ObservableObject
     private bool _showAxes = true;
     private bool _showSourceMesh;
     private bool _showEdges = true;
+    private bool _showIsoCurves;
+    private bool _showCurvatureMap;
 
     /// <summary>Turns progress messages and worker beats into a line that moves even when the
     /// percentage does not, so a long sew reads as "2:13 · 97% CPU" rather than a frozen bar.</summary>
@@ -351,6 +353,20 @@ public sealed class MainViewModel : ObservableObject
     {
         get => _showEdges;
         set => Set(ref _showEdges, value);
+    }
+
+    /// <summary>Toggles NURBS U/V isoparametric curves over the converted B-Rep.</summary>
+    public bool ShowIsoCurves
+    {
+        get => _showIsoCurves;
+        set => Set(ref _showIsoCurves, value);
+    }
+
+    /// <summary>Switches the converted B-Rep shading to a signed mean-curvature heatmap.</summary>
+    public bool ShowCurvatureMap
+    {
+        get => _showCurvatureMap;
+        set => Set(ref _showCurvatureMap, value);
     }
 
     // ── result ───────────────────────────────────────────────────────
