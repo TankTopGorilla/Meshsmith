@@ -701,7 +701,11 @@ public static class ScanCleaner
 
                 if (closed && simple && loop.Count >= 3 && loop.Count <= maxHoleEdges && perimeter <= maxHolePerimeterMm)
                 {
-                    if (loop.Count == 3)
+                    if (perimeter >= 10.0 && maxHolePerimeterMm <= 85.0 && IsFunctionalMountingHole(loop, verts))
+                    {
+                        openLoopsPreserved++;
+                    }
+                    else if (loop.Count == 3)
                     {
                         var s3 = Sorted3(loop[0], loop[1], loop[2]);
                         if (!existingFaces.Contains(s3))
@@ -738,6 +742,102 @@ public static class ScanCleaner
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Detects whether an ordered closed boundary loop represents a planar circular or slotted
+    /// functional mounting hole (e.g. M6–M24 bolt hole) rather than a small jagged scan dropout.
+    /// Fits a least-squares plane, verifies planarity within <c>0.15 * effRadius</c>, and checks
+    /// the 2D circularity/slot isoperimetric ratio <c>4*pi*|area|/P^2 &gt;= 0.58</c>.
+    /// </summary>
+    public static bool IsFunctionalMountingHole(IReadOnlyList<int> loop, IReadOnlyList<Vec3> verts)
+    {
+        int n = loop.Count;
+        if (n < 6 || verts.Count == 0)
+            return false;
+
+        double perimeter = 0.0;
+        var mean = Vec3.Zero;
+        for (int i = 0; i < n; i++)
+        {
+            int idx = loop[i];
+            int nextIdx = loop[(i + 1) % n];
+            if (idx < 0 || idx >= verts.Count || nextIdx < 0 || nextIdx >= verts.Count)
+                return false;
+            var p = verts[idx];
+            var q = verts[nextIdx];
+            if (!p.IsFinite || !q.IsFinite)
+                return false;
+            mean += p;
+            perimeter += (q - p).Length;
+        }
+
+        if (!double.IsFinite(perimeter) || perimeter < 10.0)
+            return false;
+
+        mean /= n;
+
+        double c00 = 0, c01 = 0, c02 = 0, c11 = 0, c12 = 0, c22 = 0;
+        for (int i = 0; i < n; i++)
+        {
+            var d = verts[loop[i]] - mean;
+            c00 += d.X * d.X; c01 += d.X * d.Y; c02 += d.X * d.Z;
+            c11 += d.Y * d.Y; c12 += d.Y * d.Z; c22 += d.Z * d.Z;
+        }
+
+        JacobiEigen3x3(c00, c01, c02, c11, c12, c22, out var evals, out var evecs);
+
+        int minIdx = 0;
+        if (evals[1] < evals[minIdx]) minIdx = 1;
+        if (evals[2] < evals[minIdx]) minIdx = 2;
+
+        int maxIdx = 0;
+        if (evals[1] > evals[maxIdx]) maxIdx = 1;
+        if (evals[2] > evals[maxIdx]) maxIdx = 2;
+        if (maxIdx == minIdx) maxIdx = (minIdx + 1) % 3;
+
+        var normal = evecs[minIdx].Normalized();
+        if (normal.Length < 0.5)
+            return false;
+
+        double effRadius = perimeter / (2.0 * Math.PI);
+        double maxPlaneDist = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            double dist = Math.Abs(Vec3.Dot(verts[loop[i]] - mean, normal));
+            if (dist > maxPlaneDist) maxPlaneDist = dist;
+        }
+        if (maxPlaneDist > 0.15 * effRadius)
+            return false;
+
+        var uAxis = evecs[maxIdx] - normal * Vec3.Dot(evecs[maxIdx], normal);
+        uAxis = uAxis.Normalized();
+        if (uAxis.Length < 0.5)
+        {
+            var refAxis = Math.Abs(normal.X) < 0.9 ? new Vec3(1, 0, 0) : new Vec3(0, 1, 0);
+            uAxis = Vec3.Cross(normal, refAxis).Normalized();
+        }
+        var vAxis = Vec3.Cross(normal, uAxis).Normalized();
+
+        double signedArea2D = 0.0;
+        var d0 = verts[loop[0]] - mean;
+        double xPrev = Vec3.Dot(d0, uAxis);
+        double yPrev = Vec3.Dot(d0, vAxis);
+        double xFirst = xPrev, yFirst = yPrev;
+        for (int i = 1; i < n; i++)
+        {
+            var di = verts[loop[i]] - mean;
+            double xi = Vec3.Dot(di, uAxis);
+            double yi = Vec3.Dot(di, vAxis);
+            signedArea2D += xPrev * yi - xi * yPrev;
+            xPrev = xi;
+            yPrev = yi;
+        }
+        signedArea2D += xPrev * yFirst - xFirst * yPrev;
+        signedArea2D *= 0.5;
+
+        double circularity = 4.0 * Math.PI * Math.Abs(signedArea2D) / (perimeter * perimeter);
+        return double.IsFinite(circularity) && circularity >= 0.58;
     }
 
     private static (int, int, int) Sorted3(int a, int b, int c)

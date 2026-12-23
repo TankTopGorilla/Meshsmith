@@ -6,7 +6,7 @@ namespace Meshsmith.Core.Freeform;
 /// </summary>
 public sealed record ScanCleanOptions(
     double MinComponentAreaRatio = 0.02,
-    double MaxHolePerimeterMm = 80.0,
+    double MaxHolePerimeterMm = 18.0,
     int MaxHoleEdges = 256,
     int DenoiseIterations = 1,
     double CreaseAngleDeg = 30.0,

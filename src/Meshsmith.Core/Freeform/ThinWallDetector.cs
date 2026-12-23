@@ -92,8 +92,17 @@ public static class ThinWallDetector
         if (combinedRatio < 0.72 || r1 < 0.55 * r0)
             return null;
 
-        var skinA = ExtractSubMesh(mesh, regions[0].Tris);
-        var skinB = ExtractSubMesh(mesh, regions[1].Tris);
+        // Morphological rim-boundary regularization: fill 1-triangle boundary notches and
+        // trim 1-triangle beveled sawtooth ears symmetrically on both skins before extraction.
+        var (outerTris, innerTris) = RegularizeSkinBoundaries(mesh, topo, regions[0].Tris, regions[1].Tris);
+        r0 = 0;
+        foreach (int t in outerTris) r0 += mesh.Area(t);
+        r1 = 0;
+        foreach (int t in innerTris) r1 += mesh.Area(t);
+        combinedRatio = (r0 + r1) / totalArea;
+
+        var skinA = ExtractSubMesh(mesh, outerTris);
+        var skinB = ExtractSubMesh(mesh, innerTris);
 
         // Verify skins are actually opposing thin walls (back-to-back normals & distance ~ effThick)
         var indexB = new SpatialSurfaceIndex(skinB, maxDimCells: 48);
@@ -139,6 +148,161 @@ public static class ThinWallDetector
         var inner = aIsOuter ? skinB : skinA;
 
         return new ThinWallDecomposition(outer, inner, medDist, combinedRatio);
+    }
+
+    /// <summary>
+    /// Runs up to 4 passes of symmetric morphological rim-boundary regularization on the two
+    /// opposing skin regions: fills 1-triangle boundary notches (unassigned triangles sharing
+    /// &gt;= 2 edges with a skin and normal within 75 deg of its neighbors, closer to that skin than
+    /// the opposing skin) and trims 1-triangle sawtooth ears (&gt;= 2 boundary edges against non-skin
+    /// triangles with dihedral &gt; 45 deg from its single interior neighbor, without isolating it).
+    /// </summary>
+    private static (List<int> OuterTris, List<int> InnerTris) RegularizeSkinBoundaries(
+        MeshData mesh,
+        MeshTopology topo,
+        List<int> region0Tris,
+        List<int> region1Tris)
+    {
+        int nTris = mesh.TriangleCount;
+        var label = new sbyte[nTris]; // 0 = unassigned/rim, 1 = outerSet (region0), 2 = innerSet (region1)
+        foreach (int t in region0Tris) label[t] = 1;
+        foreach (int t in region1Tris) label[t] = 2;
+
+        var normals = new Vec3[nTris];
+        for (int t = 0; t < nTris; t++)
+            normals[t] = mesh.Normal(t);
+
+        double cosNotch = Math.Cos(75.0 * Math.PI / 180.0);
+        double cosEar = Math.Cos(45.0 * Math.PI / 180.0);
+        var toAbsorb = new List<(int Tri, sbyte Target)>();
+
+        for (int pass = 0; pass < 4; pass++)
+        {
+            bool changed = false;
+
+            // (a) Fill 1-triangle boundary notches symmetrically for both skins.
+            toAbsorb.Clear();
+            for (int t = 0; t < nTris; t++)
+            {
+                if (label[t] != 0) continue;
+                var nt = normals[t];
+                if (nt.Length < 0.5) continue;
+
+                int c1 = 0, c2 = 0;
+                var n1Sum = Vec3.Zero;
+                var n2Sum = Vec3.Zero;
+
+                for (int e = 0; e < 3; e++)
+                {
+                    int nb = topo.Neighbor[t * 3 + e];
+                    if (nb < 0) continue;
+                    sbyte nl = label[nb];
+                    if (nl == 1) { c1++; n1Sum += normals[nb]; }
+                    else if (nl == 2) { c2++; n2Sum += normals[nb]; }
+                }
+
+                if (c1 >= 2)
+                {
+                    var avg1 = n1Sum.Normalized();
+                    if (avg1.Length >= 0.5)
+                    {
+                        double dot1 = Vec3.Dot(nt, avg1);
+                        bool closerTo1 = c2 == 0;
+                        if (c2 > 0)
+                        {
+                            var avg2 = n2Sum.Normalized();
+                            closerTo1 = avg2.Length < 0.5 || dot1 > Vec3.Dot(nt, avg2);
+                        }
+                        if (dot1 >= cosNotch && closerTo1)
+                            toAbsorb.Add((t, 1));
+                    }
+                }
+                else if (c2 >= 2)
+                {
+                    var avg2 = n2Sum.Normalized();
+                    if (avg2.Length >= 0.5)
+                    {
+                        double dot2 = Vec3.Dot(nt, avg2);
+                        bool closerTo2 = c1 == 0;
+                        if (c1 > 0)
+                        {
+                            var avg1 = n1Sum.Normalized();
+                            closerTo2 = avg1.Length < 0.5 || dot2 > Vec3.Dot(nt, avg1);
+                        }
+                        if (dot2 >= cosNotch && closerTo2)
+                            toAbsorb.Add((t, 2));
+                    }
+                }
+            }
+
+            if (toAbsorb.Count > 0)
+            {
+                foreach (var (t, target) in toAbsorb)
+                    label[t] = target;
+                changed = true;
+            }
+
+            // (b) Trim 1-triangle sawtooth ears symmetrically from both skins.
+            // Update sequentially so removing one ear never isolates a neighbor shared by two ears.
+            for (sbyte target = 1; target <= 2; target++)
+            {
+                for (int t = 0; t < nTris; t++)
+                {
+                    if (label[t] != target) continue;
+                    var nt = normals[t];
+                    if (nt.Length < 0.5) continue;
+
+                    int sameCount = 0;
+                    int singleNb = -1;
+                    for (int e = 0; e < 3; e++)
+                    {
+                        int nb = topo.Neighbor[t * 3 + e];
+                        if (nb >= 0 && label[nb] == target)
+                        {
+                            sameCount++;
+                            singleNb = nb;
+                        }
+                    }
+
+                    // >= 2 boundary edges against non-target triangles => single interior neighbor
+                    if (sameCount != 1) continue;
+
+                    var nnb = normals[singleNb];
+                    if (nnb.Length < 0.5) continue;
+
+                    // Dihedral angle > 45 deg from its single interior neighbor
+                    if (Vec3.Dot(nt, nnb) >= cosEar) continue;
+
+                    // Safety guard: never leave singleNb isolated or disconnect the skin region
+                    int nbSameCount = 0;
+                    for (int e = 0; e < 3; e++)
+                    {
+                        int nb2 = topo.Neighbor[singleNb * 3 + e];
+                        if (nb2 >= 0 && label[nb2] == target)
+                            nbSameCount++;
+                    }
+                    if (nbSameCount < 2) continue;
+
+                    label[t] = 0;
+                    changed = true;
+                }
+            }
+
+            if (!changed) break;
+        }
+
+        var out0 = new List<int>(region0Tris.Count);
+        var out1 = new List<int>(region1Tris.Count);
+        for (int t = 0; t < nTris; t++)
+        {
+            if (label[t] == 1) out0.Add(t);
+            else if (label[t] == 2) out1.Add(t);
+        }
+
+        if (out0.Count == 0 || out1.Count == 0)
+            return (region0Tris, region1Tris);
+
+        return (out0, out1);
     }
 
     private static MeshData ExtractSubMesh(MeshData mesh, List<int> triIds)
