@@ -25,7 +25,8 @@ public static class FreeformBrepAssembler
         ArtifactCheck Artifact,
         FreeformDeviationReport Deviation,
         int EdgeCount = 0,
-        IReadOnlyList<FreeformFaceSummary>? FaceSummaries = null);
+        IReadOnlyList<FreeformFaceSummary>? FaceSummaries = null,
+        FreeformQualityReport? Quality = null);
 
     public static AssemblyOutput AssembleExportAndVerify(
         List<TopoDS_Face> faces,
@@ -140,6 +141,7 @@ public static class FreeformBrepAssembler
         int finalFaces = CountShapes(finalShape, TopAbs_ShapeEnum.TopAbs_FACE);
         int finalEdges = CountUniqueEdges(finalShape);
         var faceSummaries = ExtractFaceSummaries(finalShape);
+        var quality = FreeformQualityAuditor.Audit(finalShape);
 
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -185,7 +187,15 @@ public static class FreeformBrepAssembler
             Artifact: artifact,
             Deviation: deviation,
             EdgeCount: finalEdges,
-            FaceSummaries: faceSummaries);
+            FaceSummaries: faceSummaries,
+            Quality: quality);
+    }
+
+    internal static int CountFreeEdgesAfterSew(List<TopoDS_Face> faces, double tol = 1e-3)
+    {
+        var (sewer, _, freeEdges) = SewFaces(faces, tol);
+        GC.KeepAlive(sewer);
+        return freeEdges;
     }
 
     private static (BRepBuilderAPI_Sewing Sewer, TopoDS_Shape Sewed, int FreeEdges) SewFaces(
@@ -295,11 +305,13 @@ public static class FreeformBrepAssembler
             double area = 0.0;
             double[] center = [0, 0, 0];
             double[] normal = [0, 0, 1];
+            string kind = "nurbs";
             try
             {
                 BRepGProp.SurfaceProperties(face, out var sp, 1e-4);
                 area = Math.Max(0.0, sp.Mass);
                 var adapt = new BRepAdaptor_Surface(face, true);
+                kind = adapt.Type == GeomAbs_SurfaceType.GeomAbs_Plane ? "plane" : "nurbs";
                 double uMid = 0.5 * (adapt.FirstUParameter + adapt.LastUParameter);
                 double vMid = 0.5 * (adapt.FirstVParameter + adapt.LastVParameter);
                 var p = adapt.Value(uMid, vMid);
@@ -317,7 +329,7 @@ public static class FreeformBrepAssembler
             {
                 // Keep safe fallback metrics if OCCT evaluation fails on a degenerate patch.
             }
-            summaries.Add(new FreeformFaceSummary(id++, area, center, normal));
+            summaries.Add(new FreeformFaceSummary(id++, area, center, normal, kind));
             fex.Next();
         }
         return summaries;

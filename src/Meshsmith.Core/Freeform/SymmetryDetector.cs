@@ -152,7 +152,7 @@ public static class SymmetryDetector
         });
 
         List<OpenLoopInfo>? openLoops = null;
-        double maxP95 = 0.016 * diag;
+        double maxP95 = 0.004 * diag;
 
         foreach (var (plane, _) in refined)
         {

@@ -17,20 +17,22 @@ public enum FreeformDetailPreset
 public sealed record FreeformOptions(
     FreeformDetailPreset Detail = FreeformDetailPreset.Medium,
     int? TargetQuads = null,
-    double CreaseAngleDeg = 40.0,
-    double HardCreaseAngleDeg = 85.0,
-    double MaxHolePerimeterMm = 80.0,
+    double CreaseAngleDeg = 35.0,
+    double HardCreaseAngleDeg = 78.0,
+    double MaxHolePerimeterMm = 18.0,
     int DenoiseIterations = 1,
     double? ThickenMm = null,
     bool AutoAlign = false,
     bool RefitInteriorPoles = true,
     double MinComponentAreaRatio = 0.02,
     bool AlignToBoundaries = true,
-    bool IntrinsicRemesh = true)
+    bool IntrinsicRemesh = false,
+    SymmetryMode Symmetry = SymmetryMode.AutoTopology,
+    bool PromotePlanarFaces = true)
 {
     public int ResolvedTargetQuads => TargetQuads ?? Detail switch
     {
-        FreeformDetailPreset.Coarse => 1200,
+        FreeformDetailPreset.Coarse => 1400,
         FreeformDetailPreset.Fine => 4800,
         _ => 3000
     };
@@ -50,12 +52,13 @@ public sealed record FreeformDeviationReport(
     public double CombinedMaxMm => Math.Max(MeshToNurbsMaxMm, NurbsToMeshMaxMm);
 }
 
-/// <summary>Compact per-face summary for a constructed NURBS patch.</summary>
+/// <summary>Compact per-face summary for a constructed NURBS or promoted analytic plane patch.</summary>
 public sealed record FreeformFaceSummary(
     int Id,
     double Area,
     double[] Center,
-    double[] Normal);
+    double[] Normal,
+    string Kind = "nurbs");
 
 /// <summary>Complete structured output from <see cref="FreeformAutoSurfacingEngine"/>.</summary>
 public sealed record FreeformResult(
@@ -78,4 +81,5 @@ public sealed record FreeformResult(
     ArtifactCheck Artifact,
     int EdgeCount = 0,
     bool ExpectedSolid = false,
-    IReadOnlyList<FreeformFaceSummary>? FaceSummaries = null);
+    IReadOnlyList<FreeformFaceSummary>? FaceSummaries = null,
+    FreeformQualityReport? Quality = null);

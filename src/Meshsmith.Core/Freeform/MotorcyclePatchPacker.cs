@@ -46,9 +46,12 @@ public static class MotorcyclePatchPacker
         }
 
         // Classify vertices: smooth-packable vs trace-launching singularities/corners,
-        // and free regular smooth interior vertices (valence 4 with zero incident hard walls).
+        // free regular smooth interior vertices (valence 4 with zero incident hard walls),
+        // and smooth-crease single-spoke sectors (e.g. a 1-quad-wide rim sector adjacent to an
+        // outer-skin boundary EV whose crease wall turns smoothly < 60 deg: C2 regular on its own side).
         var isSmoothPackable = new bool[nv];
         var isFreeRegularInterior = new bool[nv];
+        var smoothSectorSpokes = new HashSet<(int Vert, int Neighbor)>();
         for (int v = 0; v < nv; v++)
         {
             if (!qm.VertexUsed[v]) continue;
@@ -89,6 +92,31 @@ public static class MotorcyclePatchPacker
                 if (wallCount == 2 && !hardWalls.Contains(QuadMesh.EdgeKey(v, ring[1])))
                     isSmoothPackable[v] = true;
             }
+
+            // At any closed vertex touching >= 2 hard walls (e.g. a solidified rim boundary vertex where
+            // the outer skin has an EV, corner, or incoming crease), check each sector between consecutive
+            // hard-wall spokes: if a sector contains exactly 1 non-wall spoke separating 2 same-group quads
+            // and the 2 bounding walls turn smoothly (< 45 deg), that spoke is C2-regular within its sector.
+            if (!isSmoothPackable[v] && !qm.IsBoundaryVertex[v] && wallCount >= 2 && val >= 3)
+            {
+                var wallIndices = new List<int>(wallCount);
+                for (int k = 0; k < val; k++)
+                    if (hardWalls.Contains(QuadMesh.EdgeKey(v, ring[k])))
+                        wallIndices.Add(k);
+
+                for (int wi = 0; wi < wallIndices.Count; wi++)
+                {
+                    int aIdx = wallIndices[wi];
+                    int bIdx = wallIndices[(wi + 1) % wallIndices.Count];
+                    int nonWallCount = (bIdx - aIdx + val) % val - 1;
+                    if (nonWallCount != 1) continue;
+
+                    var dA = (qm.Vertices[ring[aIdx]] - qm.Vertices[v]).Normalized();
+                    var dB = (qm.Vertices[ring[bIdx]] - qm.Vertices[v]).Normalized();
+                    if (Geometry.Vec3.Dot(dA, dB) < -0.7071)
+                        smoothSectorSpokes.Add((v, ring[(aIdx + 1) % val]));
+                }
+            }
         }
 
         // 2. Lockstep motorcycle trace propagation (1 quad-edge hop per round, deterministic order).
@@ -105,7 +133,7 @@ public static class MotorcyclePatchPacker
             {
                 int w = ring[k];
                 var ek = QuadMesh.EdgeKey(v, w);
-                if (!hardWalls.Contains(ek))
+                if (!hardWalls.Contains(ek) && !smoothSectorSpokes.Contains((v, w)))
                     active.Add((v, w));
             }
         }
@@ -147,7 +175,7 @@ public static class MotorcyclePatchPacker
         var patches = ExtractRegions(qm, allCutEdges);
 
         // 5. Coalesce adjacent patches sharing a full non-wall smooth side while merged span <= maxSpan.
-        patches = CoalescePatches(qm, hardWalls, isSmoothPackable, isFreeRegularInterior, patches, maxSpan);
+        patches = CoalescePatches(qm, hardWalls, isSmoothPackable, isFreeRegularInterior, smoothSectorSpokes, patches, maxSpan);
 
         // 6. Evenly split any strip whose U or V span exceeds maxSpan.
         return SplitOversizedPatches(patches, maxSpan);
@@ -410,6 +438,7 @@ public static class MotorcyclePatchPacker
         HashSet<(int, int)> hardWalls,
         bool[] isSmoothPackable,
         bool[] isFreeRegularInterior,
+        HashSet<(int Vert, int Neighbor)> smoothSectorSpokes,
         List<PackedPatch> initialPatches,
         int maxSpan)
     {
@@ -472,7 +501,7 @@ public static class MotorcyclePatchPacker
                         if (bRot.Cells[0, 0].Quad != twinQ) continue;
                         if (((bRot.Cells[0, 0].Rot + 3) & 3) != twinE) continue;
 
-                        if (CanMergeRight(qm, hardWalls, isSmoothPackable, isFreeRegularInterior, aRot, bRot))
+                        if (CanMergeRight(qm, hardWalls, isSmoothPackable, isFreeRegularInterior, smoothSectorSpokes, aRot, bRot))
                         {
                             merged = MergeRight(aRot, bRot);
                             break;
@@ -509,6 +538,7 @@ public static class MotorcyclePatchPacker
         HashSet<(int, int)> hardWalls,
         bool[] isSmoothPackable,
         bool[] isFreeRegularInterior,
+        HashSet<(int Vert, int Neighbor)> smoothSectorSpokes,
         PackedPatch a,
         PackedPatch b)
     {
@@ -531,9 +561,12 @@ public static class MotorcyclePatchPacker
             if (!qm.TryGetTwin(qa, rightEdgeA, out int tq, out int te)) return false;
             if (tq != qb || te != leftEdgeB) return false;
 
-            // Every vertex on the shared seam must be smooth-packable so extraordinary vertices
-            // stay strictly at patch corners (never embedded inside a patch side or interior).
-            if (!isSmoothPackable[vBot] || !isSmoothPackable[vTop]) return false;
+            // Every vertex on the shared seam must be smooth-packable (or a C2-regular single-spoke
+            // sector on a smooth crease wall, e.g. a 1-quad-wide rim ribbon) so extraordinary vertices
+            // stay strictly at patch corners.
+            bool okBot = isSmoothPackable[vBot] || smoothSectorSpokes.Contains((vBot, vTop));
+            bool okTop = isSmoothPackable[vTop] || smoothSectorSpokes.Contains((vTop, vBot));
+            if (!okBot || !okTop) return false;
 
             // Strictly interior vertices along the merged seam become interior to the merged patch
             // and must therefore be regular smooth interior vertices.

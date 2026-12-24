@@ -1232,18 +1232,24 @@ public static class ConversionPipeline
         {
             foreach (var fs in ff.FaceSummaries)
             {
+                string kind = string.IsNullOrWhiteSpace(fs.Kind) ? "nurbs" : fs.Kind;
                 nurbsFaceRecords.Add(new FaceRecord
                 {
                     Id = fs.Id,
-                    Category = "nurbs",
+                    Category = kind,
                     Area = fs.Area,
                     Center = fs.Center,
                     Normal = fs.Normal,
                     SourceTriangles = 0,
-                    Surface = new Dictionary<string, object?> { ["kind"] = "nurbs" }
+                    Surface = new Dictionary<string, object?> { ["kind"] = kind }
                 });
             }
         }
+
+        int planeCount = nurbsFaceRecords.Count(f => f.Category == "plane");
+        int nurbsCount = nurbsFaceRecords.Count > 0
+            ? nurbsFaceRecords.Count(f => f.Category != "plane")
+            : ff.NurbsFaceCount;
 
         var doc = new FacesDocument
         {
@@ -1254,7 +1260,8 @@ public static class ConversionPipeline
             {
                 Faces = ff.NurbsFaceCount,
                 Triangles = mesh.TriangleCount,
-                Nurbs = ff.NurbsFaceCount,
+                Planes = planeCount,
+                Nurbs = nurbsCount,
                 FacetedTriangles = 0,
                 ReconCoverage = 1.0,
                 RegionFallbacks = ff.FailedFaces,
@@ -1290,12 +1297,12 @@ public static class ConversionPipeline
                 OutputFaces = ff.NurbsFaceCount,
                 SurfaceTypes = new Dictionary<string, int>
                 {
-                    ["PLANE"] = 0,
+                    ["PLANE"] = planeCount,
                     ["CYLINDER"] = 0,
                     ["CONE"] = 0,
                     ["TORUS"] = 0,
                     ["SPHERE"] = 0,
-                    ["NURBS"] = ff.NurbsFaceCount
+                    ["NURBS"] = nurbsCount
                 },
                 FacetedTriangles = 0,
                 Triangles = mesh.TriangleCount,

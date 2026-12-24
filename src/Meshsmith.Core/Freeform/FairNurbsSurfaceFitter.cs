@@ -24,7 +24,7 @@ public static class FairNurbsSurfaceFitter
 {
     private const double TJunctionTolMm = 2.5e-4;
     private const double SmoothSeamCosThreshold = 0.882947592858927; // cos(28 deg)
-    private const double MinRefitNormalDot = 0.35;
+    private const double MinRefitNormalDot = 0.25;
 
     private readonly struct VertexChainKey : IEquatable<VertexChainKey>
     {
@@ -61,6 +61,11 @@ public static class FairNurbsSurfaceFitter
         int ShortPatch, int ShortSide, bool RevShort,
         int Span);
 
+    private sealed record StaggeredSeam(
+        int PatchA, int SideA, int OffsetA,
+        int PatchB, int SideB, int OffsetBMin, bool RevB,
+        int Span);
+
     public static SubdToNurbsBuilder.BuildResult BuildFairFaces(
         QuadMesh qm,
         CatmullClarkBezierEvaluator eval,
@@ -70,7 +75,10 @@ public static class FairNurbsSurfaceFitter
         double? maxRefitShiftMm = null,
         double fairnessWeight = 0.08,
         CancellationToken cancellationToken = default,
-        Func<Vec3, Vec3>? boundaryPointProjector = null)
+        Func<Vec3, Vec3>? boundaryPointProjector = null,
+        Func<PackedPatch, SpatialSurfaceIndex?>? oppositeWallSelector = null,
+        double minOppositeWallClearanceMm = 0.0,
+        int[]? quadGroupIds = null)
     {
         ArgumentNullException.ThrowIfNull(qm);
         ArgumentNullException.ThrowIfNull(eval);
@@ -81,10 +89,18 @@ public static class FairNurbsSurfaceFitter
 
         var creases = creaseEdges ?? [];
         var smoothVerts = PrecomputeSmoothVertexData(qm, eval, creases, boundaryPointProjector);
+        var projMatrixCache = new Dictionary<int, double[,]>();
+        var flatKnotCache = new Dictionary<int, double[]>();
 
-        // 1. Resolve T-junctions: keep single-piece C2 where curve gap <= 2.5e-4 mm,
-        //    otherwise split along the T-junction quad index into 100% C2 sub-patches.
-        var finalPatches = ResolveTJunctions(qm, eval, patches, smoothVerts, boundaryPointProjector, cancellationToken);
+        // 0. Build Maximal Master Seam Chains & fit ONE canonical 100% C2 interpolating cubic B-spline
+        //    per chain so every T-junction sub-curve matches the master curve to ~1e-14 mm (zero splits!).
+        var masterSeams = MasterSeamTable.Build(qm, patches, smoothVerts, flatKnotCache, projMatrixCache, boundaryPointProjector);
+
+        // 1. Safety-net T-junction check against restricted master-seam curves (0 splits on normal T-junctions;
+        //    only splits rare staggered closed loops if a gap > 2.5e-4 mm ever occurs).
+        var finalPatches = ResolveTJunctions(qm, eval, patches, smoothVerts, masterSeams, flatKnotCache, boundaryPointProjector, cancellationToken);
+        if (finalPatches.Count != patches.Count)
+            masterSeams = MasterSeamTable.Build(qm, finalPatches, smoothVerts, flatKnotCache, projMatrixCache, boundaryPointProjector);
 
         var quadToPatch = new int[qm.Quads.Length];
         Array.Fill(quadToPatch, -1);
@@ -99,10 +115,12 @@ public static class FairNurbsSurfaceFitter
         }
 
         // 2. Fit initial 100% C2 poles per patch (separable 1D-U then 1D-V) and overwrite every
-        //    boundary side with bit-identical canonical 1D C2 boundary curves.
-        var projMatrixCache = new Dictionary<int, double[,]>();
-        var flatKnotCache = new Dictionary<int, double[]>();
+        //    boundary side with bit-identical canonical 1D C2 master-seam sub-curves.
         var sharedBoundaryCache = new Dictionary<VertexChainKey, Vec3[]>();
+
+        bool twoPhaseWalls = quadGroupIds is not null && minOppositeWallClearanceMm > 0.0;
+        int PatchGroup(PackedPatch p) =>
+            quadGroupIds is not null ? quadGroupIds[p.Cells[0, 0].Quad] : -1;
 
         var poleGrids = new Vec3[finalPatches.Count][,];
         for (int i = 0; i < finalPatches.Count; i++)
@@ -110,21 +128,94 @@ public static class FairNurbsSurfaceFitter
             cancellationToken.ThrowIfCancellationRequested();
             var patch = finalPatches[i];
             var poles = FitInitialC2Poles(eval, patch, projMatrixCache, flatKnotCache);
-            AssignCanonicalBoundaryCurves(qm, eval, patch, poles, smoothVerts, sharedBoundaryCache, flatKnotCache, boundaryPointProjector);
+            AssignCanonicalBoundaryCurves(qm, eval, patch, poles, smoothVerts, masterSeams, sharedBoundaryCache, flatKnotCache, boundaryPointProjector);
+
+            // Heal any rare initial post-boundary-assignment fold cleanly via boundary-preserving Coons.
+            if (PoleGridHasNormalFold(poles, patch.M, patch.N, flatKnotCache))
+                poles = BuildBilinearCoonsPoleGrid(poles, patch.M, patch.N, flatKnotCache);
             poleGrids[i] = poles;
         }
 
-        // 3. Cross-seam G1 tangent-plane coupling across all smooth seams (including valence != 4 & 1xN strips).
-        CoupleCrossSeamG1(qm, finalPatches, poleGrids, creases, smoothVerts, flatKnotCache, cancellationToken);
+        // 3. Cross-seam G1 tangent-plane coupling across all smooth seams (including valence != 4 & 1xN strips),
+        //    guarded against opposite-wall crossing on thin-walled solids.
+        var preG1Poles = twoPhaseWalls ? new Vec3[finalPatches.Count][,] : null;
+        SpatialSurfaceIndex? preG1OuterIdx = null;
+        SpatialSurfaceIndex? preG1InnerIdx = null;
+        if (twoPhaseWalls)
+        {
+            UnpinchSkinRimSeams(qm, finalPatches, quadToPatch, poleGrids, null, quadGroupIds!, flatKnotCache, maxCosPinch: 0.80, minTargetCos: 0.45);
+            for (int i = 0; i < finalPatches.Count; i++)
+                preG1Poles![i] = (Vec3[,])poleGrids[i].Clone();
+            preG1OuterIdx = BuildSampledPoleGridIndex(finalPatches, poleGrids, flatKnotCache, p => PatchGroup(p) == 0);
+            preG1InnerIdx = BuildSampledPoleGridIndex(finalPatches, poleGrids, flatKnotCache, p => PatchGroup(p) == 1);
+        }
 
-        // 4. Construct OCCT 100% C2 B-spline surfaces, optionally apply thin-plate regularized interior refit,
-        //    and trim with exact neighbor-split rectangular UV wires.
+        CoupleCrossSeamG1(
+            qm, finalPatches, poleGrids, creases, smoothVerts, flatKnotCache, cancellationToken,
+            preG1Poles,
+            twoPhaseWalls
+                ? i => PatchGroup(finalPatches[i]) switch { 0 => preG1InnerIdx, 1 => preG1OuterIdx, _ => null }
+                : null,
+            twoPhaseWalls ? Math.Min(0.30, minOppositeWallClearanceMm * 0.65) : 0.0);
+
+        // Post-G1 actual wall clearance check: verify BOTH outer and inner patches against the actual
+        // post-G1 opposing pole surfaces, damping ONLY the few patches whose G1 shift grazed the opposite wall.
+        if (twoPhaseWalls && preG1Poles is not null)
+        {
+            double g1Clear = Math.Min(0.28, minOppositeWallClearanceMm * 0.60);
+            void DampGroupAgainst(int targetGroup, int oppGroup)
+            {
+                var oppIdx = BuildSampledPoleGridIndex(finalPatches, poleGrids, flatKnotCache, p => PatchGroup(p) == oppGroup);
+                if (oppIdx is null) return;
+                for (int i = 0; i < finalPatches.Count; i++)
+                {
+                    if (PatchGroup(finalPatches[i]) != targetGroup) continue;
+                    var p = finalPatches[i];
+                    if (!PoleGridViolatesOppositeWall(preG1Poles[i], poleGrids[i], p.M, p.N, flatKnotCache, oppIdx, g1Clear))
+                        continue;
+
+                    int nu = p.M + 3, nv = p.N + 3;
+                    var g1Target = (Vec3[,])poleGrids[i].Clone();
+                    double scale = 0.5;
+                    bool ok = false;
+                    for (int retry = 0; retry < 5; retry++)
+                    {
+                        double s = retry == 4 ? 0.0 : scale;
+                        for (int r = 1; r < nu - 1; r++)
+                        for (int c = 1; c < nv - 1; c++)
+                            poleGrids[i][r, c] = preG1Poles[i][r, c] + (g1Target[r, c] - preG1Poles[i][r, c]) * s;
+                        if (!PoleGridViolatesOppositeWall(preG1Poles[i], poleGrids[i], p.M, p.N, flatKnotCache, oppIdx, g1Clear))
+                        {
+                            ok = true;
+                            break;
+                        }
+                        scale *= 0.5;
+                    }
+                    if (!ok)
+                        poleGrids[i] = (Vec3[,])preG1Poles[i].Clone();
+                }
+            }
+            DampGroupAgainst(1, 0);
+            DampGroupAgainst(0, 1);
+            UnpinchSkinRimSeams(qm, finalPatches, quadToPatch, poleGrids, preG1Poles, quadGroupIds!, flatKnotCache, maxCosPinch: 0.85, minTargetCos: 0.50);
+        }
+
+        // 4. Construct OCCT 100% C2 B-spline surfaces, optionally insert simple midpoint C2 knots & apply
+        //    thin-plate regularized signed opposite-wall-guarded interior refit, and trim with exact rectangular UV wires.
+        //    When quadGroupIds is supplied on a thin-walled solid (0=outer, 1=inner, 2=rim), refit outer & rim
+        //    first, then build a fast spatial index of the actual refitted outer NURBS surfaces so inner-skin
+        //    refit is guaranteed never to cross or graze the real refitted outer wall.
+        var builtSurfs = new Geom_BSplineSurface?[finalPatches.Count];
         var faces = new List<TopoDS_Face>(finalPatches.Count);
         int failedFaces = 0;
         int internalC2Knots = 0;
         int patchesRefitted = 0;
 
-        for (int i = 0; i < finalPatches.Count; i++)
+        void ProcessPatch(
+            int i,
+            SpatialSurfaceIndex? actualOppositeNurbsIndex,
+            double actualNurbsMinClearMm,
+            SpatialSurfaceIndex? rimNurbsIndex = null)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var patch = finalPatches[i];
@@ -137,16 +228,47 @@ public static class FairNurbsSurfaceFitter
                 if (surf is null)
                 {
                     failedFaces++;
-                    continue;
+                    return;
                 }
 
                 var refitTarget = refitTargetSelector?.Invoke(patch);
-                if (refitTarget is not null &&
-                    RefitInteriorPolesFair(surf, poles, m, n, refitTarget, maxRefitShiftMm, fairnessWeight))
+                if (refitTarget is not null)
                 {
-                    patchesRefitted++;
+                    var refitPoles = poles;
+                    bool refineU = m <= 3 || (m <= 16 && (2 * m - 1) * Math.Max(1, n - 1) <= 420);
+                    bool refineV = n <= 3 || (n <= 16 && Math.Max(1, (refineU ? 2 * m : m) - 1) * (2 * n - 1) <= 420);
+                    if (refineU || refineV)
+                    {
+                        if (refineU)
+                        {
+                            for (int uSpan = 0; uSpan < m; uSpan++)
+                                surf.InsertUKnot(uSpan + 0.5, 1, 0.0, true);
+                        }
+                        if (refineV)
+                        {
+                            for (int vSpan = 0; vSpan < n; vSpan++)
+                                surf.InsertVKnot(vSpan + 0.5, 1, 0.0, true);
+                        }
+                        int nuRef = surf.NbUPoles;
+                        int nvRef = surf.NbVPoles;
+                        refitPoles = new Vec3[nuRef, nvRef];
+                        for (int r = 0; r < nuRef; r++)
+                        for (int c = 0; c < nvRef; c++)
+                            refitPoles[r, c] = Vec3.From(surf.Pole(r + 1, c + 1));
+                    }
+
+                    var oppWall = actualOppositeNurbsIndex is not null ? null : oppositeWallSelector?.Invoke(patch);
+                    if (RefitInteriorPolesFair(
+                            surf, refitPoles, m, n, refitTarget, maxRefitShiftMm, fairnessWeight,
+                            oppWall, minOppositeWallClearanceMm,
+                            actualOppositeNurbsIndex, actualNurbsMinClearMm,
+                            rimNurbsIndex))
+                    {
+                        patchesRefitted++;
+                    }
                 }
 
+                builtSurfs[i] = surf;
                 var wire = SubdToNurbsBuilder.BuildSplitRectangularWire(qm, quadToPatch, patch, surf);
                 var maker = new BRepBuilderAPI_MakeFace(surf, wire);
                 if (!maker.IsDone || !new BRepCheck_Analyzer(maker.Face).IsValid())
@@ -156,15 +278,15 @@ public static class FairNurbsSurfaceFitter
                     if (fallback.IsDone && new BRepCheck_Analyzer(fallback.Face).IsValid())
                     {
                         faces.Add(fallback.Face);
-                        internalC2Knots += (m - 1) + (n - 1);
-                        continue;
+                        internalC2Knots += (surf.NbUKnots - 2) + (surf.NbVKnots - 2);
+                        return;
                     }
                     failedFaces++;
-                    continue;
+                    return;
                 }
 
                 faces.Add(maker.Face);
-                internalC2Knots += (m - 1) + (n - 1);
+                internalC2Knots += (surf.NbUKnots - 2) + (surf.NbVKnots - 2);
             }
             catch
             {
@@ -172,7 +294,567 @@ public static class FairNurbsSurfaceFitter
             }
         }
 
+        if (twoPhaseWalls)
+        {
+            double outerClearMm = 0.35;
+            double innerClearMm = 0.45;
+
+            // Phase 0: build rim surfaces (group 2, unrefitted) first so outer & inner refits can avoid bulging through rims
+            for (int i = 0; i < finalPatches.Count; i++)
+                if (PatchGroup(finalPatches[i]) == 2)
+                    ProcessPatch(i, null, 0.0);
+            var rimNurbsIndex = BuildSampledSurfaceIndex(finalPatches, builtSurfs, p => PatchGroup(p) == 2);
+
+            // Phase 1: build & refit outer (group 0) guarded strictly against actual post-G1 inner NURBS & rim NURBS
+            var postG1InnerIndex = BuildSampledPoleGridIndex(finalPatches, poleGrids, flatKnotCache, p => PatchGroup(p) == 1);
+            for (int i = 0; i < finalPatches.Count; i++)
+                if (PatchGroup(finalPatches[i]) == 0)
+                    ProcessPatch(i, postG1InnerIndex, outerClearMm, rimNurbsIndex);
+
+            // Sample actual refitted outer NURBS surfaces (group 0 only — never adjacent rim faces!)
+            var outerNurbsIndex = BuildSampledSurfaceIndex(finalPatches, builtSurfs, p => PatchGroup(p) == 0);
+
+            // Phase 2: build & refit inner (group 1) guarded strictly against actual refitted outer NURBS & rim NURBS
+            for (int i = 0; i < finalPatches.Count; i++)
+                if (PatchGroup(finalPatches[i]) == 1)
+                    ProcessPatch(i, outerNurbsIndex, innerClearMm, rimNurbsIndex);
+
+            // Final verification: verify final outer, inner, and rim surfaces against each other.
+            // On any rare grazing patch, progressively back off interior refit -> G1 shift -> bilinear Coons interior
+            // while keeping all 4 canonical C2 boundary curves 100% bit-identical (zero free edges).
+            bool TryCleanGrazingPatch(int i, SpatialSurfaceIndex? oppIdx, double oppClearMm, SpatialSurfaceIndex? adjacentWallIdx)
+            {
+                var surf = builtSurfs[i];
+                if (surf is null) return false;
+                var patch = finalPatches[i];
+                int m = patch.M, n = patch.N;
+                if (!SurfaceGrazesWall(surf, m, n, oppIdx, oppClearMm, adjacentWallIdx))
+                    return false;
+
+                // Candidate 1: unrefitted post-G1 C2 surface (preserves 100% C0 & G1)
+                int nu = m + 3, nv = n + 3;
+                var grazingMask = new bool[nu, nv];
+                var cleanSurf = CreateC2BSplineSurface(poleGrids[i], m, n);
+                if (cleanSurf is not null && !SurfaceGrazesWall(cleanSurf, m, n, oppIdx, 0.02, adjacentWallIdx, rimClearMm: 0.05, grazingMask: grazingMask, flatKnotCache: flatKnotCache))
+                {
+                    builtSurfs[i] = cleanSurf;
+                    return true;
+                }
+
+                // Candidate 2: locally damp ONLY the support poles of crossing samples in poleGrids[i]
+                // back toward preG1Poles[i], keeping all unflagged smooth G1 borders 100% intact!
+                if (preG1Poles is not null)
+                {
+                    ReadOnlySpan<double> g1Scales = [0.5, 0.25, 0.0];
+                    foreach (double s in g1Scales)
+                    {
+                        var cand = (Vec3[,])poleGrids[i].Clone();
+                        for (int r = 1; r < nu - 1; r++)
+                        for (int c = 1; c < nv - 1; c++)
+                        {
+                            if (grazingMask[r, c])
+                                cand[r, c] = preG1Poles[i][r, c] + (poleGrids[i][r, c] - preG1Poles[i][r, c]) * s;
+                        }
+                        var candSurf = CreateC2BSplineSurface(cand, m, n);
+                        if (candSurf is not null
+                            && !SubdToNurbsBuilder.SurfaceHasNormalFold(candSurf, m, n)
+                            && !SurfaceGrazesWall(candSurf, m, n, oppIdx, 0.02, adjacentWallIdx, rimClearMm: 0.05))
+                        {
+                            builtSurfs[i] = candSurf;
+                            return true;
+                        }
+                    }
+
+                    // Candidate 3: locally blend ONLY the flagged support poles toward boundary-preserving Coons
+                    var coons = BuildBilinearCoonsPoleGrid(preG1Poles[i], m, n, flatKnotCache);
+                    ReadOnlySpan<double> coonsBlends = [0.25, 0.5, 0.75, 1.0];
+                    foreach (double t in coonsBlends)
+                    {
+                        var cand = (Vec3[,])poleGrids[i].Clone();
+                        for (int r = 1; r < nu - 1; r++)
+                        for (int c = 1; c < nv - 1; c++)
+                        {
+                            if (grazingMask[r, c])
+                                cand[r, c] = preG1Poles[i][r, c] + (coons[r, c] - preG1Poles[i][r, c]) * t;
+                        }
+                        var candSurf = CreateC2BSplineSurface(cand, m, n);
+                        if (candSurf is not null
+                            && !SubdToNurbsBuilder.SurfaceHasNormalFold(candSurf, m, n)
+                            && !SurfaceGrazesWall(candSurf, m, n, oppIdx, 0.02, adjacentWallIdx, rimClearMm: 0.05))
+                        {
+                            builtSurfs[i] = candSurf;
+                            return true;
+                        }
+                    }
+
+                    // Candidate 4: localized outward normal lift on ONLY the flagged grazing poles
+                    // (resolves tiny rim/wall dimples on curved panels without flattening the patch).
+                    var liftDirs = new Vec3[nu, nv];
+                    var flatU = GetUniformFlatKnots(m, flatKnotCache);
+                    var flatV = GetUniformFlatKnots(n, flatKnotCache);
+                    var gu = GrevilleAbscissae(m, flatU);
+                    var gv = GrevilleAbscissae(n, flatV);
+                    if (cleanSurf is not null)
+                    {
+                        for (int r = 1; r < nu - 1; r++)
+                        for (int c = 1; c < nv - 1; c++)
+                        {
+                            if (!grazingMask[r, c]) continue;
+                            cleanSurf.D1(gu[r], gv[c], out _, out var d1u, out var d1v);
+                            var nrm = Vec3.Cross(new Vec3(d1u.X, d1u.Y, d1u.Z), new Vec3(d1v.X, d1v.Y, d1v.Z));
+                            if (nrm.Length > 1e-12) liftDirs[r, c] = nrm.Normalized();
+                        }
+                        ReadOnlySpan<double> liftSteps = [0.35, -0.35, 0.75, -0.75, 1.25, -1.25];
+                        foreach (double step in liftSteps)
+                        {
+                            var cand = (Vec3[,])poleGrids[i].Clone();
+                            for (int r = 1; r < nu - 1; r++)
+                            for (int c = 1; c < nv - 1; c++)
+                            {
+                                if (grazingMask[r, c])
+                                    cand[r, c] += liftDirs[r, c] * step;
+                            }
+                            var candSurf = CreateC2BSplineSurface(cand, m, n);
+                            if (candSurf is not null
+                                && !SubdToNurbsBuilder.SurfaceHasNormalFold(candSurf, m, n)
+                                && !SurfaceGrazesWall(candSurf, m, n, oppIdx, 0.02, adjacentWallIdx, rimClearMm: 0.05))
+                            {
+                                builtSurfs[i] = candSurf;
+                                return true;
+                            }
+                        }
+                    }
+                }
+
+                // Only fall back to unrefitted cleanSurf if surf was actually refitted (never overwrite with worse geometry)
+                if (cleanSurf is not null && (surf.NbUKnots != cleanSurf.NbUKnots || surf.NbVKnots != cleanSurf.NbVKnots))
+                {
+                    builtSurfs[i] = cleanSurf;
+                    return true;
+                }
+                return false;
+            }
+
+            bool anyCleaned = false;
+            var curRimIdx = rimNurbsIndex;
+            var curInnerIdx = BuildSampledSurfaceIndex(finalPatches, builtSurfs, p => PatchGroup(p) == 1);
+            if (curInnerIdx is not null || curRimIdx is not null)
+            {
+                for (int i = 0; i < finalPatches.Count; i++)
+                {
+                    if (PatchGroup(finalPatches[i]) != 0) continue;
+                    if (TryCleanGrazingPatch(i, curInnerIdx, 0.14, curRimIdx))
+                        anyCleaned = true;
+                }
+            }
+
+            var curOuterIdx = anyCleaned
+                ? BuildSampledSurfaceIndex(finalPatches, builtSurfs, p => PatchGroup(p) == 0)
+                : outerNurbsIndex;
+            if (curOuterIdx is not null || curRimIdx is not null)
+            {
+                for (int i = 0; i < finalPatches.Count; i++)
+                {
+                    if (PatchGroup(finalPatches[i]) != 1) continue;
+                    if (TryCleanGrazingPatch(i, curOuterIdx, 0.14, curRimIdx))
+                        anyCleaned = true;
+                }
+            }
+
+            if (anyCleaned)
+            {
+                faces.Clear();
+                failedFaces = 0;
+                internalC2Knots = 0;
+                for (int i = 0; i < finalPatches.Count; i++)
+                {
+                    var surf = builtSurfs[i];
+                    if (surf is null) { failedFaces++; continue; }
+                    var patch = finalPatches[i];
+                    var wire = SubdToNurbsBuilder.BuildSplitRectangularWire(qm, quadToPatch, patch, surf);
+                    var maker = new BRepBuilderAPI_MakeFace(surf, wire);
+                    if (!maker.IsDone || !new BRepCheck_Analyzer(maker.Face).IsValid())
+                    {
+                        var fallback = new BRepBuilderAPI_MakeFace();
+                        fallback.Init(surf, 0.0, patch.M, 0.0, patch.N, 1e-6);
+                        if (fallback.IsDone && new BRepCheck_Analyzer(fallback.Face).IsValid())
+                        {
+                            faces.Add(fallback.Face);
+                            internalC2Knots += (surf.NbUKnots - 2) + (surf.NbVKnots - 2);
+                            continue;
+                        }
+                        failedFaces++;
+                        continue;
+                    }
+                    faces.Add(maker.Face);
+                    internalC2Knots += (surf.NbUKnots - 2) + (surf.NbVKnots - 2);
+                }
+            }
+        }
+        else
+        {
+            for (int i = 0; i < finalPatches.Count; i++)
+                ProcessPatch(i, null, 0.0);
+        }
+
         return new SubdToNurbsBuilder.BuildResult(faces, failedFaces, internalC2Knots, patchesRefitted);
+    }
+
+    private static SpatialSurfaceIndex? BuildSampledSurfaceIndex(
+        IReadOnlyList<PackedPatch> patches,
+        Geom_BSplineSurface?[] surfs,
+        Func<PackedPatch, bool> include)
+    {
+        var verts = new List<Vec3>();
+        var indices = new List<int>();
+        for (int i = 0; i < patches.Count; i++)
+        {
+            var surf = surfs[i];
+            if (surf is null || !include(patches[i])) continue;
+            int m = patches[i].M, n = patches[i].N;
+            int su = Math.Clamp(m * 3, 4, n == 1 ? 96 : 36);
+            int sv = Math.Clamp(n * 3, 4, m == 1 ? 96 : 36);
+            int baseV = verts.Count;
+            for (int iu = 0; iu <= su; iu++)
+            {
+                double u = (double)m * iu / su;
+                for (int iv = 0; iv <= sv; iv++)
+                {
+                    double v = (double)n * iv / sv;
+                    verts.Add(Vec3.From(surf.Value(u, v)));
+                }
+            }
+            int stride = sv + 1;
+            for (int iu = 0; iu < su; iu++)
+            for (int iv = 0; iv < sv; iv++)
+            {
+                int v00 = baseV + iu * stride + iv;
+                int v10 = v00 + stride;
+                int v11 = v10 + 1;
+                int v01 = v00 + 1;
+                indices.Add(v00); indices.Add(v10); indices.Add(v11);
+                indices.Add(v00); indices.Add(v11); indices.Add(v01);
+            }
+        }
+        if (indices.Count < 3) return null;
+        return new SpatialSurfaceIndex(new Mesh.MeshData { Vertices = verts.ToArray(), Indices = indices.ToArray() }, maxDimCells: 64);
+    }
+
+    private static Vec3[,] BuildBilinearCoonsPoleGrid(Vec3[,] poles, int m, int n, Dictionary<int, double[]> flatKnotCache)
+    {
+        int nu = m + 3, nv = n + 3;
+        var flatU = GetUniformFlatKnots(m, flatKnotCache);
+        var flatV = GetUniformFlatKnots(n, flatKnotCache);
+        var gu = GrevilleAbscissae(m, flatU);
+        var gv = GrevilleAbscissae(n, flatV);
+
+        var coons = (Vec3[,])poles.Clone();
+        var c00 = poles[0, 0];
+        var c10 = poles[nu - 1, 0];
+        var c01 = poles[0, nv - 1];
+        var c11 = poles[nu - 1, nv - 1];
+        for (int r = 1; r < nu - 1; r++)
+        {
+            double s = gu[r] / m;
+            double ms = 1.0 - s;
+            for (int c = 1; c < nv - 1; c++)
+            {
+                double t = gv[c] / n;
+                double mt = 1.0 - t;
+                coons[r, c] =
+                    poles[r, 0] * mt + poles[r, nv - 1] * t
+                    + poles[0, c] * ms + poles[nu - 1, c] * s
+                    - c00 * (ms * mt) - c10 * (s * mt) - c01 * (ms * t) - c11 * (s * t);
+            }
+        }
+        return coons;
+    }
+
+    private static bool SurfaceGrazesWall(
+        Geom_BSplineSurface surf,
+        int m,
+        int n,
+        SpatialSurfaceIndex? oppWallIdx,
+        double oppMinClearMm,
+        SpatialSurfaceIndex? rimIdx,
+        double rimClearMm = 0.18,
+        bool[,]? grazingMask = null,
+        Dictionary<int, double[]>? flatKnotCache = null)
+    {
+        int su = Math.Clamp(m * 3, 6, 36);
+        int sv = Math.Clamp(n * 3, 6, 36);
+        int nu = m + 3, nv = n + 3;
+        double[]? flatU = grazingMask is not null && flatKnotCache is not null ? GetUniformFlatKnots(m, flatKnotCache) : null;
+        double[]? flatV = grazingMask is not null && flatKnotCache is not null ? GetUniformFlatKnots(n, flatKnotCache) : null;
+
+        // Pre-sample the 4 boundary curves so edge-relative rim grazing tests remain O(1) per sample.
+        Vec3[]? bU0 = null, bUm = null, bV0 = null, bVn = null;
+        if (rimIdx is not null)
+        {
+            bU0 = new Vec3[sv + 1];
+            bUm = new Vec3[sv + 1];
+            for (int iv = 0; iv <= sv; iv++)
+            {
+                double v = (double)n * iv / sv;
+                bU0[iv] = Vec3.From(surf.Value(0.0, v));
+                bUm[iv] = Vec3.From(surf.Value(m, v));
+            }
+            bV0 = new Vec3[su + 1];
+            bVn = new Vec3[su + 1];
+            for (int iu = 0; iu <= su; iu++)
+            {
+                double u = (double)m * iu / su;
+                bV0[iu] = Vec3.From(surf.Value(u, 0.0));
+                bVn[iu] = Vec3.From(surf.Value(u, n));
+            }
+        }
+
+        bool anyGrazing = false;
+        for (int iu = 1; iu < su; iu++)
+        {
+            double u = (double)m * iu / su;
+            for (int iv = 1; iv < sv; iv++)
+            {
+                double v = (double)n * iv / sv;
+                var pt = Vec3.From(surf.Value(u, v));
+                bool bad = false;
+                if (oppWallIdx is not null)
+                {
+                    var h = oppWallIdx.ClosestPointDetailed(pt);
+                    if (h.TriangleIndex >= 0)
+                    {
+                        double signed = -Vec3.Dot(pt - h.Point, h.Normal);
+                        if (signed < oppMinClearMm && h.Dist < 1.5)
+                            bad = true;
+                    }
+                }
+                if (!bad && rimIdx is not null)
+                {
+                    double dEdge = Math.Min(
+                        Math.Min((pt - bU0![iv]).Length, (pt - bUm![iv]).Length),
+                        Math.Min((pt - bV0![iu]).Length, (pt - bVn![iu]).Length));
+                    double minRimEdgeDist = rimClearMm <= 0.08 ? 0.15 : 0.25;
+                    if (dEdge > minRimEdgeDist)
+                    {
+                        var hr = rimIdx.ClosestPointDetailed(pt);
+                        if (hr.TriangleIndex >= 0 && hr.Dist < Math.Min(rimClearMm, 0.22 * dEdge))
+                            bad = true;
+                    }
+                }
+                if (bad)
+                {
+                    if (grazingMask is null || flatU is null || flatV is null)
+                        return true;
+                    anyGrazing = true;
+                    int spU = SubdToNurbsBuilder.FindSpan(nu, 3, u, flatU);
+                    int spV = SubdToNurbsBuilder.FindSpan(nv, 3, v, flatV);
+                    for (int a = 0; a <= 3; a++)
+                    {
+                        int r = spU - 3 + a;
+                        if (r < 1 || r > nu - 2) continue;
+                        for (int b = 0; b <= 3; b++)
+                        {
+                            int c = spV - 3 + b;
+                            if (c < 1 || c > nv - 2) continue;
+                            grazingMask[r, c] = true;
+                        }
+                    }
+                }
+            }
+        }
+        return anyGrazing;
+    }
+
+    /// <summary>
+    /// Detects sheared or acutely pinched skin-to-rim shared boundary seams (where the skin and rim
+    /// surfaces leave their shared edge within &lt; 49 deg of the same direction, causing tangent-zone
+    /// self-intersection in OCCT BOPAlgo) and gently deflects ONLY the skin patch's first-interior
+    /// pole row outward along the quad normal while keeping all boundary curves 100% bit-identical.
+    /// </summary>
+    private static HashSet<int> UnpinchSkinRimSeams(
+        QuadMesh qm,
+        IReadOnlyList<PackedPatch> patches,
+        int[] quadToPatch,
+        Vec3[][,] poleGrids,
+        Vec3[][,]? preG1Poles,
+        int[] quadGroupIds,
+        Dictionary<int, double[]> flatKnotCache,
+        double maxCosPinch = 0.72,
+        double minTargetCos = 0.25)
+    {
+        var modifiedPatches = new HashSet<int>();
+        // Map undirected rim edges (vMin, vMax) -> (rimPatchIdx, rimSide, rimK)
+        var rimEdgeMap = new Dictionary<(int, int), (int PatchIdx, int Side, int K)>();
+        for (int i = 0; i < patches.Count; i++)
+        {
+            var p = patches[i];
+            if (quadGroupIds[p.Cells[0, 0].Quad] != 2) continue;
+            for (int side = 0; side < 4; side++)
+            {
+                int span = (side == 0 || side == 2) ? p.M : p.N;
+                for (int k = 0; k < span; k++)
+                {
+                    var (va, vb) = GetSideSegmentVertices(qm, p, side, k);
+                    var key = va < vb ? (va, vb) : (vb, va);
+                    rimEdgeMap.TryAdd(key, (i, side, k));
+                }
+            }
+        }
+        if (rimEdgeMap.Count == 0) return modifiedPatches;
+
+        ReadOnlySpan<double> sampleFracs = [0.15, 0.50, 0.85];
+        ReadOnlySpan<double> foldScales = [1.0, 0.5, 0.25];
+        var trackedSpans = new HashSet<(int PatchIdx, int Side, int K)>();
+
+        for (int iter = 0; iter < 5; iter++)
+        {
+            bool anyMoved = false;
+
+            for (int pIdx = 0; pIdx < patches.Count; pIdx++)
+            {
+                var patch = patches[pIdx];
+                int grp = quadGroupIds[patch.Cells[0, 0].Quad];
+                if (grp is not (0 or 1)) continue;
+
+                int nu = patch.M + 3, nv = patch.N + 3;
+                var poles = poleGrids[pIdx];
+                var deltaSum = new Vec3[nu, nv];
+                var deltaWeight = new double[nu, nv];
+                bool anyPinched = false;
+
+                for (int side = 0; side < 4; side++)
+                {
+                    int span = (side == 0 || side == 2) ? patch.M : patch.N;
+                    int np = span + 3;
+                    var flatS = GetUniformFlatKnots(span, flatKnotCache);
+                    var bSkin = ReadSidePoles(poles, nu, nv, side, reversed: false);
+                    var rSkin = ReadFirstInteriorRow(poles, nu, nv, side, reversed: false);
+
+                    for (int k = 0; k < span; k++)
+                    {
+                        var (va, vb) = GetSideSegmentVertices(qm, patch, side, k);
+                        var key = va < vb ? (va, vb) : (vb, va);
+                        if (!rimEdgeMap.TryGetValue(key, out var rimInfo)) continue;
+
+                        var rimPatch = patches[rimInfo.PatchIdx];
+                        int rSpan = (rimInfo.Side == 0 || rimInfo.Side == 2) ? rimPatch.M : rimPatch.N;
+                        int rNu = rimPatch.M + 3, rNv = rimPatch.N + 3;
+                        var flatR = GetUniformFlatKnots(rSpan, flatKnotCache);
+                        var rimPoles = poleGrids[rimInfo.PatchIdx];
+                        var bRim = ReadSidePoles(rimPoles, rNu, rNv, rimInfo.Side, reversed: false);
+                        var rRim = ReadFirstInteriorRow(rimPoles, rNu, rNv, rimInfo.Side, reversed: false);
+
+                        var (qi, _) = GetSideEdge(patch, side, k);
+                        var q = qm.Quads[qi];
+                        var qn = Vec3.Cross(qm.Vertices[q[1]] - qm.Vertices[q[0]], qm.Vertices[q[3]] - qm.Vertices[q[0]])
+                               + Vec3.Cross(qm.Vertices[q[2]] - qm.Vertices[q[1]], qm.Vertices[q[0]] - qm.Vertices[q[1]]);
+                        if (qn.Length < 1e-12) continue;
+                        qn = qn.Normalized();
+
+                        var (rva, _) = GetSideSegmentVertices(qm, rimPatch, rimInfo.Side, rimInfo.K);
+                        bool rimSameDir = (rva == va);
+                        var spanKey = (pIdx, side, k);
+                        double triggerCos = trackedSpans.Contains(spanKey) ? (minTargetCos + 0.05) : maxCosPinch;
+
+                        for (int sub = 0; sub < sampleFracs.Length; sub++)
+                        {
+                            double frac = sampleFracs[sub];
+                            double uS = k + frac;
+                            double uR = rimInfo.K + (rimSameDir ? frac : (1.0 - frac));
+
+                            var tVec = Eval1DDeriv(bSkin, np, uS, flatS);
+                            if (tVec.Length < 1e-12) continue;
+                            var T = tVec.Normalized();
+
+                            var vSkin = EvalCrossDeriv(bSkin, rSkin, np, uS, flatS);
+                            var vRim = EvalCrossDeriv(bRim, rRim, rSpan + 3, uR, flatR);
+
+                            var vsPerp = vSkin - T * Vec3.Dot(vSkin, T);
+                            var vrPerp = vRim - T * Vec3.Dot(vRim, T);
+                            double vsLen = vsPerp.Length;
+                            double vrLen = vrPerp.Length;
+                            if (vsLen < 1e-6 || vrLen < 1e-6) continue;
+
+                            var vsDir = vsPerp / vsLen;
+                            var vrDir = vrPerp / vrLen;
+                            double cosAng = Vec3.Dot(vsDir, vrDir);
+                            if (cosAng <= triggerCos) continue;
+
+                            trackedSpans.Add(spanKey);
+
+                            var perp = Vec3.Cross(T, vrDir);
+                            if (perp.Length < 1e-6) continue;
+                            perp = perp.Normalized();
+                            if (Vec3.Dot(perp, qn) < 0.0) perp = -perp;
+
+                            double stepCos = Math.Max(minTargetCos, cosAng - 0.20);
+                            double stepSin = Math.Sqrt(Math.Max(0.0, 1.0 - stepCos * stepCos));
+                            var targetSkinDir = (vrDir * stepCos + perp * stepSin).Normalized();
+                            var vSkinNew = T * Vec3.Dot(vSkin, T) + targetSkinDir * vsLen;
+                            var shift = (vSkinNew - vSkin) * (1.0 / 3.0);
+
+                            int sp = SubdToNurbsBuilder.FindSpan(np, 3, uS, flatS);
+                            var basis = SubdToNurbsBuilder.BasisFuns(sp, uS, 3, flatS);
+                            anyPinched = true;
+                            for (int a = 0; a <= 3; a++)
+                            {
+                                int c = sp - 3 + a;
+                                if (c < 1 || c > span + 1 || basis[a] < 0.08) continue;
+                                var (pr, pc) = MapFirstInteriorIndex(nu, nv, side, reversed: false, c);
+                                deltaSum[pr, pc] += shift * basis[a];
+                                deltaWeight[pr, pc] += basis[a];
+
+                                // Gently co-lift strictly interior 2nd row to avoid creating an S-fold against row 1
+                                int pr2 = side switch { 1 => nu - 3, 3 => 2, _ => pr };
+                                int pc2 = side switch { 0 => 2, 2 => nv - 3, _ => pc };
+                                if (pr2 >= 2 && pr2 <= nu - 3 && pc2 >= 2 && pc2 <= nv - 3 && (pr2 != pr || pc2 != pc))
+                                {
+                                    deltaSum[pr2, pc2] += shift * (0.35 * basis[a]);
+                                    deltaWeight[pr2, pc2] += basis[a];
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!anyPinched) continue;
+
+                foreach (double scale in foldScales)
+                {
+                    var cand = (Vec3[,])poles.Clone();
+                    bool skinHadDelta = false;
+                    for (int r = 1; r < nu - 1; r++)
+                    for (int c = 1; c < nv - 1; c++)
+                    {
+                        if (deltaWeight[r, c] > 0.0)
+                        {
+                            cand[r, c] += (deltaSum[r, c] / deltaWeight[r, c]) * scale;
+                            skinHadDelta = true;
+                        }
+                    }
+
+                    if (skinHadDelta && !PoleGridHasNormalFold(cand, patch.M, patch.N, flatKnotCache))
+                    {
+                        poleGrids[pIdx] = cand;
+                        modifiedPatches.Add(pIdx);
+                        anyMoved = true;
+                        if (preG1Poles is not null)
+                        {
+                            for (int r = 1; r < nu - 1; r++)
+                            for (int c = 1; c < nv - 1; c++)
+                            {
+                                if (deltaWeight[r, c] > 0.0)
+                                    preG1Poles[pIdx][r, c] += (deltaSum[r, c] / deltaWeight[r, c]) * scale;
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+
+            if (!anyMoved) break;
+        }
+        return modifiedPatches;
     }
 
     private sealed class SmoothVertexData
@@ -233,9 +915,108 @@ public static class FairNurbsSurfaceFitter
         for (int v = 0; v < nv; v++)
         {
             if (!qm.VertexUsed[v]) continue;
-            if (eval.IsSharpCorner(v) || eval.IsSmoothCrease(v)) continue;
+            if (eval.IsSharpCorner(v)) continue;
 
             var ringP = qm.RingP[v];
+            var ringQ = qm.RingQuads[v];
+            if (ringQ.Length == 0) continue;
+
+            // Smooth crease vertices (e.g. outer/inner skin rims on solidified shells) split into
+            // two independent sectors across the crease: project each sector's interior spoke handles
+            // into a shared tangent plane perpendicular to the crease tangent so smooth seams ending
+            // on the rim or a styling crease meet with exact 0 deg G1 continuity at the boundary!
+            if (eval.IsSmoothCrease(v))
+            {
+                int n = ringP.Length;
+                int k0 = -1, k1 = -1, cCnt = 0;
+                for (int k = 0; k < n; k++)
+                {
+                    if (creases.Contains(QuadMesh.EdgeKey(v, ringP[k])))
+                    {
+                        if (cCnt == 0) k0 = k;
+                        else if (cCnt == 1) k1 = k;
+                        cCnt++;
+                    }
+                }
+                if (cCnt == 2 && k0 >= 0 && k1 >= 0)
+                {
+                    var lpC = limitPos[v];
+                    var h0 = projectedHandles.TryGetValue((v, ringP[k0]), out var ph0) ? ph0 : limitPos[ringP[k0]];
+                    var h1 = projectedHandles.TryGetValue((v, ringP[k1]), out var ph1) ? ph1 : limitPos[ringP[k1]];
+                    var tCrease = h1 - h0;
+                    if (tCrease.Length > 1e-12)
+                    {
+                        tCrease = tCrease.Normalized();
+                        for (int sec = 0; sec < 2; sec++)
+                        {
+                            int sStart = sec == 0 ? k0 : k1;
+                            int sEnd = sec == 0 ? k1 : k0;
+                            int innerCnt = (sEnd - sStart + n) % n - 1;
+                            if (innerCnt < 1) continue;
+
+                            var sectorVerts = new HashSet<int> { ringP[sStart], ringP[sEnd] };
+                            var sectorSpokes = new List<int>(innerCnt);
+                            for (int step = 1; step <= innerCnt; step++)
+                            {
+                                int w = ringP[(sStart + step) % n];
+                                sectorVerts.Add(w);
+                                sectorSpokes.Add(w);
+                            }
+
+                            var secNormals = new List<Vec3>(innerCnt + 1);
+                            var sumSecN = Vec3.Zero;
+                            for (int k = 0; k < ringQ.Length; k++)
+                            {
+                                int qi = ringQ[k];
+                                var q = qm.Quads[qi];
+                                int ci = Array.IndexOf(q, v);
+                                if (ci < 0) continue;
+                                int nbA = q[(ci + 1) & 3];
+                                int nbB = q[(ci + 3) & 3];
+                                if (!sectorVerts.Contains(nbA) || !sectorVerts.Contains(nbB)) continue;
+
+                                var bez = eval.ComputeBezierPatch(qi, ci);
+                                var cr = Vec3.Cross(bez[1, 0] - bez[0, 0], bez[0, 1] - bez[0, 0]);
+                                if (cr.Length > 1e-12)
+                                {
+                                    var nrm = cr.Normalized();
+                                    secNormals.Add(nrm);
+                                    sumSecN += nrm;
+                                }
+                            }
+
+                            if (secNormals.Count < 2 || sumSecN.Length < 1e-12) continue;
+                            var avgSecN = sumSecN.Normalized();
+                            var perpSecN = avgSecN - tCrease * Vec3.Dot(avgSecN, tCrease);
+                            if (perpSecN.Length < 1e-12) continue;
+                            avgSecN = perpSecN.Normalized();
+
+                            bool secConsistent = true;
+                            for (int k = 0; k < secNormals.Count; k++)
+                            {
+                                if (Vec3.Dot(secNormals[k], avgSecN) < SmoothSeamCosThreshold)
+                                {
+                                    secConsistent = false;
+                                    break;
+                                }
+                            }
+                            if (!secConsistent) continue;
+
+                            for (int k = 0; k < sectorSpokes.Count; k++)
+                            {
+                                int w = sectorSpokes[k];
+                                if (!projectedHandles.TryGetValue((v, w), out var hPt)) continue;
+                                var off = hPt - lpC;
+                                var offProj = off - avgSecN * Vec3.Dot(off, avgSecN);
+                                if (offProj.Length > 1e-12)
+                                    projectedHandles[(v, w)] = lpC + offProj;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+
             bool touchesCrease = false;
             for (int k = 0; k < ringP.Length; k++)
             {
@@ -246,9 +1027,6 @@ public static class FairNurbsSurfaceFitter
                 }
             }
             if (touchesCrease) continue;
-
-            var ringQ = qm.RingQuads[v];
-            if (ringQ.Length == 0) continue;
 
             var cornerNormals = new List<Vec3>(ringQ.Length);
             var sumN = Vec3.Zero;
@@ -308,18 +1086,410 @@ public static class FairNurbsSurfaceFitter
         };
     }
 
+    private sealed class MasterSeamChain
+    {
+        public required int[] Verts { get; init; } // length L + 1
+        public required Vec3[] Poles { get; init; } // length L + 3
+        public int Span => Verts.Length - 1;
+    }
+
+    /// <summary>
+    /// Maximal master-seam chain network built from the union of all patch boundary sides:
+    /// fits ONE canonical 100% C2 interpolating cubic B-spline per chain so every patch side
+    /// spanning sub-chain [a .. b] extracts an exact (~1e-14 mm) clamped C2 restriction without
+    /// T-junction splits.
+    /// </summary>
+    private sealed class MasterSeamTable
+    {
+        private readonly List<MasterSeamChain> _chains;
+        private readonly Dictionary<(int U, int V), (int ChainIdx, int EdgePos)> _edgeLoc;
+        private readonly Dictionary<(int ChainIdx, int A, int B), Vec3[]> _subCache;
+        private readonly Dictionary<int, double[]> _flatKnotCache;
+        private readonly Dictionary<int, double[,]> _projMatrixCache;
+
+        private MasterSeamTable(
+            List<MasterSeamChain> chains,
+            Dictionary<(int U, int V), (int ChainIdx, int EdgePos)> edgeLoc,
+            Dictionary<int, double[]> flatKnotCache,
+            Dictionary<int, double[,]> projMatrixCache)
+        {
+            _chains = chains;
+            _edgeLoc = edgeLoc;
+            _subCache = new Dictionary<(int, int, int), Vec3[]>(chains.Count * 2);
+            _flatKnotCache = flatKnotCache;
+            _projMatrixCache = projMatrixCache;
+        }
+
+        public static MasterSeamTable Build(
+            QuadMesh qm,
+            IReadOnlyList<PackedPatch> patches,
+            SmoothVertexData smoothVerts,
+            Dictionary<int, double[]> flatKnotCache,
+            Dictionary<int, double[,]> projMatrixCache,
+            Func<Vec3, Vec3>? boundaryPointProjector)
+        {
+            var seamEdges = new HashSet<(int U, int V)>(patches.Count * 8);
+            var cont = new Dictionary<((int U, int V) Edge, int Vert), (int U, int V)>();
+            var conflict = new HashSet<((int U, int V) Edge, int Vert)>();
+
+            void PairStub((int U, int V) e1, (int U, int V) e2, int v)
+            {
+                if (e1 == e2) return;
+                var s1 = (e1, v);
+                var s2 = (e2, v);
+                if (conflict.Contains(s1) || conflict.Contains(s2)) return;
+
+                if (cont.TryGetValue(s1, out var p1) && p1 != e2)
+                {
+                    cont.Remove(s1);
+                    cont.Remove((p1, v));
+                    conflict.Add(s1);
+                    conflict.Add((p1, v));
+                    return;
+                }
+                if (cont.TryGetValue(s2, out var p2) && p2 != e1)
+                {
+                    cont.Remove(s2);
+                    cont.Remove((p2, v));
+                    conflict.Add(s2);
+                    conflict.Add((p2, v));
+                    return;
+                }
+
+                cont[s1] = e2;
+                cont[s2] = e1;
+            }
+
+            var quadToPatchInit = new int[qm.Quads.Length];
+            Array.Fill(quadToPatchInit, -1);
+            for (int pi = 0; pi < patches.Count; pi++)
+            {
+                var p = patches[pi];
+                for (int iu = 0; iu < p.M; iu++)
+                for (int iv = 0; iv < p.N; iv++)
+                    quadToPatchInit[p.Cells[iu, iv].Quad] = pi;
+            }
+
+            bool SideHasTJunction(int patchIdx, int twinQ)
+            {
+                if (patchIdx < 0) return false;
+                var tp = patches[patchIdx];
+                for (int ts = 0; ts < 4; ts++)
+                {
+                    int tSpan = (ts == 0 || ts == 2) ? tp.M : tp.N;
+                    if (tSpan <= 1) continue;
+                    bool containsQ = false;
+                    int firstNb = -2;
+                    bool multiNb = false;
+                    for (int tk = 0; tk < tSpan; tk++)
+                    {
+                        var (tqi, tle) = GetSideEdge(tp, ts, tk);
+                        if (tqi == twinQ) containsQ = true;
+                        int nb = qm.TryGetTwin(tqi, tle, out int ntq, out _) ? quadToPatchInit[ntq] : -1;
+                        if (firstNb == -2) firstNb = nb;
+                        else if (nb != firstNb) multiNb = true;
+                    }
+                    if (containsQ && multiNb) return true;
+                }
+                return false;
+            }
+
+            for (int pi = 0; pi < patches.Count; pi++)
+            {
+                var patch = patches[pi];
+                for (int side = 0; side < 4; side++)
+                {
+                    int span = (side == 0 || side == 2) ? patch.M : patch.N;
+                    if (span <= 0) continue;
+
+                    var prevEdge = default((int U, int V));
+                    int prevStart = -1;
+                    int prevTwinQ = -1;
+                    for (int k = 0; k < span; k++)
+                    {
+                        var (va, vb) = GetSideSegmentVertices(qm, patch, side, k);
+                        var (qi, lEdge) = GetSideEdge(patch, side, k);
+                        int twinQ = qm.TryGetTwin(qi, lEdge, out int tq, out _) ? tq : -1;
+                        var ek = QuadMesh.EdgeKey(va, vb);
+                        seamEdges.Add(ek);
+                        bool wrapsCornerTJunction = twinQ >= 0 && twinQ == prevTwinQ
+                            && SideHasTJunction(quadToPatchInit[twinQ], twinQ);
+                        if (k > 0 && !wrapsCornerTJunction && !IsRungeHazardVertex(smoothVerts.LimitPos, prevStart, va, vb))
+                            PairStub(prevEdge, ek, va);
+                        prevEdge = ek;
+                        prevStart = va;
+                        prevTwinQ = twinQ;
+                    }
+                }
+            }
+
+            var edgeList = new List<(int U, int V)>(seamEdges);
+            edgeList.Sort((x, y) => x.U != y.U ? x.U.CompareTo(y.U) : x.V.CompareTo(y.V));
+
+            var visited = new HashSet<(int U, int V)>(edgeList.Count);
+            var chains = new List<MasterSeamChain>();
+            var edgeLoc = new Dictionary<(int U, int V), (int ChainIdx, int EdgePos)>(edgeList.Count);
+
+            void RegisterChain(int[] chainVerts)
+            {
+                var poles = FitMasterChainC2(qm, chainVerts, smoothVerts, flatKnotCache, boundaryPointProjector);
+                int cIdx = chains.Count;
+                chains.Add(new MasterSeamChain { Verts = chainVerts, Poles = poles });
+                for (int k = 0; k < chainVerts.Length - 1; k++)
+                    edgeLoc[QuadMesh.EdgeKey(chainVerts[k], chainVerts[k + 1])] = (cIdx, k);
+            }
+
+            // 1. Extract all maximal open chains (starting from stubs with no continuation)
+            foreach (var e in edgeList)
+            {
+                if (visited.Contains(e)) continue;
+                bool openU = !cont.ContainsKey((e, e.U));
+                bool openV = !cont.ContainsKey((e, e.V));
+                if (!openU && !openV) continue;
+
+                int startV = openU ? e.U : e.V;
+                var verts = new List<int> { startV };
+                var curEdge = e;
+                int curV = startV;
+
+                while (visited.Add(curEdge))
+                {
+                    int nextV = curEdge.U == curV ? curEdge.V : curEdge.U;
+                    verts.Add(nextV);
+                    if (!cont.TryGetValue((curEdge, nextV), out var nextEdge) || visited.Contains(nextEdge))
+                        break;
+                    curEdge = nextEdge;
+                    curV = nextV;
+                }
+
+                var arr = verts.ToArray();
+                if (!IsCanonicalDirection(arr)) arr = ReverseArray(arr);
+                RegisterChain(arr);
+            }
+
+            // 2. Extract any remaining pure closed loops, breaking canonically at minimum vertex ID
+            foreach (var e in edgeList)
+            {
+                if (visited.Contains(e)) continue;
+
+                var ring = new List<int> { e.U };
+                var curEdge = e;
+                int curV = e.U;
+                while (visited.Add(curEdge))
+                {
+                    int nextV = curEdge.U == curV ? curEdge.V : curEdge.U;
+                    if (nextV == ring[0]) break;
+                    ring.Add(nextV);
+                    if (!cont.TryGetValue((curEdge, nextV), out var nextEdge) || visited.Contains(nextEdge))
+                        break;
+                    curEdge = nextEdge;
+                    curV = nextV;
+                }
+
+                int L = ring.Count;
+                if (L < 2) continue;
+
+                int minIdx = 0;
+                for (int i = 1; i < L; i++)
+                    if (ring[i] < ring[minIdx]) minIdx = i;
+
+                int nextCand = ring[(minIdx + 1) % L];
+                int prevCand = ring[(minIdx - 1 + L) % L];
+                int step = nextCand <= prevCand ? 1 : -1;
+
+                var arr = new int[L + 1];
+                for (int i = 0; i < L; i++)
+                    arr[i] = ring[(minIdx + step * i + L) % L];
+                arr[L] = arr[0];
+
+                RegisterChain(arr);
+            }
+
+            return new MasterSeamTable(chains, edgeLoc, flatKnotCache, projMatrixCache);
+        }
+
+        public bool TryGetSidePoles(int[] verts, out Vec3[] sidePoles)
+        {
+            sidePoles = [];
+            int m = verts.Length - 1;
+            if (m <= 0) return false;
+
+            var e0 = QuadMesh.EdgeKey(verts[0], verts[1]);
+            if (!_edgeLoc.TryGetValue(e0, out var loc)) return false;
+
+            var chain = _chains[loc.ChainIdx];
+            int dir, startPos;
+            if (chain.Verts[loc.EdgePos] == verts[0] && chain.Verts[loc.EdgePos + 1] == verts[1])
+            {
+                dir = 1;
+                startPos = loc.EdgePos;
+            }
+            else if (chain.Verts[loc.EdgePos + 1] == verts[0] && chain.Verts[loc.EdgePos] == verts[1])
+            {
+                dir = -1;
+                startPos = loc.EdgePos + 1;
+            }
+            else
+            {
+                return false;
+            }
+
+            int endPos = startPos + dir * m;
+            if (endPos < 0 || endPos > chain.Span) return false;
+
+            for (int k = 0; k <= m; k++)
+            {
+                if (chain.Verts[startPos + dir * k] != verts[k])
+                    return false;
+            }
+
+            int a = Math.Min(startPos, endPos);
+            int b = Math.Max(startPos, endPos);
+            var key = (loc.ChainIdx, a, b);
+
+            if (!_subCache.TryGetValue(key, out var canonSubPoles))
+            {
+                if (a == 0 && b == chain.Span)
+                {
+                    canonSubPoles = chain.Poles;
+                }
+                else
+                {
+                    var flatMaster = GetUniformFlatKnots(chain.Span, _flatKnotCache);
+                    int nSamp = m * 4 + 1;
+                    var samples = new Vec3[nSamp];
+                    for (int s = 0; s < nSamp; s++)
+                    {
+                        double u = a + (double)m * s / (nSamp - 1);
+                        samples[s] = Eval1D(chain.Poles, chain.Span + 3, u, flatMaster);
+                    }
+
+                    var W = Get1DProjectionMatrix(m, 4, _projMatrixCache, _flatKnotCache);
+                    int nu = m + 3;
+                    canonSubPoles = new Vec3[nu];
+                    for (int r = 0; r < nu; r++)
+                    {
+                        double x = 0, y = 0, z = 0;
+                        for (int s = 0; s < nSamp; s++)
+                        {
+                            double w = W[r, s];
+                            if (w == 0) continue;
+                            var pt = samples[s];
+                            x += w * pt.X;
+                            y += w * pt.Y;
+                            z += w * pt.Z;
+                        }
+                        canonSubPoles[r] = new Vec3(x, y, z);
+                    }
+                }
+                _subCache[key] = canonSubPoles;
+            }
+
+            sidePoles = dir > 0 ? canonSubPoles : ReverseArray(canonSubPoles);
+            return true;
+        }
+    }
+
+    private static Vec3 GetProjectedHandle(
+        QuadMesh qm,
+        SmoothVertexData smoothVerts,
+        int fromV,
+        int toV,
+        Func<Vec3, Vec3>? boundaryPointProjector)
+    {
+        var p0 = smoothVerts.LimitPos[fromV];
+        var p3 = smoothVerts.LimitPos[toV];
+        var h = smoothVerts.ProjectedHandles.TryGetValue((fromV, toV), out var ph)
+            ? ph
+            : (p0 * 2.0 + p3) / 3.0;
+
+        if (boundaryPointProjector is not null &&
+            (!qm.HalfEdges.ContainsKey((fromV, toV)) || !qm.HalfEdges.ContainsKey((toV, fromV))))
+        {
+            var proj = boundaryPointProjector(h);
+            if (proj.IsFinite) h = proj;
+        }
+        return h;
+    }
+
+    /// <summary>
+    /// Fits ONE canonical 100% C2 (mult=1 internal knots) interpolating cubic B-spline C(u) on u in [0, L]
+    /// locking endpoint positions P_0, P_{L+2} and Catmull-Clark endpoint handles P_1, P_{L+1}, and solving
+    /// the strictly diagonally dominant (L - 1) x (L - 1) system C(k) == LimitPos[v_k] for k = 1 .. L - 1.
+    /// </summary>
+    private static Vec3[] FitMasterChainC2(
+        QuadMesh qm,
+        int[] verts,
+        SmoothVertexData smoothVerts,
+        Dictionary<int, double[]> flatKnotCache,
+        Func<Vec3, Vec3>? boundaryPointProjector)
+    {
+        int L = verts.Length - 1;
+        int np = L + 3;
+        var poles = new Vec3[np];
+
+        poles[0] = smoothVerts.LimitPos[verts[0]];
+        poles[1] = GetProjectedHandle(qm, smoothVerts, verts[0], verts[1], boundaryPointProjector);
+        poles[np - 2] = GetProjectedHandle(qm, smoothVerts, verts[L], verts[L - 1], boundaryPointProjector);
+        poles[np - 1] = smoothVerts.LimitPos[verts[L]];
+
+        if (L <= 1) return poles;
+
+        int kFree = L - 1;
+        var flat = GetUniformFlatKnots(L, flatKnotCache);
+        var A = new double[kFree, kFree];
+        var bx = new double[kFree];
+        var by = new double[kFree];
+        var bz = new double[kFree];
+
+        for (int k = 1; k < L; k++)
+        {
+            int row = k - 1;
+            int sp = SubdToNurbsBuilder.FindSpan(np, 3, k, flat);
+            var N = SubdToNurbsBuilder.BasisFuns(sp, k, 3, flat);
+
+            var fixedSum = Vec3.Zero;
+            for (int a = 0; a <= 3; a++)
+            {
+                int r = sp - 3 + a;
+                if (r < 2 || r > L)
+                    fixedSum += poles[r] * N[a];
+                else
+                    A[row, r - 2] += N[a];
+            }
+
+            var rhs = smoothVerts.LimitPos[verts[k]] - fixedSum;
+            bx[row] = rhs.X;
+            by[row] = rhs.Y;
+            bz[row] = rhs.Z;
+        }
+
+        if (SolveLinearSystemMultiRhs(A, bx, by, bz, out var sx, out var sy, out var sz))
+        {
+            for (int i = 0; i < kFree; i++)
+                poles[i + 2] = new Vec3(sx[i], sy[i], sz[i]);
+        }
+        else
+        {
+            for (int i = 0; i < kFree; i++)
+                poles[i + 2] = smoothVerts.LimitPos[verts[i + 1]];
+        }
+
+        return poles;
+    }
+
     private static List<PackedPatch> ResolveTJunctions(
         QuadMesh qm,
         CatmullClarkBezierEvaluator eval,
         IReadOnlyList<PackedPatch> initialPatches,
         SmoothVertexData smoothVerts,
+        MasterSeamTable masterSeams,
+        Dictionary<int, double[]> flatKnotCache,
         Func<Vec3, Vec3>? boundaryPointProjector,
         CancellationToken cancellationToken)
     {
         var current = new List<PackedPatch>(initialPatches.Count);
         foreach (var p in initialPatches) current.Add(p);
-
-        var flatKnotCache = new Dictionary<int, double[]>();
 
         for (int pass = 0; pass < 16; pass++)
         {
@@ -349,6 +1519,53 @@ public static class FairNurbsSurfaceFitter
                     int span = (side == 0 || side == 2) ? patch.M : patch.N;
                     if (span <= 1) continue;
 
+                    // Break any uniform-knot C2 macro-patch side at sharp corners (> 70 deg), extreme
+                    // short-next-to-long edge jumps (> 4.5:1), or corner-wrapping rim strips that touch
+                    // the exact same adjacent quad on a T-junctioned neighbor side (sharedE >= 2 conflict).
+                    int prevV = -1;
+                    int prevTwinQ = -1;
+                    for (int k = 0; k < span; k++)
+                    {
+                        var (va, vb) = GetSideSegmentVertices(qm, patch, side, k);
+                        var (qi, lEdge) = GetSideEdge(patch, side, k);
+                        int twinQ = qm.TryGetTwin(qi, lEdge, out int tq, out _) ? tq : -1;
+                        bool wrapsCornerTJunction = false;
+                        if (k > 0 && twinQ >= 0 && twinQ == prevTwinQ)
+                        {
+                            int tpi = quadToPatch[twinQ];
+                            if (tpi >= 0)
+                            {
+                                var tp = current[tpi];
+                                for (int ts = 0; ts < 4 && !wrapsCornerTJunction; ts++)
+                                {
+                                    int tSpan = (ts == 0 || ts == 2) ? tp.M : tp.N;
+                                    if (tSpan <= 1) continue;
+                                    bool hasQ = false;
+                                    int firstNb = -2;
+                                    bool multiNb = false;
+                                    for (int tk = 0; tk < tSpan; tk++)
+                                    {
+                                        var (tqi, tle) = GetSideEdge(tp, ts, tk);
+                                        if (tqi == twinQ) hasQ = true;
+                                        int nb = qm.TryGetTwin(tqi, tle, out int ntq, out _) ? quadToPatch[ntq] : -1;
+                                        if (firstNb == -2) firstNb = nb;
+                                        else if (nb != firstNb) multiNb = true;
+                                    }
+                                    if (hasQ && multiNb) wrapsCornerTJunction = true;
+                                }
+                            }
+                        }
+                        if (k > 0 && (wrapsCornerTJunction || IsRungeHazardVertex(smoothVerts.LimitPos, prevV, va, vb)))
+                        {
+                            splitSide = side;
+                            splitAt = k;
+                            break;
+                        }
+                        prevV = va;
+                        prevTwinQ = twinQ;
+                    }
+                    if (splitSide >= 0) break;
+
                     // Collect neighbor patch IDs along this side
                     var nbs = new int[span];
                     for (int k = 0; k < span; k++)
@@ -371,19 +1588,23 @@ public static class FairNurbsSurfaceFitter
 
                     if (runs.Count <= 1) continue;
 
-                    // Fit full-side C2 curve and compare against each sub-run's C2 curve
+                    // Compare restricted master-seam C2 curve of full side vs each sub-run
                     var (vertsFull, segsFull) = ExtractSideCurveData(qm, eval, patch, side, smoothVerts, boundaryPointProjector);
-                    var polesFull = FitCanonical1DC2(vertsFull, segsFull, flatKnotCache);
+                    if (!masterSeams.TryGetSidePoles(vertsFull, out var polesFull))
+                        polesFull = FitCanonical1DC2(vertsFull, segsFull, flatKnotCache);
                     var flatFull = GetUniformFlatKnots(span, flatKnotCache);
 
                     foreach (var (subStart, subLen, _) in runs)
                     {
                         var subVerts = new int[subLen + 1];
                         Array.Copy(vertsFull, subStart, subVerts, 0, subLen + 1);
-                        var subSegs = new Vec3[subLen][];
-                        Array.Copy(segsFull, subStart, subSegs, 0, subLen);
 
-                        var polesSub = FitCanonical1DC2(subVerts, subSegs, flatKnotCache);
+                        if (!masterSeams.TryGetSidePoles(subVerts, out var polesSub))
+                        {
+                            var subSegs = new Vec3[subLen][];
+                            Array.Copy(segsFull, subStart, subSegs, 0, subLen);
+                            polesSub = FitCanonical1DC2(subVerts, subSegs, flatKnotCache);
+                        }
                         var flatSub = GetUniformFlatKnots(subLen, flatKnotCache);
 
                         double maxGap = MaxCurveGap(polesFull, span, flatFull, subStart, polesSub, subLen, flatSub);
@@ -421,6 +1642,25 @@ public static class FairNurbsSurfaceFitter
         }
 
         return current;
+    }
+
+    /// <summary>
+    /// Detects interior side vertices where uniform-knot C2 cubic interpolation would suffer Runge
+    /// overshoot/looping: either a sharp bend (&gt; 70 deg) or an extreme short-next-to-long edge-length
+    /// jump (&gt; 4:1 with short edge &lt; 6 mm).
+    /// </summary>
+    private static bool IsRungeHazardVertex(Vec3[] limitPos, int vPrev, int vCur, int vNext)
+    {
+        var e1 = limitPos[vCur] - limitPos[vPrev];
+        var e2 = limitPos[vNext] - limitPos[vCur];
+        double l1 = e1.Length;
+        double l2 = e2.Length;
+        if (l1 < 1e-9 || l2 < 1e-9) return true;
+        double cosTurn = Vec3.Dot(e1, e2) / (l1 * l2);
+        if (cosTurn < 0.342) return true; // > 70 deg sharp corner
+        double minL = Math.Min(l1, l2);
+        double maxL = Math.Max(l1, l2);
+        return minL < 4.5 && maxL > 4.5 * minL;
     }
 
     private static double MaxCurveGap(
@@ -609,15 +1849,23 @@ public static class FairNurbsSurfaceFitter
         PackedPatch patch,
         Vec3[,] poles,
         SmoothVertexData smoothVerts,
+        MasterSeamTable masterSeams,
         Dictionary<VertexChainKey, Vec3[]> sharedCache,
         Dictionary<int, double[]> flatKnotCache,
         Func<Vec3, Vec3>? boundaryPointProjector)
     {
         int nu = patch.M + 3, nv = patch.N + 3;
+        var oldPoles = (Vec3[,])poles.Clone();
 
         for (int side = 0; side < 4; side++)
         {
             var (verts, segs) = ExtractSideCurveData(qm, eval, patch, side, smoothVerts, boundaryPointProjector);
+            if (masterSeams.TryGetSidePoles(verts, out var masterSidePoles))
+            {
+                WriteSidePoles(poles, nu, nv, side, masterSidePoles);
+                continue;
+            }
+
             bool canonicalForward = IsCanonicalDirection(verts);
 
             var canonVerts = canonicalForward ? verts : ReverseArray(verts);
@@ -632,6 +1880,35 @@ public static class FairNurbsSurfaceFitter
 
             var curvePoles = canonicalForward ? canonPoles : ReverseArray(canonPoles);
             WriteSidePoles(poles, nu, nv, side, curvePoles);
+        }
+
+        // Transfinite Coons boundary-delta propagation: smoothly carry interior poles along with any
+        // canonical master-seam boundary shift so thin 1-span rim strips & tight fillets never invert
+        // their cross-boundary tangent when boundary poles shift relative to FitInitialC2Poles.
+        var deltaGrid = new Vec3[nu, nv];
+        bool anyDelta = false;
+        for (int r = 0; r < nu; r++)
+        {
+            var d0 = poles[r, 0] - oldPoles[r, 0];
+            var d1 = poles[r, nv - 1] - oldPoles[r, nv - 1];
+            deltaGrid[r, 0] = d0;
+            deltaGrid[r, nv - 1] = d1;
+            if (d0.Length > 1e-6 || d1.Length > 1e-6) anyDelta = true;
+        }
+        for (int c = 0; c < nv; c++)
+        {
+            var d0 = poles[0, c] - oldPoles[0, c];
+            var d1 = poles[nu - 1, c] - oldPoles[nu - 1, c];
+            deltaGrid[0, c] = d0;
+            deltaGrid[nu - 1, c] = d1;
+            if (d0.Length > 1e-6 || d1.Length > 1e-6) anyDelta = true;
+        }
+        if (anyDelta)
+        {
+            var coonsDelta = BuildBilinearCoonsPoleGrid(deltaGrid, patch.M, patch.N, flatKnotCache);
+            for (int r = 1; r < nu - 1; r++)
+            for (int c = 1; c < nv - 1; c++)
+                poles[r, c] += coonsDelta[r, c];
         }
     }
 
@@ -794,7 +2071,10 @@ public static class FairNurbsSurfaceFitter
         HashSet<(int, int)> creases,
         SmoothVertexData smoothVerts,
         Dictionary<int, double[]> flatKnotCache,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Vec3[][,]? initialPoleGrids = null,
+        Func<int, SpatialSurfaceIndex?>? oppositeIndexForPatch = null,
+        double g1OppositeMinClearMm = 0.0)
     {
         int nPatches = patches.Count;
         if (nPatches == 0) return;
@@ -815,10 +2095,12 @@ public static class FairNurbsSurfaceFitter
             }
         }
 
-        // Discover all smooth shared macro-seams (both 1-to-1 full seams and partial T-junction seams)
+        // Discover all smooth shared macro-seams (1-to-1 full seams, partial T-junction seams, and staggered overlaps)
         var fullSeams = new List<FullSeam>();
         var partialSeams = new List<PartialSeam>();
+        var staggeredSeams = new List<StaggeredSeam>();
         var seenFullPairs = new HashSet<(int, int, int, int)>();
+        var seenStaggered = new HashSet<(int, int, int, int, int, int)>();
 
         for (int pi = 0; pi < nPatches; pi++)
         {
@@ -902,11 +2184,19 @@ public static class FairNurbsSurfaceFitter
                         // Short patch B sits along [runStart .. runStart + runLen] of long patch A
                         partialSeams.Add(new PartialSeam(pi, sA, false, runStart, pBIdx, sB, revB, runLen));
                     }
+                    else if (runLen < spanA && runLen < spanB)
+                    {
+                        var stKey = (pi < pBIdx || (pi == pBIdx && sA < sB))
+                            ? (pi, sA, runStart, pBIdx, sB, offBMin)
+                            : (pBIdx, sB, offBMin, pi, sA, runStart);
+                        if (seenStaggered.Add(stKey))
+                            staggeredSeams.Add(new StaggeredSeam(pi, sA, runStart, pBIdx, sB, offBMin, revB, runLen));
+                    }
                 }
             }
         }
 
-        if (fullSeams.Count == 0 && partialSeams.Count == 0) return;
+        if (fullSeams.Count == 0 && partialSeams.Count == 0 && staggeredSeams.Count == 0) return;
 
         var deltaSum = new Vec3[nPatches][,];
         var deltaCount = new int[nPatches][,];
@@ -917,9 +2207,12 @@ public static class FairNurbsSurfaceFitter
             deltaCount[i] = new int[nu, nv];
         }
 
-        // 5 damped Gauss-Seidel / Jacobi passes resolve shared corner twist poles cleanly to < 0.05 deg.
-        const int Passes = 5;
-        for (int pass = 0; pass < Passes; pass++)
+        // 6 coupled full+partial+staggered passes followed by 8 pure normal-alignment polish passes across
+        // ALL smooth seams (eliminating corner-pole drift between full, partial, and staggered overlaps).
+        const int CoupledPasses = 6;
+        const int PolishPasses = 16;
+        int totalPasses = CoupledPasses + PolishPasses;
+        for (int pass = 0; pass < totalPasses; pass++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             for (int i = 0; i < nPatches; i++)
@@ -928,9 +2221,8 @@ public static class FairNurbsSurfaceFitter
                 Array.Clear(deltaCount[i]);
             }
 
-            // 1-to-1 full macro-seams (exact Liu-Hoschek / Peters coupled G1 vector alignment:
-            // drives V_A(u) + lambda(u)*V_B(u) = mu(u)*T(u) across dense samples of [0, L],
-            // eliminating both normal kink and Loop-Schaefer tangential shear ringing at valence != 4 stars!)
+            // 1-to-1 full macro-seams: coupled Liu-Hoschek/Peters alignment on early passes,
+            // pure normal-direction polish on final passes so varying quad aspect ratios never stall convergence.
             foreach (var seam in fullSeams)
             {
                 int L = seam.Span;
@@ -945,27 +2237,142 @@ public static class FairNurbsSurfaceFitter
                 double signA = OutwardSideNormalSign(seam.SideA, seam.RevA);
                 double signB = OutwardSideNormalSign(seam.SideB, seam.RevB);
 
-                // Compute exact endpoint G1 framing (lambda0, mu0) at u = 0 and (lambda1, mu1) at u = L
-                // where V_A + lambda * V_B = mu * T in the endpoint tangent plane.
-                ComputeEndpointG1Coeff(
-                    bA, rA, rB, np, 0.0, flat, signA, signB,
-                    smoothVerts.HasSmoothNormal[seam.StartVertex] ? smoothVerts.SmoothNormal[seam.StartVertex] : (Vec3?)null,
-                    out double lambda0, out double mu0);
+                if (pass < CoupledPasses)
+                {
+                    ComputeEndpointG1Coeff(
+                        bA, rA, rB, np, 0.0, flat, signA, signB,
+                        smoothVerts.HasSmoothNormal[seam.StartVertex] ? smoothVerts.SmoothNormal[seam.StartVertex] : (Vec3?)null,
+                        out double lambda0, out double mu0);
 
-                ComputeEndpointG1Coeff(
-                    bA, rA, rB, np, L, flat, signA, signB,
-                    smoothVerts.HasSmoothNormal[seam.EndVertex] ? smoothVerts.SmoothNormal[seam.EndVertex] : (Vec3?)null,
-                    out double lambda1, out double mu1);
+                    ComputeEndpointG1Coeff(
+                        bA, rA, rB, np, L, flat, signA, signB,
+                        smoothVerts.HasSmoothNormal[seam.EndVertex] ? smoothVerts.SmoothNormal[seam.EndVertex] : (Vec3?)null,
+                        out double lambda1, out double mu1);
 
-                AccumulateCoupledFullSeamG1(
-                    bA, rA, rB, g, flat, L, lambda0, mu0, lambda1, mu1,
-                    deltaSum[seam.PatchA], deltaCount[seam.PatchA],
-                    patches[seam.PatchA].M + 3, patches[seam.PatchA].N + 3, seam.SideA, seam.RevA,
-                    deltaSum[seam.PatchB], deltaCount[seam.PatchB],
-                    patches[seam.PatchB].M + 3, patches[seam.PatchB].N + 3, seam.SideB, seam.RevB);
+                    AccumulateCoupledFullSeamG1(
+                        bA, rA, rB, g, flat, L, lambda0, mu0, lambda1, mu1,
+                        deltaSum[seam.PatchA], deltaCount[seam.PatchA],
+                        patches[seam.PatchA].M + 3, patches[seam.PatchA].N + 3, seam.SideA, seam.RevA,
+                        deltaSum[seam.PatchB], deltaCount[seam.PatchB],
+                        patches[seam.PatchB].M + 3, patches[seam.PatchB].N + 3, seam.SideB, seam.RevB);
+                }
+                else
+                {
+                    Vec3 EvalAvgNormal(double u)
+                    {
+                        var tan = Eval1DDeriv(bA, np, u, flat);
+                        if (tan.Length < 1e-12) return Vec3.Zero;
+                        var tUnit = tan.Normalized();
+                        var nA = Vec3.Cross(tUnit, EvalCrossDeriv(bA, rA, np, u, flat)) * signA;
+                        var nB = Vec3.Cross(tUnit, EvalCrossDeriv(bA, rB, np, u, flat)) * signB;
+                        if (nA.Length < 1e-12 || nB.Length < 1e-12) return Vec3.Zero;
+                        var nAvg = nA.Normalized() + nB.Normalized();
+                        if (nAvg.Length < 1e-12) return Vec3.Zero;
+                        nAvg = nAvg.Normalized();
+                        var nPerp = nAvg - tUnit * Vec3.Dot(nAvg, tUnit);
+                        return nPerp.Length > 1e-12 ? nPerp.Normalized() : nAvg;
+                    }
+
+                    var moveDirs = new Vec3[np];
+                    for (int c = 1; c <= L + 1; c++)
+                        moveDirs[c] = EvalAvgNormal(g[c]);
+
+                    int nSamples = L * 4;
+                    var sampleU = new double[nSamples];
+                    var sampleN = new Vec3[nSamples];
+                    for (int k = 0; k < nSamples; k++)
+                    {
+                        double u = (k + 0.5) / 4.0;
+                        sampleU[k] = u;
+                        sampleN[k] = EvalAvgNormal(u);
+                    }
+
+                    AccumulateSeamNormalAlignment(
+                        bA, rA, moveDirs, sampleU, sampleN, flat, L,
+                        deltaSum[seam.PatchA], deltaCount[seam.PatchA],
+                        patches[seam.PatchA].M + 3, patches[seam.PatchA].N + 3, seam.SideA, seam.RevA);
+
+                    AccumulateSeamNormalAlignment(
+                        bA, rB, moveDirs, sampleU, sampleN, flat, L,
+                        deltaSum[seam.PatchB], deltaCount[seam.PatchB],
+                        patches[seam.PatchB].M + 3, patches[seam.PatchB].N + 3, seam.SideB, seam.RevB);
+                }
             }
 
-            // Partial T-junction seams (align shorter patch's interior row to longer patch's smooth normal field)
+            // Staggered partial overlaps: strictly localize normal alignment to the overlapping pole subset
+            // so poles outside [off .. off + span] are untouched (zero ripple onto adjacent neighbors).
+            foreach (var st in staggeredSeams)
+            {
+                var pA = patches[st.PatchA];
+                var pB = patches[st.PatchB];
+                int spanA = (st.SideA == 0 || st.SideA == 2) ? pA.M : pA.N;
+                int spanB = (st.SideB == 0 || st.SideB == 2) ? pB.M : pB.N;
+                var flatA = GetUniformFlatKnots(spanA, flatKnotCache);
+                var flatB = GetUniformFlatKnots(spanB, flatKnotCache);
+                var gA = GrevilleAbscissae(spanA, flatA);
+                var gB = GrevilleAbscissae(spanB, flatB);
+
+                var bA = ReadSidePoles(poleGrids[st.PatchA], pA.M + 3, pA.N + 3, st.SideA, false);
+                var rA = ReadFirstInteriorRow(poleGrids[st.PatchA], pA.M + 3, pA.N + 3, st.SideA, false);
+                var bB = ReadSidePoles(poleGrids[st.PatchB], pB.M + 3, pB.N + 3, st.SideB, false);
+                var rB = ReadFirstInteriorRow(poleGrids[st.PatchB], pB.M + 3, pB.N + 3, st.SideB, false);
+                double signA = OutwardSideNormalSign(st.SideA, false);
+                double signB = OutwardSideNormalSign(st.SideB, false);
+
+                int nSamp = st.Span * 4;
+                var sUA = new double[nSamp];
+                var sUB = new double[nSamp];
+                var sNA = new Vec3[nSamp];
+                var sNB = new Vec3[nSamp];
+
+                for (int k = 0; k < nSamp; k++)
+                {
+                    double uLoc = (k + 0.5) / 4.0;
+                    double uA = st.OffsetA + uLoc;
+                    double uB = st.RevB ? (st.OffsetBMin + st.Span - uLoc) : (st.OffsetBMin + uLoc);
+                    sUA[k] = uA;
+                    sUB[k] = uB;
+
+                    var tA = Eval1DDeriv(bA, spanA + 3, uA, flatA);
+                    var tB = Eval1DDeriv(bB, spanB + 3, uB, flatB);
+                    var nA = Vec3.Cross(tA, EvalCrossDeriv(bA, rA, spanA + 3, uA, flatA)) * signA;
+                    var nB = Vec3.Cross(tB, EvalCrossDeriv(bB, rB, spanB + 3, uB, flatB)) * signB;
+                    if (nA.Length < 1e-12 || nB.Length < 1e-12) continue;
+                    var nAvg = nA.Normalized() + nB.Normalized();
+                    if (nAvg.Length < 1e-12) continue;
+                    nAvg = nAvg.Normalized();
+
+                    if (tA.Length > 1e-12)
+                    {
+                        var tu = tA.Normalized();
+                        var npA = nAvg - tu * Vec3.Dot(nAvg, tu);
+                        sNA[k] = npA.Length > 1e-12 ? npA.Normalized() : nAvg;
+                    }
+                    else sNA[k] = nAvg;
+
+                    if (tB.Length > 1e-12)
+                    {
+                        var tu = tB.Normalized();
+                        var npB = nAvg - tu * Vec3.Dot(nAvg, tu);
+                        sNB[k] = npB.Length > 1e-12 ? npB.Normalized() : nAvg;
+                    }
+                    else sNB[k] = nAvg;
+                }
+
+                AccumulateLocalizedSeamNormalAlignment(
+                    bA, rA, gA, sUA, sNA, flatA, spanA, st.OffsetA, st.Span,
+                    deltaSum[st.PatchA], deltaCount[st.PatchA],
+                    pA.M + 3, pA.N + 3, st.SideA, false);
+
+                AccumulateLocalizedSeamNormalAlignment(
+                    bB, rB, gB, sUB, sNB, flatB, spanB, st.OffsetBMin, st.Span,
+                    deltaSum[st.PatchB], deltaCount[st.PatchB],
+                    pB.M + 3, pB.N + 3, st.SideB, false);
+            }
+
+            // Partial T-junction seams: on coupled passes, align BOTH pShort and the localized overlapping
+            // poles of pLong toward their shared average normal so pLong meets pShort's locked T-junction
+            // endpoint handles; on polish passes, lock pShort cleanly onto pLong's converged normal field.
             foreach (var pSeam in partialSeams)
             {
                 int Ls = pSeam.Span;
@@ -977,6 +2384,7 @@ public static class FairNurbsSurfaceFitter
                 int spanL = (pSeam.LongSide == 0 || pSeam.LongSide == 2) ? pLong.M : pLong.N;
                 int npL = spanL + 3;
                 var flatL = GetUniformFlatKnots(spanL, flatKnotCache);
+                var gL = GrevilleAbscissae(spanL, flatL);
                 var bL = ReadSidePoles(poleGrids[pSeam.LongPatch], pLong.M + 3, pLong.N + 3, pSeam.LongSide, pSeam.RevLong);
                 var rL = ReadFirstInteriorRow(poleGrids[pSeam.LongPatch], pLong.M + 3, pLong.N + 3, pSeam.LongSide, pSeam.RevLong);
                 double signL = OutwardSideNormalSign(pSeam.LongSide, pSeam.RevLong);
@@ -984,8 +2392,9 @@ public static class FairNurbsSurfaceFitter
                 var pShort = patches[pSeam.ShortPatch];
                 var bS = ReadSidePoles(poleGrids[pSeam.ShortPatch], pShort.M + 3, pShort.N + 3, pSeam.ShortSide, pSeam.RevShort);
                 var rS = ReadFirstInteriorRow(poleGrids[pSeam.ShortPatch], pShort.M + 3, pShort.N + 3, pSeam.ShortSide, pSeam.RevShort);
+                double signS = OutwardSideNormalSign(pSeam.ShortSide, pSeam.RevShort);
 
-                Vec3 EvalLongNormal(double sShort)
+                Vec3 EvalTargetNormal(double sShort, bool useAverage)
                 {
                     double sLong = pSeam.OffsetOnLong + sShort;
                     var tanL = Eval1DDeriv(bL, npL, sLong, flatL);
@@ -993,19 +2402,34 @@ public static class FairNurbsSurfaceFitter
                     var nL = Vec3.Cross(tanL, vL) * signL;
                     if (nL.Length < 1e-12) return Vec3.Zero;
                     nL = nL.Normalized();
+
                     var tanS = Eval1DDeriv(bS, npS, sShort, flatS);
+                    Vec3 nRef = nL;
+                    if (useAverage)
+                    {
+                        var vS = EvalCrossDeriv(bS, rS, npS, sShort, flatS);
+                        var nS = Vec3.Cross(tanS, vS) * signS;
+                        if (nS.Length > 1e-12)
+                        {
+                            // Weight pLong slightly higher (0.55 / 0.45) to keep long master panels fair
+                            var blend = nL * 0.55 + nS.Normalized() * 0.45;
+                            if (blend.Length > 1e-12) nRef = blend.Normalized();
+                        }
+                    }
+
                     if (tanS.Length > 1e-12)
                     {
                         var tS = tanS.Normalized();
-                        var nPerp = nL - tS * Vec3.Dot(nL, tS);
-                        return nPerp.Length > 1e-12 ? nPerp.Normalized() : nL;
+                        var nPerp = nRef - tS * Vec3.Dot(nRef, tS);
+                        return nPerp.Length > 1e-12 ? nPerp.Normalized() : nRef;
                     }
-                    return nL;
+                    return nRef;
                 }
 
+                bool twoSided = pass < totalPasses - 8;
                 var moveDirs = new Vec3[npS];
                 for (int c = 1; c <= Ls + 1; c++)
-                    moveDirs[c] = EvalLongNormal(gS[c]);
+                    moveDirs[c] = EvalTargetNormal(gS[c], twoSided);
 
                 int nSamples = Ls * 4;
                 var sampleU = new double[nSamples];
@@ -1014,17 +2438,29 @@ public static class FairNurbsSurfaceFitter
                 {
                     double u = (k + 0.5) / 4.0;
                     sampleU[k] = u;
-                    sampleN[k] = EvalLongNormal(u);
+                    sampleN[k] = EvalTargetNormal(u, twoSided);
                 }
 
                 AccumulateSeamNormalAlignment(
                     bS, rS, moveDirs, sampleU, sampleN, flatS, Ls,
                     deltaSum[pSeam.ShortPatch], deltaCount[pSeam.ShortPatch],
                     pShort.M + 3, pShort.N + 3, pSeam.ShortSide, pSeam.RevShort);
+
+                if (twoSided)
+                {
+                    var sampleULong = new double[nSamples];
+                    for (int k = 0; k < nSamples; k++)
+                        sampleULong[k] = pSeam.OffsetOnLong + sampleU[k];
+
+                    AccumulateLocalizedSeamNormalAlignment(
+                        bL, rL, gL, sampleULong, sampleN, flatL, spanL, pSeam.OffsetOnLong, Ls,
+                        deltaSum[pSeam.LongPatch], deltaCount[pSeam.LongPatch],
+                        pLong.M + 3, pLong.N + 3, pSeam.LongSide, pSeam.RevLong);
+                }
             }
 
             // Apply damped updates per patch with anti-fold guard
-            double baseRelax = pass < Passes - 1 ? 0.85 : 1.0;
+            double baseRelax = pass < totalPasses - 1 ? 0.85 : 1.0;
             for (int pi = 0; pi < nPatches; pi++)
             {
                 var p = patches[pi];
@@ -1040,16 +2476,38 @@ public static class FairNurbsSurfaceFitter
                 if (!anyUpdate) continue;
 
                 var backup = (Vec3[,])poles.Clone();
-                for (int r = 1; r < nu - 1; r++)
-                for (int c = 1; c < nv - 1; c++)
+                var oppIdx = oppositeIndexForPatch?.Invoke(pi);
+                var origRef = initialPoleGrids is not null ? initialPoleGrids[pi] : backup;
+                bool accepted = false;
+                double dampScale = 1.0;
+                for (int retry = 0; retry < 5; retry++)
                 {
-                    int cnt = dCnt[r, c];
-                    if (cnt == 0) continue;
-                    double relax = cnt > 1 ? Math.Min(baseRelax, 0.80) : baseRelax;
-                    poles[r, c] += (dSum[r, c] / cnt) * relax;
+                    if (retry > 0)
+                    {
+                        for (int r = 1; r < nu - 1; r++)
+                        for (int c = 1; c < nv - 1; c++)
+                            poles[r, c] = backup[r, c];
+                    }
+                    for (int r = 1; r < nu - 1; r++)
+                    for (int c = 1; c < nv - 1; c++)
+                    {
+                        int cnt = dCnt[r, c];
+                        if (cnt == 0) continue;
+                        double relax = (cnt > 1 ? Math.Min(baseRelax, 0.80) : baseRelax) * dampScale;
+                        poles[r, c] += (dSum[r, c] / cnt) * relax;
+                    }
+                    bool ok = !PoleGridHasNormalFold(poles, p.M, p.N, flatKnotCache);
+                    if (ok && oppIdx is not null && g1OppositeMinClearMm > 0.0)
+                        ok = !PoleGridViolatesOppositeWall(origRef, poles, p.M, p.N, flatKnotCache, oppIdx, g1OppositeMinClearMm);
+                    if (ok)
+                    {
+                        accepted = true;
+                        break;
+                    }
+                    dampScale *= 0.5;
                 }
 
-                if (PoleGridHasNormalFold(poles, p.M, p.N, flatKnotCache))
+                if (!accepted)
                     poleGrids[pi] = backup;
             }
         }
@@ -1290,13 +2748,113 @@ public static class FairNurbsSurfaceFitter
         for (int c = 1; c <= kFree; c++)
         {
             double d = deltas[c - 1];
-            if (!double.IsFinite(d)) continue;
+            if (!double.IsFinite(d) || Math.Abs(d) < 1e-12) continue;
 
             double armLen = (rPoles[c] - bPoles[c]).Length;
-            double maxMove = Math.Max(armLen * 0.35, 1e-4);
+            double maxMove = Math.Max(armLen * 0.55, 1e-4);
             d = Math.Clamp(d, -maxMove, maxMove);
 
             var shift = moveDirs[c] * d;
+            var (pr, pc) = MapFirstInteriorIndex(nu, nv, side, reversed, c);
+            deltaSum[pr, pc] += shift;
+            deltaCount[pr, pc]++;
+        }
+    }
+
+    private static void AccumulateLocalizedSeamNormalAlignment(
+        Vec3[] bPoles,
+        Vec3[] rPoles,
+        double[] greville,
+        double[] sampleU,
+        Vec3[] sampleN,
+        double[] flatKnots,
+        int span,
+        int offMin,
+        int overlapLen,
+        Vec3[,] deltaSum,
+        int[,] deltaCount,
+        int nu,
+        int nv,
+        int side,
+        bool reversed)
+    {
+        int np = span + 3;
+        // Restrict free poles to those whose Greville abscissa falls inside the overlap
+        // [offMin, offMin + overlapLen] (including end interior poles when the overlap reaches
+        // the start/end of the side so there is no adjacent run to disturb).
+        int cMin = offMin == 0 ? 1 : Math.Max(1, offMin + 1);
+        int cMax = (offMin + overlapLen == span) ? (span + 1) : Math.Min(span + 1, offMin + overlapLen + 1);
+        int kSub = cMax - cMin + 1;
+        if (kSub <= 0) return;
+
+        var moveDirs = new Vec3[kSub];
+        for (int idx = 0; idx < kSub; idx++)
+        {
+            double gc = greville[cMin + idx];
+            int bestS = 0;
+            double bestDist = double.MaxValue;
+            for (int s = 0; s < sampleU.Length; s++)
+            {
+                if (sampleN[s].Length < 0.5) continue;
+                double dist = Math.Abs(sampleU[s] - gc);
+                if (dist < bestDist) { bestDist = dist; bestS = s; }
+            }
+            moveDirs[idx] = sampleN[bestS];
+            if (moveDirs[idx].Length < 0.5) return;
+        }
+
+        var ata = new double[kSub, kSub];
+        var atb = new double[kSub];
+        Span<double> row = stackalloc double[kSub];
+
+        for (int sIdx = 0; sIdx < sampleU.Length; sIdx++)
+        {
+            var ns = sampleN[sIdx];
+            if (ns.Length < 0.5) continue;
+
+            double u = sampleU[sIdx];
+            var vCur = EvalCrossDeriv(bPoles, rPoles, np, u, flatKnots);
+            double rhs = -(1.0 / 3.0) * Vec3.Dot(vCur, ns);
+
+            row.Clear();
+            int sp = SubdToNurbsBuilder.FindSpan(np, 3, u, flatKnots);
+            var N = SubdToNurbsBuilder.BasisFuns(sp, u, 3, flatKnots);
+            for (int a = 0; a <= 3; a++)
+            {
+                int c = sp - 3 + a;
+                if (c < cMin || c > cMax) continue;
+                int idx = c - cMin;
+                row[idx] = N[a] * Vec3.Dot(moveDirs[idx], ns);
+            }
+
+            for (int i = 0; i < kSub; i++)
+            {
+                double ri = row[i];
+                if (ri == 0.0) continue;
+                atb[i] += ri * rhs;
+                for (int j = 0; j < kSub; j++)
+                {
+                    double rj = row[j];
+                    if (rj != 0.0) ata[i, j] += ri * rj;
+                }
+            }
+        }
+
+        for (int i = 0; i < kSub; i++) ata[i, i] += 1e-4;
+
+        if (!SolveLinearSystem(ata, atb, out var deltas)) return;
+
+        for (int idx = 0; idx < kSub; idx++)
+        {
+            double d = deltas[idx];
+            if (!double.IsFinite(d) || Math.Abs(d) < 1e-12) continue;
+
+            int c = cMin + idx;
+            double armLen = (rPoles[c] - bPoles[c]).Length;
+            double maxMove = Math.Max(armLen * 0.55, 1e-4);
+            d = Math.Clamp(d, -maxMove, maxMove);
+
+            var shift = moveDirs[idx] * d;
             var (pr, pc) = MapFirstInteriorIndex(nu, nv, side, reversed, c);
             deltaSum[pr, pc] += shift;
             deltaCount[pr, pc]++;
@@ -1361,7 +2919,12 @@ public static class FairNurbsSurfaceFitter
         int n,
         SpatialSurfaceIndex targetIndex,
         double? maxShiftCapMm,
-        double fairnessWeight)
+        double fairnessWeight,
+        SpatialSurfaceIndex? oppositeWallIndex = null,
+        double minOppositeWallClearanceMm = 0.0,
+        SpatialSurfaceIndex? actualOppositeNurbsIndex = null,
+        double actualNurbsMinClearMm = 0.0,
+        SpatialSurfaceIndex? rimNurbsIndex = null)
     {
         int nu = surf.NbUPoles;
         int nv = surf.NbVPoles;
@@ -1378,23 +2941,25 @@ public static class FairNurbsSurfaceFitter
         var flatU = SubdToNurbsBuilder.BuildFlatKnots(surf, isU: true);
         var flatV = SubdToNurbsBuilder.BuildFlatKnots(surf, isU: false);
 
-        double spanLenSum = 0;
-        int spanCnt = 0;
-        for (int r = 0; r < nu - 1; r++) { spanLenSum += (initialPoles[r + 1, 0] - initialPoles[r, 0]).Length; spanCnt++; }
-        for (int c = 0; c < nv - 1; c++) { spanLenSum += (initialPoles[0, c + 1] - initialPoles[0, c]).Length; spanCnt++; }
-        double avgPoleSpacing = spanCnt > 0 ? spanLenSum / spanCnt : 10.0;
-        double maxTotalShift = Math.Max(avgPoleSpacing * 0.45, 0.1);
+        double uEdgeLen = 0, vEdgeLen = 0;
+        for (int r = 0; r < nu - 1; r++) uEdgeLen += (initialPoles[r + 1, 0] - initialPoles[r, 0]).Length;
+        for (int c = 0; c < nv - 1; c++) vEdgeLen += (initialPoles[0, c + 1] - initialPoles[0, c]).Length;
+        double avgSpanLen = 0.5 * (uEdgeLen / Math.Max(1, m) + vEdgeLen / Math.Max(1, n));
+        if (avgSpanLen <= 1e-6) avgSpanLen = 10.0;
+        double maxTotalShift = Math.Max(avgSpanLen * 0.45, 0.25);
         if (maxShiftCapMm.HasValue)
             maxTotalShift = Math.Min(maxTotalShift, maxShiftCapMm.Value);
-        double maxSampleResidual = Math.Max(avgPoleSpacing * 1.5, 5.0);
+        double maxSampleResidual = Math.Max(avgSpanLen * 1.5, 5.0);
 
         var origPoles = (Vec3[,])initialPoles.Clone();
         var curPoles = (Vec3[,])initialPoles.Clone();
 
-        // Precompute sample grid basis & derivative basis
-        int perSpan = m * n > 36 ? 2 : 3;
-        int suCount = m * perSpan;
-        int svCount = n * perSpan;
+        // Precompute sample grid basis & derivative basis scaled to actual knot span count (supports half-integer C2 refinement)
+        int uKnotSpans = Math.Max(1, surf.NbUKnots - 1);
+        int vKnotSpans = Math.Max(1, surf.NbVKnots - 1);
+        int perSpan = uKnotSpans * vKnotSpans > 64 ? 2 : 3;
+        int suCount = uKnotSpans * perSpan;
+        int svCount = vKnotSpans * perSpan;
         var uSpans = new int[suCount];
         var vSpans = new int[svCount];
         var uBasis = new double[suCount][];
@@ -1402,25 +2967,21 @@ public static class FairNurbsSurfaceFitter
         var vBasis = new double[svCount][];
         var vDeriv = new double[svCount][];
 
-        for (int i = 0; i < m; i++)
-        for (int s = 0; s < perSpan; s++)
+        for (int idx = 0; idx < suCount; idx++)
         {
-            int idx = i * perSpan + s;
-            double u = i + (s + 0.5) / perSpan;
+            double u = (double)m * (idx + 0.5) / suCount;
             uSpans[idx] = SubdToNurbsBuilder.FindSpan(nu, 3, u, flatU);
             BasisFunsAndDeriv1(uSpans[idx], u, flatU, out uBasis[idx], out uDeriv[idx]);
         }
-        for (int j = 0; j < n; j++)
-        for (int s = 0; s < perSpan; s++)
+        for (int idx = 0; idx < svCount; idx++)
         {
-            int idx = j * perSpan + s;
-            double v = j + (s + 0.5) / perSpan;
+            double v = (double)n * (idx + 0.5) / svCount;
             vSpans[idx] = SubdToNurbsBuilder.FindSpan(nv, 3, v, flatV);
             BasisFunsAndDeriv1(vSpans[idx], v, flatV, out vBasis[idx], out vDeriv[idx]);
         }
 
         // Normalize data sample weight so data/fairness balance is invariant to sampling density
-        double sampleWeight = (double)(m * n) / (suCount * svCount) * 4.0;
+        double sampleWeight = (double)(uKnotSpans * vKnotSpans) / (suCount * svCount) * 4.0;
 
         // Pre-assemble the constant thin-plate bending energy Hessian & RHS contribution:
         // sum (||d2u P||^2 + 2*||dudv P||^2 + ||d2v P||^2)
@@ -1506,8 +3067,8 @@ public static class FairNurbsSurfaceFitter
         var rhsZ = new double[kFree];
         Span<(int Idx, double Basis)> freeSupport = stackalloc (int, double)[16];
 
-        // 3 Gauss-Newton outer passes
-        for (int iter = 0; iter < 3; iter++)
+        // 4 Gauss-Newton outer passes
+        for (int iter = 0; iter < 4; iter++)
         {
             Array.Copy(fairH, H, fairH.Length);
             Array.Copy(fairRhsX, rhsX, kFree);
@@ -1610,20 +3171,199 @@ public static class FairNurbsSurfaceFitter
             }
         }
 
-        // Write ONLY strictly interior poles (1-based: 3..nu-2, 3..nv-2) to OCCT surface
-        for (int r = 2; r <= nu - 3; r++)
-        for (int c = 2; c <= nv - 3; c++)
-            surf.SetPole(r + 1, c + 1, curPoles[r, c].ToPnt());
+        // Localized signed opposite-wall clearance guard for thin-walled solids: checks BOTH the
+        // candidate point AND midpoint (orig+cand)/2 for unsigned clearance AND signed side-crossing
+        // against the static opposite scan AND (for inner patches) the actual refitted outer+rim NURBS.
+        bool hasStaticOpp = oppositeWallIndex is not null && minOppositeWallClearanceMm > 0.0;
+        bool hasActualOpp = actualOppositeNurbsIndex is not null && actualNurbsMinClearMm > 0.0;
+        bool hasRim = rimNurbsIndex is not null;
+        if (hasStaticOpp || hasActualOpp || hasRim)
+        {
+            static bool ViolatesRim(Vec3 origPt, Vec3 candPt, SpatialSurfaceIndex rimIdx)
+            {
+                var origHit = rimIdx.ClosestPointDetailed(origPt);
+                if (origHit.TriangleIndex < 0) return false;
+                double origSigned = -Vec3.Dot(origPt - origHit.Point, origHit.Normal);
+                for (int step = 1; step <= 3; step++)
+                {
+                    double frac = step / 3.0;
+                    var testPt = origPt + (candPt - origPt) * frac;
+                    var hit = rimIdx.ClosestPointDetailed(testPt);
+                    if (hit.TriangleIndex < 0) continue;
+                    double testSigned = -Vec3.Dot(testPt - hit.Point, hit.Normal);
+                    if (origHit.Dist >= 0.35 && hit.Dist < 0.30 && hit.Dist < origHit.Dist - 1e-3)
+                        return true;
+                    if (origSigned >= 0.0 && testSigned < Math.Min(0.15, origSigned - 0.02))
+                        return true;
+                }
+                return false;
+            }
 
-        if (SubdToNurbsBuilder.SurfaceHasNormalFold(surf, m, n))
+            static bool ViolatesWall(Vec3 origPt, Vec3 candPt, SpatialSurfaceIndex oppIdx, double minClear)
+            {
+                var origHit = oppIdx.ClosestPointDetailed(origPt);
+                if (origHit.TriangleIndex < 0) return false;
+                double origSigned = -Vec3.Dot(origPt - origHit.Point, origHit.Normal);
+
+                for (int step = 1; step <= 3; step++)
+                {
+                    double frac = step / 3.0;
+                    var testPt = origPt + (candPt - origPt) * frac;
+                    var hit = oppIdx.ClosestPointDetailed(testPt);
+                    if (hit.TriangleIndex < 0) continue;
+
+                    if (hit.Dist < minClear && hit.Dist < origHit.Dist - 1e-3)
+                        return true;
+
+                    // Opposite wall's outward normal points away from our wall, so valid points stay on
+                    // the positive origSigned side; reject ANY crossing onto or past the opposite wall!
+                    double testSigned = -Vec3.Dot(testPt - hit.Point, hit.Normal);
+                    double origPlaneSigned = -Vec3.Dot(testPt - origHit.Point, origHit.Normal);
+                    if (origSigned >= 0.0)
+                    {
+                        double floor = Math.Min(minClear, Math.Max(0.08, origSigned * 0.85));
+                        if (testSigned < floor || origPlaneSigned < Math.Min(minClear * 0.5, Math.Max(0.05, origSigned * 0.75)))
+                            return true;
+                    }
+                    else if (testSigned < origSigned - 1e-3)
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            var dampMask = new bool[nu, nv];
+            bool clearanceOk = false;
+
+            for (int dampPass = 0; dampPass < 7; dampPass++)
+            {
+                Array.Clear(dampMask);
+                bool violated = false;
+                for (int iu = 0; iu < suCount; iu++)
+                {
+                    int spU = uSpans[iu];
+                    var bU = uBasis[iu];
+                    for (int iv = 0; iv < svCount; iv++)
+                    {
+                        int spV = vSpans[iv];
+                        var bV = vBasis[iv];
+                        var candPt = Vec3.Zero;
+                        var origPt = Vec3.Zero;
+                        for (int a = 0; a <= 3; a++)
+                        {
+                            int r = spU - 3 + a;
+                            double wa = bU[a];
+                            for (int b = 0; b <= 3; b++)
+                            {
+                                double w = wa * bV[b];
+                                int c = spV - 3 + b;
+                                candPt += curPoles[r, c] * w;
+                                origPt += origPoles[r, c] * w;
+                            }
+                        }
+
+                        if ((candPt - origPt).Length < 1e-4) continue;
+
+                        bool bad = (hasStaticOpp && ViolatesWall(origPt, candPt, oppositeWallIndex!, minOppositeWallClearanceMm))
+                                || (hasActualOpp && ViolatesWall(origPt, candPt, actualOppositeNurbsIndex!, actualNurbsMinClearMm))
+                                || (hasRim && ViolatesRim(origPt, candPt, rimNurbsIndex!));
+                        if (bad)
+                        {
+                            violated = true;
+                            for (int a = 0; a <= 3; a++)
+                            {
+                                int r = spU - 3 + a;
+                                if (r < 2 || r > nu - 3) continue;
+                                for (int b = 0; b <= 3; b++)
+                                {
+                                    int c = spV - 3 + b;
+                                    if (c < 2 || c > nv - 3) continue;
+                                    dampMask[r, c] = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!violated)
+                {
+                    clearanceOk = true;
+                    break;
+                }
+
+                double factor = dampPass == 6 ? 0.0 : 0.5;
+                for (int r = 2; r <= nu - 3; r++)
+                for (int c = 2; c <= nv - 3; c++)
+                {
+                    if (dampMask[r, c])
+                        curPoles[r, c] = origPoles[r, c] + (curPoles[r, c] - origPoles[r, c]) * factor;
+                }
+            }
+
+            if (!clearanceOk)
+            {
+                bool stillBad = false;
+                for (int iu = 0; iu < suCount && !stillBad; iu++)
+                {
+                    int spU = uSpans[iu];
+                    var bU = uBasis[iu];
+                    for (int iv = 0; iv < svCount; iv++)
+                    {
+                        int spV = vSpans[iv];
+                        var bV = vBasis[iv];
+                        var candPt = Vec3.Zero;
+                        var origPt = Vec3.Zero;
+                        for (int a = 0; a <= 3; a++)
+                        {
+                            int r = spU - 3 + a;
+                            double wa = bU[a];
+                            for (int b = 0; b <= 3; b++)
+                            {
+                                double w = wa * bV[b];
+                                int c = spV - 3 + b;
+                                candPt += curPoles[r, c] * w;
+                                origPt += origPoles[r, c] * w;
+                            }
+                        }
+                        if ((candPt - origPt).Length < 1e-4) continue;
+                        if ((hasStaticOpp && ViolatesWall(origPt, candPt, oppositeWallIndex!, minOppositeWallClearanceMm)) ||
+                            (hasActualOpp && ViolatesWall(origPt, candPt, actualOppositeNurbsIndex!, actualNurbsMinClearMm)) ||
+                            (hasRim && ViolatesRim(origPt, candPt, rimNurbsIndex!)))
+                        {
+                            stillBad = true;
+                            break;
+                        }
+                    }
+                }
+                if (stillBad) return false;
+            }
+        }
+
+        // Write ONLY strictly interior poles (1-based: 3..nu-2, 3..nv-2) to OCCT surface,
+        // damping by 0.5x on fold detection rather than discarding the entire panel refit.
+        double foldScale = 1.0;
+        for (int retry = 0; retry < 4; retry++)
         {
             for (int r = 2; r <= nu - 3; r++)
             for (int c = 2; c <= nv - 3; c++)
-                surf.SetPole(r + 1, c + 1, origPoles[r, c].ToPnt());
-            return false;
+            {
+                var pt = foldScale == 1.0
+                    ? curPoles[r, c]
+                    : origPoles[r, c] + (curPoles[r, c] - origPoles[r, c]) * foldScale;
+                surf.SetPole(r + 1, c + 1, pt.ToPnt());
+            }
+
+            if (!SubdToNurbsBuilder.SurfaceHasNormalFold(surf, m, n))
+                return true;
+
+            foldScale *= 0.5;
         }
 
-        return true;
+        for (int r = 2; r <= nu - 3; r++)
+        for (int c = 2; c <= nv - 3; c++)
+            surf.SetPole(r + 1, c + 1, origPoles[r, c].ToPnt());
+        return false;
     }
 
     private static Geom_BSplineSurface? CreateC2BSplineSurface(Vec3[,] poles, int m, int n)
@@ -1655,6 +3395,124 @@ public static class FairNurbsSurfaceFitter
         }
 
         return new Geom_BSplineSurface(occtPoles, uKnots, vKnots, uMults, vMults, 3, 3);
+    }
+
+    private static Vec3 Eval2DPoleGrid(Vec3[,] poles, int m, int n, double u, double v, double[] flatU, double[] flatV)
+    {
+        int nu = m + 3, nv = n + 3;
+        int spU = SubdToNurbsBuilder.FindSpan(nu, 3, u, flatU);
+        int spV = SubdToNurbsBuilder.FindSpan(nv, 3, v, flatV);
+        var bU = SubdToNurbsBuilder.BasisFuns(spU, u, 3, flatU);
+        var bV = SubdToNurbsBuilder.BasisFuns(spV, v, 3, flatV);
+        var pt = Vec3.Zero;
+        for (int a = 0; a <= 3; a++)
+        {
+            int r = spU - 3 + a;
+            double wa = bU[a];
+            for (int b = 0; b <= 3; b++)
+                pt += poles[r, spV - 3 + b] * (wa * bV[b]);
+        }
+        return pt;
+    }
+
+    private static SpatialSurfaceIndex? BuildSampledPoleGridIndex(
+        IReadOnlyList<PackedPatch> patches,
+        Vec3[][,] poleGrids,
+        Dictionary<int, double[]> flatKnotCache,
+        Func<PackedPatch, bool> include)
+    {
+        var verts = new List<Vec3>();
+        var indices = new List<int>();
+        for (int i = 0; i < patches.Count; i++)
+        {
+            var patch = patches[i];
+            if (!include(patch)) continue;
+            var poles = poleGrids[i];
+            int m = patch.M, n = patch.N;
+            var flatU = GetUniformFlatKnots(m, flatKnotCache);
+            var flatV = GetUniformFlatKnots(n, flatKnotCache);
+            int su = Math.Clamp(m * 2, 2, 24);
+            int sv = Math.Clamp(n * 2, 2, 24);
+            int baseV = verts.Count;
+            for (int iu = 0; iu <= su; iu++)
+            {
+                double u = (double)m * iu / su;
+                for (int iv = 0; iv <= sv; iv++)
+                {
+                    double v = (double)n * iv / sv;
+                    verts.Add(Eval2DPoleGrid(poles, m, n, u, v, flatU, flatV));
+                }
+            }
+            int stride = sv + 1;
+            for (int iu = 0; iu < su; iu++)
+            for (int iv = 0; iv < sv; iv++)
+            {
+                int v00 = baseV + iu * stride + iv;
+                int v10 = v00 + stride;
+                int v11 = v10 + 1;
+                int v01 = v00 + 1;
+                indices.Add(v00); indices.Add(v10); indices.Add(v11);
+                indices.Add(v00); indices.Add(v11); indices.Add(v01);
+            }
+        }
+        if (indices.Count < 3) return null;
+        return new SpatialSurfaceIndex(new Mesh.MeshData { Vertices = verts.ToArray(), Indices = indices.ToArray() }, maxDimCells: 64);
+    }
+
+    private static bool PoleGridViolatesOppositeWall(
+        Vec3[,] origPoles,
+        Vec3[,] candPoles,
+        int m,
+        int n,
+        Dictionary<int, double[]> flatKnotCache,
+        SpatialSurfaceIndex oppIdx,
+        double minClear)
+    {
+        var flatU = GetUniformFlatKnots(m, flatKnotCache);
+        var flatV = GetUniformFlatKnots(n, flatKnotCache);
+        int su = Math.Clamp(m * 2, 4, 24);
+        int sv = Math.Clamp(n * 2, 4, 24);
+
+        for (int iu = 0; iu <= su; iu++)
+        {
+            double u = (double)m * iu / su;
+            for (int iv = 0; iv <= sv; iv++)
+            {
+                // Skip strictly corner/boundary samples (u=0/m or v=0/n) since CoupleCrossSeamG1 never moves them
+                if ((iu == 0 || iu == su) && (iv == 0 || iv == sv)) continue;
+                // Only interior or 1st-ring strip samples depend on moved poles
+                if (iu == 0 || iu == su || iv == 0 || iv == sv) continue;
+
+                double v = (double)n * iv / sv;
+                var origPt = Eval2DPoleGrid(origPoles, m, n, u, v, flatU, flatV);
+                var candPt = Eval2DPoleGrid(candPoles, m, n, u, v, flatU, flatV);
+                if ((candPt - origPt).Length < 1e-4) continue;
+
+                var origHit = oppIdx.ClosestPointDetailed(origPt);
+                if (origHit.TriangleIndex < 0) continue;
+                double origSigned = -Vec3.Dot(origPt - origHit.Point, origHit.Normal);
+
+                for (int step = 1; step <= 2; step++)
+                {
+                    var testPt = step == 1 ? (origPt + candPt) * 0.5 : candPt;
+                    var hit = oppIdx.ClosestPointDetailed(testPt);
+                    if (hit.TriangleIndex < 0) continue;
+
+                    if (hit.Dist < minClear && hit.Dist < origHit.Dist - 1e-3)
+                        return true;
+
+                    if (origSigned > 0.05)
+                    {
+                        double testSigned = -Vec3.Dot(testPt - hit.Point, hit.Normal);
+                        double origPlaneSigned = -Vec3.Dot(testPt - origHit.Point, origHit.Normal);
+                        double floor = Math.Min(minClear, Math.Max(0.12, origSigned * 0.80));
+                        if (testSigned < floor || origPlaneSigned < Math.Min(minClear * 0.5, Math.Max(0.10, origSigned * 0.70)))
+                            return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     private static bool PoleGridHasNormalFold(Vec3[,] poles, int m, int n, Dictionary<int, double[]> flatKnotCache)

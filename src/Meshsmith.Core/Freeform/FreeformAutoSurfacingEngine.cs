@@ -204,7 +204,8 @@ public sealed class FreeformAutoSurfacingEngine
             Artifact: assembled.Artifact,
             EdgeCount: assembled.EdgeCount,
             ExpectedSolid: expectSolid,
-            FaceSummaries: assembled.FaceSummaries);
+            FaceSummaries: assembled.FaceSummaries,
+            Quality: assembled.Quality);
     }
 
     private ComponentSurfacingOutput SurfaceComponent(
@@ -222,51 +223,181 @@ public sealed class FreeformAutoSurfacingEngine
         MeshData remeshTarget = isThinWall ? thinWall!.OuterSkin : componentMesh;
         var remeshIndex = isThinWall ? new SpatialSurfaceIndex(remeshTarget, maxDimCells: 64) : componentIndex;
 
-        // 3. Deterministic field-aligned quad remeshing
+        // 2b. Fair open boundary contours & extract hysteresis feature-ridge chains from the scan
+        var extractedBoundaries = BoundaryContourCleaner.ExtractAndFair(remeshTarget);
+        bool remeshHasOpenEdges = extractedBoundaries.Loops.Count > 0;
+        BoundaryLoopSet? fairedBoundaries = remeshHasOpenEdges ? extractedBoundaries : null;
+
+        var triRidges = FeatureCreaseDetector.ExtractFromTriangleMesh(
+            remeshTarget,
+            highAngleDeg: options.HardCreaseAngleDeg,
+            lowAngleDeg: Math.Max(20.0, options.HardCreaseAngleDeg - 14.0));
+
+        // 3. Coarse-to-fine 0-EV deterministic field-aligned quad remeshing (symmetry-aware when enabled):
+        //    remesh at ~targetQuads * 0.36 (1080 for Medium) for low EV count while preserving thin flanges
+        //    and open scan borders, shrinkwrap coarse cage, then apply 1-level Catmull-Clark pure-quad split
+        //    (0 new EVs, 4x resolution, eliminates 1x1 scraps) before fine shrinkwrap.
         progress?.Report(("remeshing", 0.0));
+        int coarseTarget = Math.Max(80, (int)Math.Round(targetQuads * 0.40));
         var qrOpts = new QuadRemeshOptions(
-            TargetQuadCount: targetQuads,
+            TargetQuadCount: coarseTarget,
             CreaseAngleDeg: options.CreaseAngleDeg,
             AlignToBoundaries: options.AlignToBoundaries,
             Intrinsic: options.IntrinsicRemesh,
             Deterministic: true);
 
-        var baseCage = _remesher.Remesh(remeshTarget, qrOpts, cancellationToken);
+        QuadMesh baseCage;
+        DetectedSymmetryPlane? symmetryPlane = null;
+        int[]? mirrorVertexOf = null;
+
+        if (options.Symmetry != SymmetryMode.None)
+        {
+            symmetryPlane = SymmetryDetector.TryDetectPlane(remeshTarget, remeshIndex);
+            if (symmetryPlane is not null)
+            {
+                var symRemesh = SymmetryDetector.TryRemeshSymmetrically(
+                    remeshTarget, symmetryPlane, _remesher, qrOpts, cancellationToken);
+                if (symRemesh is not null && (remeshHasOpenEdges || symRemesh.Cage.OpenEdgeCount == 0))
+                {
+                    baseCage = symRemesh.Cage;
+                    symmetryPlane = symRemesh.Plane;
+                    mirrorVertexOf = symRemesh.MirrorVertexOf;
+                }
+                else
+                {
+                    baseCage = _remesher.Remesh(remeshTarget, qrOpts, cancellationToken);
+                }
+            }
+            else
+            {
+                baseCage = _remesher.Remesh(remeshTarget, qrOpts, cancellationToken);
+            }
+        }
+        else
+        {
+            baseCage = _remesher.Remesh(remeshTarget, qrOpts, cancellationToken);
+        }
         progress?.Report(("remeshing", 1.0));
         cancellationToken.ThrowIfCancellationRequested();
 
-        // 4. Outer cage hygiene: untangle salvageable darts first, then prune truly folded border flaps/overlaps
+        // 4. Outer coarse cage hygiene: untangle salvageable darts first, prune ONLY genuine non-adjacent
+        //    self-intersections / severe foldbacks (preserving symmetry when active), simplify interior
+        //    (3, 5) singularity pairs while locking detected feature creases, then Stage-1 coarse shrinkwrap.
         QuadMeshQuality.UntangleQuadMesh(baseCage, remeshIndex, passes: 10, cancellationToken, badScoreThreshold: 0.20, maxDihedralDeg: 130.0);
-        baseCage = QuadMeshQuality.PruneFoldedBoundaryQuads(baseCage);
-        baseCage = QuadMeshQuality.PruneOuterSelfIntersections(baseCage);
-        baseCage = QuadMeshQuality.PruneRemainingBoundaryDarts(baseCage);
+
+        if (mirrorVertexOf is null)
+        {
+            baseCage = QuadMeshQuality.PruneFoldedBoundaryQuads(baseCage);
+            baseCage = QuadMeshQuality.PruneOuterSelfIntersections(baseCage);
+        }
+        else if (QuadMeshQuality.FindNonAdjQuadIntersections(baseCage).Count > 0 || HasSevereFoldedBoundaryQuad(baseCage))
+        {
+            int beforePrune = baseCage.Quads.Length;
+            baseCage = QuadMeshQuality.PruneFoldedBoundaryQuads(baseCage);
+            baseCage = QuadMeshQuality.PruneOuterSelfIntersections(baseCage);
+            if (baseCage.Quads.Length != beforePrune)
+                mirrorVertexOf = null;
+        }
+
+        double creaseLowDeg = Math.Max(22.0, options.HardCreaseAngleDeg - 16.0);
+        var preCreases = FeatureCreaseDetector.DetectQuadCreases(
+            baseCage,
+            triRidges,
+            quadHighDeg: options.HardCreaseAngleDeg,
+            quadLowDeg: creaseLowDeg);
+        if (mirrorVertexOf is not null)
+            SymmetrizeCreases(baseCage, preCreases, mirrorVertexOf);
+
+        baseCage = QuadSingularitySimplifier.Simplify(
+            baseCage,
+            lockedEdges: preCreases,
+            mirrorVertexOf: mirrorVertexOf,
+            out mirrorVertexOf);
+
         QuadMeshQuality.UntangleQuadMesh(baseCage, remeshIndex, passes: 6, cancellationToken, badScoreThreshold: 0.15, maxDihedralDeg: 130.0);
 
-        // Detect sharp styling creases on the clean quad cage (above HardCreaseAngleDeg)
-        var hardCreases = baseCage.DetectCreaseEdges(options.HardCreaseAngleDeg);
+        bool strictSym = options.Symmetry == SymmetryMode.StrictSymmetric
+                         && mirrorVertexOf is not null
+                         && symmetryPlane is not null;
+        if (strictSym)
+            EnforceVertexSymmetry(baseCage, mirrorVertexOf!, symmetryPlane!);
 
-        // 5. Anti-fold Catmull-Clark limit-surface shrinkwrap against cleaned scan
+        // Stage-1 coarse shrinkwrap against cleaned scan, faired boundaries & feature ridges
         progress?.Report(("fitting", 0.0));
+        var coarseCreases = FeatureCreaseDetector.DetectQuadCreases(
+            baseCage,
+            triRidges,
+            quadHighDeg: options.HardCreaseAngleDeg,
+            quadLowDeg: creaseLowDeg);
+        if (mirrorVertexOf is not null)
+            SymmetrizeCreases(baseCage, coarseCreases, mirrorVertexOf);
+
+        CageShrinkwrapFitter.Fit(
+            baseCage,
+            remeshTarget,
+            remeshIndex,
+            creaseEdges: coarseCreases,
+            iterations: 12,
+            initialOmega: 0.82,
+            lockBoundaryToTarget: baseCage.OpenEdgeCount > 0,
+            cancellationToken: cancellationToken,
+            fairedBoundaries: fairedBoundaries,
+            featureRidges: triRidges,
+            strictMirrorVertexOf: strictSym ? mirrorVertexOf : null,
+            symmetryPlane: strictSym ? symmetryPlane : null);
+        progress?.Report(("fitting", 0.25));
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // 4b. 1-level Catmull-Clark smooth pure-quad split (0 new EVs, 4x resolution, preserves sharp creases
+        //     while smoothly bisecting curved fillets so false staircase creases never appear).
+        baseCage = SubdivideCatmullClarkWithMirror(baseCage, coarseCreases, mirrorVertexOf, out mirrorVertexOf);
+        strictSym = options.Symmetry == SymmetryMode.StrictSymmetric
+                    && mirrorVertexOf is not null
+                    && symmetryPlane is not null;
+        if (strictSym)
+            EnforceVertexSymmetry(baseCage, mirrorVertexOf!, symmetryPlane!);
+
+        // Detect clean styling creases on the subdivided fine quad cage (prune isolated < 4-edge interior darts)
+        var hardCreases = FeatureCreaseDetector.DetectQuadCreases(
+            baseCage,
+            triRidges,
+            quadHighDeg: options.HardCreaseAngleDeg,
+            quadLowDeg: creaseLowDeg,
+            minInteriorChainEdges: 4);
+        if (mirrorVertexOf is not null)
+            SymmetrizeCreases(baseCage, hardCreases, mirrorVertexOf);
+
+        // 5. Stage-2 fine anti-fold Catmull-Clark limit-surface shrinkwrap against cleaned scan, faired boundaries & ridges
         CageShrinkwrapFitter.Fit(
             baseCage,
             remeshTarget,
             remeshIndex,
             creaseEdges: hardCreases,
-            iterations: 9,
-            initialOmega: 0.78,
+            iterations: 16,
+            initialOmega: 0.82,
             lockBoundaryToTarget: baseCage.OpenEdgeCount > 0,
-            cancellationToken: cancellationToken);
+            cancellationToken: cancellationToken,
+            fairedBoundaries: fairedBoundaries,
+            featureRidges: triRidges,
+            strictMirrorVertexOf: strictSym ? mirrorVertexOf : null,
+            symmetryPlane: strictSym ? symmetryPlane : null);
 
-        // Post-fit outer hygiene: touch ONLY actual residual O-O overlaps or folded Bezier quads
-        // (zero blast radius on already-fitted bumper panels). Keep the exact hardCreases set used
-        // during shrinkwrap so Catmull-Clark limit positions stay locked on the scan; only re-detect
-        // and do a short re-fit if topology actually changed.
+        // Post-fit outer hygiene: relax outer overlaps & folded Bezier quads non-destructively FIRST
+        // so salvageable quads stay intact (preserving exact bilateral symmetry), and prune ONLY truly
+        // irrecoverable residual defects.
         QuadMeshQuality.RelaxOuterSelfIntersections(baseCage, passes: 4);
+        QuadMeshQuality.RelaxFoldedBezierQuads(baseCage, hardCreases, passes: 8);
         int quadsBeforePostPrune = baseCage.Quads.Length;
         baseCage = QuadMeshQuality.PrunePostFitOuterDefects(baseCage, hardCreases, options.HardCreaseAngleDeg);
         if (baseCage.Quads.Length != quadsBeforePostPrune)
         {
-            hardCreases = baseCage.DetectCreaseEdges(options.HardCreaseAngleDeg);
+            mirrorVertexOf = null;
+            strictSym = false;
+            hardCreases = FeatureCreaseDetector.DetectQuadCreases(
+                baseCage,
+                triRidges,
+                quadHighDeg: options.HardCreaseAngleDeg,
+                quadLowDeg: creaseLowDeg);
             CageShrinkwrapFitter.Fit(
                 baseCage,
                 remeshTarget,
@@ -275,9 +406,13 @@ public sealed class FreeformAutoSurfacingEngine
                 iterations: 3,
                 initialOmega: 0.55,
                 lockBoundaryToTarget: baseCage.OpenEdgeCount > 0,
-                cancellationToken: cancellationToken);
+                cancellationToken: cancellationToken,
+                fairedBoundaries: fairedBoundaries,
+                featureRidges: triRidges);
+            QuadMeshQuality.RelaxFoldedBezierQuads(baseCage, hardCreases, passes: 6);
         }
-        QuadMeshQuality.RelaxFoldedBezierQuads(baseCage, hardCreases, passes: 6);
+        if (strictSym && mirrorVertexOf is not null && symmetryPlane is not null)
+            EnforceVertexSymmetry(baseCage, mirrorVertexOf, symmetryPlane);
         progress?.Report(("fitting", 0.7));
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -331,13 +466,16 @@ public sealed class FreeformAutoSurfacingEngine
         progress?.Report(("fitting", 1.0));
         cancellationToken.ThrowIfCancellationRequested();
 
-        // 7. Pack maximal M x N regular quad grids into smooth multi-span bicubic NURBS patches
+        // 7. Pack conformal macro-patches via MotorcyclePatchPacker and fit direct 100% C2 Class-A fair NURBS
         progress?.Report(("surfacing", 0.0));
         var evaluator = new CatmullClarkBezierEvaluator(finalCage, finalCreases);
-        var patches = PatchPacker.Pack(finalCage, evaluator, finalCreases, quadGroupIds);
+        var patches = MotorcyclePatchPacker.Pack(finalCage, evaluator, finalCreases, quadGroupIds, maxSpan: 36);
 
         // Select exact scan target for interior control-pole refit per patch (never refit synthetic offset/rim walls!)
         Func<PackedPatch, SpatialSurfaceIndex?>? refitSelector = null;
+        Func<PackedPatch, SpatialSurfaceIndex?>? oppositeWallSelector = null;
+        double minOppositeWallClearance = 0.0;
+
         if (options.RefitInteriorPoles && !syntheticInnerWall)
         {
             refitSelector = patch =>
@@ -349,21 +487,57 @@ public sealed class FreeformAutoSurfacingEngine
                 if (grp == 1 && innerIndex is not null) return innerIndex; // real inner skin -> refit to inner scan!
                 return null; // synthetic offset wall or rim strip -> keep exact smooth offset!
             };
+
+            if (isThinWall && innerIndex is not null && quadGroupIds is not null && appliedThickness.HasValue)
+            {
+                oppositeWallSelector = patch =>
+                {
+                    int grp = quadGroupIds[patch.Cells[0, 0].Quad];
+                    if (grp == 0) return innerIndex;
+                    if (grp == 1) return remeshIndex;
+                    return null;
+                };
+            }
         }
 
-        // On solidified thin walls, cap interior pole shift cleanly below wall thickness so refit never
-        // introduces outer/inner wall grazing while preserving tight scan fidelity on smooth panels.
+        if (quadGroupIds is not null && appliedThickness.HasValue)
+            minOppositeWallClearance = Math.Min(0.45, appliedThickness.Value * 0.16);
+
+        // On solidified thin walls, allow interior pole refit up to 90% of thickness (max 3.0 mm)
+        // guarded by localized signed opposite-wall + actual refitted outer NURBS clearance checks.
         double? maxRefitShift = appliedThickness.HasValue
-            ? Math.Min(appliedThickness.Value * 0.22, 0.65)
+            ? Math.Min(appliedThickness.Value * 0.90, 3.0)
             : null;
 
-        var nurbsBuild = SubdToNurbsBuilder.BuildPackedFaces(
-            finalCage, evaluator, patches, refitSelector, cancellationToken, maxRefitShift);
+        var nurbsBuild = FairNurbsSurfaceFitter.BuildFairFaces(
+            finalCage,
+            evaluator,
+            patches,
+            finalCreases,
+            refitSelector,
+            maxRefitShift,
+            fairnessWeight: 0.005,
+            cancellationToken: cancellationToken,
+            oppositeWallSelector: oppositeWallSelector,
+            minOppositeWallClearanceMm: minOppositeWallClearance,
+            quadGroupIds: quadGroupIds);
+
+        var componentFaces = nurbsBuild.Faces;
+        if (options.PromotePlanarFaces && componentFaces.Count > 0)
+        {
+            var (promotedFaces, promotedCount) = PlanarPatchPromoter.TryPromotePlanarFaces(componentFaces);
+            if (promotedCount > 0)
+            {
+                int origFree = FreeformBrepAssembler.CountFreeEdgesAfterSew(componentFaces, 1e-3);
+                if (CanKeepPromotedPlanes(promotedFaces, expectSolid, origFree))
+                    componentFaces = promotedFaces;
+            }
+        }
         progress?.Report(("surfacing", 1.0));
         cancellationToken.ThrowIfCancellationRequested();
 
         return new ComponentSurfacingOutput(
-            Faces: nurbsBuild.Faces,
+            Faces: componentFaces,
             QuadCount: finalCage.Quads.Length,
             FailedFaces: nurbsBuild.FailedFaces,
             InternalKnotsRemoved: nurbsBuild.InternalKnotsRemoved,
@@ -372,6 +546,273 @@ public sealed class FreeformAutoSurfacingEngine
             AppliedThicknessMm: appliedThickness,
             SyntheticInnerWall: syntheticInnerWall,
             ExpectSolid: expectSolid);
+    }
+
+    private static QuadMesh SubdivideCatmullClarkWithMirror(
+        QuadMesh input,
+        HashSet<(int, int)>? coarseCreases,
+        int[]? oldMirrorVertexOf,
+        out int[]? newMirrorVertexOf)
+    {
+        int nvOld = input.Vertices.Length;
+        int nqOld = input.Quads.Length;
+        var outVerts = new List<Geometry.Vec3>(nvOld + nqOld * 3);
+
+        // Precompute face centroids
+        var faceCenters = new Geometry.Vec3[nqOld];
+        for (int qi = 0; qi < nqOld; qi++)
+        {
+            var q = input.Quads[qi];
+            faceCenters[qi] = (input.Vertices[q[0]] + input.Vertices[q[1]] + input.Vertices[q[2]] + input.Vertices[q[3]]) * 0.25;
+        }
+
+        // Precompute incident quad pairs per undirected edge for smooth Catmull-Clark edge points
+        var edgeQuads = new Dictionary<(int, int), (int Q0, int Q1)>(nqOld * 2);
+        for (int qi = 0; qi < nqOld; qi++)
+        {
+            var q = input.Quads[qi];
+            for (int i = 0; i < 4; i++)
+            {
+                var k = QuadMesh.EdgeKey(q[i], q[(i + 1) & 3]);
+                if (!edgeQuads.TryGetValue(k, out var pair))
+                    edgeQuads[k] = (qi, -1);
+                else if (pair.Q1 < 0)
+                    edgeQuads[k] = (pair.Q0, qi);
+            }
+        }
+
+        // 1. Original vertices updated with Catmull-Clark smoothing (preserving sharp creases & corners)
+        var creases = coarseCreases ?? [];
+        for (int v = 0; v < nvOld; v++)
+        {
+            var p = input.Vertices[v];
+            if (!input.VertexUsed[v])
+            {
+                outVerts.Add(p);
+                continue;
+            }
+
+            if (input.IsBoundaryVertex[v])
+            {
+                // Keep fitted open boundary vertices pinned on the faired scan perimeter (zero inward shrinkage)
+                outVerts.Add(p);
+                continue;
+            }
+
+            var ringP = input.RingP[v];
+            var ringQ = input.RingQuads[v];
+            int kVal = ringP.Length;
+            if (kVal < 3 || ringQ.Length != kVal)
+            {
+                outVerts.Add(p);
+                continue;
+            }
+
+            int creaseCnt = 0;
+            int c0 = -1, c1 = -1;
+            for (int i = 0; i < kVal; i++)
+            {
+                if (creases.Contains(QuadMesh.EdgeKey(v, ringP[i])))
+                {
+                    if (creaseCnt == 0) c0 = ringP[i];
+                    else if (creaseCnt == 1) c1 = ringP[i];
+                    creaseCnt++;
+                }
+            }
+
+            if (creaseCnt >= 3)
+            {
+                outVerts.Add(p); // crease corner stays pinned
+            }
+            else if (creaseCnt == 2)
+            {
+                var d1 = (input.Vertices[c0] - p).Normalized();
+                var d2 = (input.Vertices[c1] - p).Normalized();
+                outVerts.Add(Geometry.Vec3.Dot(d1, d2) < -0.707
+                    ? (input.Vertices[c0] + p * 6.0 + input.Vertices[c1]) * 0.125
+                    : p);
+            }
+            else
+            {
+                var fAvg = Geometry.Vec3.Zero;
+                for (int i = 0; i < kVal; i++) fAvg += faceCenters[ringQ[i]];
+                fAvg /= kVal;
+
+                var rAvg = Geometry.Vec3.Zero;
+                for (int i = 0; i < kVal; i++) rAvg += (p + input.Vertices[ringP[i]]) * 0.5;
+                rAvg /= kVal;
+
+                outVerts.Add((fAvg + rAvg * 2.0 + p * (kVal - 3)) / kVal);
+            }
+        }
+
+        // 2. Face points & edge points + 4 child quads per coarse quad
+        var faceVert = new int[nqOld];
+        var edgeMid = new Dictionary<(int, int), int>(nqOld * 2);
+        var outQuads = new List<int[]>(nqOld * 4);
+
+        for (int qi = 0; qi < nqOld; qi++)
+        {
+            var q = input.Quads[qi];
+            int fIdx = outVerts.Count;
+            outVerts.Add(faceCenters[qi]);
+            faceVert[qi] = fIdx;
+
+            var eIdx = new int[4];
+            for (int i = 0; i < 4; i++)
+            {
+                int a = q[i], b = q[(i + 1) & 3];
+                var key = QuadMesh.EdgeKey(a, b);
+                if (!edgeMid.TryGetValue(key, out int m))
+                {
+                    m = outVerts.Count;
+                    var mid = (input.Vertices[a] + input.Vertices[b]) * 0.5;
+                    if (!creases.Contains(key) && edgeQuads.TryGetValue(key, out var eq) && eq.Q1 >= 0)
+                        outVerts.Add((mid * 2.0 + faceCenters[eq.Q0] + faceCenters[eq.Q1]) * 0.25);
+                    else
+                        outVerts.Add(mid);
+                    edgeMid[key] = m;
+                }
+                eIdx[i] = m;
+            }
+
+            for (int i = 0; i < 4; i++)
+            {
+                int prevMid = eIdx[(i + 3) & 3];
+                outQuads.Add([q[i], eIdx[i], fIdx, prevMid]);
+            }
+        }
+
+        var subdivided = new QuadMesh(outVerts.ToArray(), outQuads.ToArray());
+        if (oldMirrorVertexOf is null || oldMirrorVertexOf.Length != nvOld)
+        {
+            newMirrorVertexOf = null;
+            return subdivided;
+        }
+
+        var mir = new int[outVerts.Count];
+        Array.Fill(mir, -1);
+        for (int v = 0; v < nvOld; v++)
+            mir[v] = oldMirrorVertexOf[v];
+
+        bool ok = true;
+        foreach (var ((a, b), mIdx) in edgeMid)
+        {
+            int ma = oldMirrorVertexOf[a];
+            int mb = oldMirrorVertexOf[b];
+            if (ma < 0 || mb < 0 || !edgeMid.TryGetValue(QuadMesh.EdgeKey(ma, mb), out int mmIdx))
+            {
+                ok = false;
+                break;
+            }
+            mir[mIdx] = mmIdx;
+        }
+
+        if (ok)
+        {
+            var quadLookup = new Dictionary<(int, int, int, int), int>(nqOld);
+            for (int qi = 0; qi < nqOld; qi++)
+                quadLookup[SortedQuadKey(input.Quads[qi])] = qi;
+
+            for (int qi = 0; qi < nqOld; qi++)
+            {
+                var q = input.Quads[qi];
+                int m0 = oldMirrorVertexOf[q[0]], m1 = oldMirrorVertexOf[q[1]],
+                    m2 = oldMirrorVertexOf[q[2]], m3 = oldMirrorVertexOf[q[3]];
+                if (m0 < 0 || m1 < 0 || m2 < 0 || m3 < 0 ||
+                    !quadLookup.TryGetValue(SortedQuadKey([m0, m1, m2, m3]), out int mQi))
+                {
+                    ok = false;
+                    break;
+                }
+                mir[faceVert[qi]] = faceVert[mQi];
+            }
+        }
+
+        newMirrorVertexOf = ok ? mir : null;
+        return subdivided;
+    }
+
+    private static (int, int, int, int) SortedQuadKey(int[] q)
+    {
+        int a = q[0], b = q[1], c = q[2], d = q[3];
+        if (a > b) (a, b) = (b, a);
+        if (c > d) (c, d) = (d, c);
+        if (a > c) (a, c) = (c, a);
+        if (b > d) (b, d) = (d, b);
+        if (b > c) (b, c) = (c, b);
+        return (a, b, c, d);
+    }
+
+    private static bool HasSevereFoldedBoundaryQuad(QuadMesh qm)
+    {
+        if (qm.OpenEdgeCount == 0) return false;
+        double foldCos = Math.Cos(132.0 * Math.PI / 180.0);
+        for (int qi = 0; qi < qm.Quads.Length; qi++)
+        {
+            var q = qm.Quads[qi];
+            int openEdges = 0;
+            bool fold = false;
+            var nq = QuadMeshQuality.QuadNormal(qm.Vertices, q);
+            for (int e = 0; e < 4; e++)
+            {
+                if (!qm.TryGetTwin(qi, e, out int tq, out _))
+                    openEdges++;
+                else if (Geometry.Vec3.Dot(nq, QuadMeshQuality.QuadNormal(qm.Vertices, qm.Quads[tq])) < foldCos)
+                    fold = true;
+            }
+            if (openEdges >= 3 || (openEdges >= 1 && (fold || QuadMeshQuality.QuadScore(qm, qi) < 0.0)))
+                return true;
+        }
+        return false;
+    }
+
+    private static void SymmetrizeCreases(QuadMesh qm, HashSet<(int, int)> creases, int[] mirrorVertexOf)
+    {
+        if (creases.Count == 0 || mirrorVertexOf.Length != qm.Vertices.Length) return;
+        var toAdd = new List<(int, int)>();
+        foreach (var (u, v) in creases)
+        {
+            if (u < 0 || u >= mirrorVertexOf.Length || v < 0 || v >= mirrorVertexOf.Length) continue;
+            int mu = mirrorVertexOf[u];
+            int mv = mirrorVertexOf[v];
+            if (mu < 0 || mv < 0 || mu == mv) continue;
+            if (!qm.HalfEdges.ContainsKey((mu, mv)) && !qm.HalfEdges.ContainsKey((mv, mu))) continue;
+            var mk = QuadMesh.EdgeKey(mu, mv);
+            if (!creases.Contains(mk)) toAdd.Add(mk);
+        }
+        foreach (var k in toAdd) creases.Add(k);
+    }
+
+    private static void EnforceVertexSymmetry(QuadMesh qm, int[] mirrorVertexOf, DetectedSymmetryPlane plane)
+    {
+        int nv = qm.Vertices.Length;
+        if (mirrorVertexOf.Length != nv) return;
+        double nLen = plane.Normal.Length;
+        if (nLen < 1e-9) return;
+        var n = plane.Normal / nLen;
+        double off = plane.Offset / nLen;
+
+        for (int v = 0; v < nv; v++)
+        {
+            if (!qm.VertexUsed[v]) continue;
+            int mv = mirrorVertexOf[v];
+            if (mv < 0 || mv >= nv || !qm.VertexUsed[mv]) continue;
+            if (mv == v)
+            {
+                double sd = Geometry.Vec3.Dot(n, qm.Vertices[v]) - off;
+                qm.Vertices[v] -= n * sd;
+            }
+            else if (v < mv)
+            {
+                var pV = qm.Vertices[v];
+                var pM = qm.Vertices[mv];
+                var rM = pM - n * (2.0 * (Geometry.Vec3.Dot(n, pM) - off));
+                var pSym = (pV + rM) * 0.5;
+                qm.Vertices[v] = pSym;
+                qm.Vertices[mv] = pSym - n * (2.0 * (Geometry.Vec3.Dot(n, pSym) - off));
+            }
+        }
     }
 
     private readonly struct EdgeKey : IEquatable<EdgeKey>
@@ -503,6 +944,48 @@ public sealed class FreeformAutoSurfacingEngine
         for (int i = 0; i < solid.InnerQuadCount; i++) groups[solid.OuterQuadCount + i] = 1;
         for (int i = solid.OuterQuadCount + solid.InnerQuadCount; i < groups.Length; i++) groups[i] = 2;
         return groups;
+    }
+
+    private static bool CanKeepPromotedPlanes(IReadOnlyList<TopoDS_Face> promotedFaces, bool expectSolid, int expectedFreeEdges)
+    {
+        try
+        {
+            var sewer = new BRepBuilderAPI_Sewing(1e-3);
+            foreach (var f in promotedFaces) sewer.Add(f);
+            sewer.Perform();
+            if (sewer.NbFreeEdges != expectedFreeEdges) return false;
+            var sewed = sewer.SewedShape;
+            if (sewed.IsNull) return false;
+
+            if (expectSolid && expectedFreeEdges > 0)
+            {
+                var loose = new BRepBuilderAPI_Sewing(1e-2);
+                foreach (var f in promotedFaces) loose.Add(f);
+                loose.Perform();
+                if (loose.NbFreeEdges > expectedFreeEdges) return false;
+            }
+
+            var aa = new BOPAlgo_ArgumentAnalyzer
+            {
+                Shape1 = sewed,
+                ArgumentTypeMode = false,
+                SelfInterMode = false,
+                SmallEdgeMode = true,
+                RebuildFaceMode = false,
+                TangentMode = false,
+                MergeVertexMode = false,
+                MergeEdgeMode = false,
+                ContinuityMode = true,
+                CurveOnSurfaceMode = true
+            };
+            aa.Perform();
+            GC.KeepAlive(sewer);
+            return !aa.HasFaulty;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static double TotalArea(MeshData mesh)

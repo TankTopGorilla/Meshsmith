@@ -93,7 +93,7 @@ public static class CageSolidifier
             foreach (int qi in inc)
                 minCos = Math.Min(minCos, Vec3.Dot(avgN, QuadMeshQuality.QuadNormal(outer.Vertices, outer.Quads[qi])));
             double miterScale = minCos > 0.35 ? Math.Min(1.45, 1.0 / minCos) : 1.0;
-            inwardDir[v] = -avgN * miterScale;
+            inwardDir[v] = ProjectStrictlyInward(outer, vertQuads, v, -avgN) * miterScale;
         }
 
         // Deterministic open boundary edges + adjacency along boundary loops
@@ -226,8 +226,11 @@ public static class CageSolidifier
             creases.Add(QuadMesh.EdgeKey(nv + a, nv + b));
         }
 
-        // Tag vertical rim spokes (v, nv+v) as sharp creases at boundary corners (turn > 25 deg or
-        // normal bend > 25 deg) so packed rim ribbons never fold back 180 deg around corners.
+        // Tag vertical rim spokes (v, nv+v) as sharp creases at boundary corners: 45 deg on paired thin-wall
+        // scans (smooth wheel-arch ribbons), tightened to ~30 deg on raw-scan synthetic --thicken walls so
+        // rough open borders never twist > 90 deg inside a single long rim strip.
+        double rimEdgeTurnCos = innerTargetMesh is not null ? -0.707 : -0.82;
+        double rimNormalTurnCos = innerTargetMesh is not null ? 0.707 : 0.86;
         foreach (var (v, nbs) in bndNext)
         {
             if (nbs.Count != 2)
@@ -240,7 +243,7 @@ public static class CageSolidifier
             var d0 = inwardDir[v].Normalized();
             var d1 = inwardDir[nbs[0]].Normalized();
             var d2 = inwardDir[nbs[1]].Normalized();
-            if (Vec3.Dot(e1, e2) > -0.90 || Vec3.Dot(d0, d1) < 0.88 || Vec3.Dot(d0, d2) < 0.88)
+            if (Vec3.Dot(e1, e2) > rimEdgeTurnCos || Vec3.Dot(d0, d1) < rimNormalTurnCos || Vec3.Dot(d0, d2) < rimNormalTurnCos)
                 creases.Add(QuadMesh.EdgeKey(v, nv + v));
         }
 
@@ -252,9 +255,9 @@ public static class CageSolidifier
         {
             var innerVertQuads = QuadMeshQuality.BuildVertexQuads(solid);
             double minInnerT = Math.Max(Math.Min(0.6, thicknessMm * 0.40), thicknessMm * 0.35);
-            double maxInnerT = thicknessMm * 1.25;
+            double maxInnerT = thicknessMm * 2.20;
 
-            for (int iter = 0; iter < 5; iter++)
+            for (int iter = 0; iter < 12; iter++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var eval = new CatmullClarkBezierEvaluator(solid, creases);
@@ -264,12 +267,12 @@ public static class CageSolidifier
                     int iv = nv + v;
                     var lim = eval.LimitPosition(iv);
                     var (cp, dist) = innerIndex.ClosestPoint(lim);
-                    if (dist < thicknessMm * 1.8)
+                    if (dist < thicknessMm * 2.5)
                     {
                         double dLen = inwardDir[v].Length;
                         var uDir = dLen > 1e-12 ? inwardDir[v] / dLen : new Vec3(0, 0, -1);
                         double proj = Vec3.Dot(cp - lim, uDir);
-                        nextT[v] = Math.Clamp(localThick[v] + proj * 0.55 / Math.Max(dLen, 1e-6), minInnerT, maxInnerT);
+                        nextT[v] = Math.Clamp(localThick[v] + proj * 0.65 / Math.Max(dLen, 1e-6), minInnerT, maxInnerT);
                     }
                 }
                 for (int v = 0; v < nv; v++)
@@ -336,7 +339,28 @@ public static class CageSolidifier
                 }
                 else
                 {
-                    if (QuadMeshQuality.QuadScore(solid, qi) < 0.12 ||
+                    var rq = solid.Quads[qi];
+                    int rb = rq[0], ra = rq[1];
+                    bool spokeOutside = false;
+                    var spA = (solid.Vertices[nv + ra] - solid.Vertices[ra]);
+                    var spB = (solid.Vertices[nv + rb] - solid.Vertices[rb]);
+                    if (spA.Length > 1e-9 && spB.Length > 1e-9)
+                    {
+                        var dA = spA.Normalized();
+                        var dB = spB.Normalized();
+                        if (Vec3.Dot(dA, dB) < 0.10) spokeOutside = true;
+                        else
+                        {
+                            foreach (int oq in vertQuads[ra])
+                                if (Vec3.Dot(dA, QuadMeshQuality.QuadNormal(solid.Vertices, solid.Quads[oq])) > -0.10) { spokeOutside = true; break; }
+                            if (!spokeOutside)
+                                foreach (int oq in vertQuads[rb])
+                                    if (Vec3.Dot(dB, QuadMeshQuality.QuadNormal(solid.Vertices, solid.Quads[oq])) > -0.10) { spokeOutside = true; break; }
+                        }
+                    }
+
+                    if (spokeOutside ||
+                        QuadMeshQuality.QuadScore(solid, qi) < 0.12 ||
                         QuadMeshQuality.BezierHasNormalFold(eval.ComputeBezierPatch(qi, 0)))
                     {
                         badQuadCount++;
@@ -453,8 +477,13 @@ public static class CageSolidifier
                 if (sharedD.Length > 1e-9)
                 {
                     sharedD = sharedD.Normalized();
-                    inwardDir[a] = (inwardDir[a].Normalized() * 0.5 + sharedD * 0.5).Normalized();
-                    inwardDir[b] = (inwardDir[b].Normalized() * 0.5 + sharedD * 0.5).Normalized();
+                    inwardDir[a] = ProjectStrictlyInward(outer, vertQuads, a, inwardDir[a].Normalized() * 0.5 + sharedD * 0.5);
+                    inwardDir[b] = ProjectStrictlyInward(outer, vertQuads, b, inwardDir[b].Normalized() * 0.5 + sharedD * 0.5);
+                }
+                else
+                {
+                    inwardDir[a] = ProjectStrictlyInward(outer, vertQuads, a, inwardDir[a]);
+                    inwardDir[b] = ProjectStrictlyInward(outer, vertQuads, b, inwardDir[b]);
                 }
                 double avgT = Math.Max(minAdaptiveThick, Math.Min(thicknessMm, (localThick[a] + localThick[b]) * 0.45));
                 localThick[a] = avgT;
@@ -467,16 +496,14 @@ public static class CageSolidifier
             foreach (int v in shrinkVerts)
             {
                 var baseDir = -outer.VertexNormal(v);
-                inwardDir[v] = (inwardDir[v].Normalized() * 0.4 + baseDir * 0.6);
-                double dLen = inwardDir[v].Length;
-                inwardDir[v] = dLen > 1e-9 ? inwardDir[v] / dLen : baseDir;
+                inwardDir[v] = ProjectStrictlyInward(outer, vertQuads, v, inwardDir[v].Normalized() * 0.4 + baseDir * 0.6);
                 localThick[v] = Math.Max(minAdaptiveThick, localThick[v] * 0.68);
                 solid.Vertices[nv + v] = solid.Vertices[v] + inwardDir[v] * localThick[v];
             }
             foreach (int v in pushVerts)
             {
                 if (shrinkVerts.Contains(v)) continue;
-                inwardDir[v] = -outer.VertexNormal(v);
+                inwardDir[v] = ProjectStrictlyInward(outer, vertQuads, v, -outer.VertexNormal(v));
                 localThick[v] = Math.Min(thicknessMm, Math.Max(localThick[v] * 1.25, thicknessMm * 0.70));
                 solid.Vertices[nv + v] = solid.Vertices[v] + inwardDir[v] * localThick[v];
             }
@@ -533,10 +560,24 @@ public static class CageSolidifier
                     }
                     var nAcc = outer.VertexNormal(v) * 2.0;
                     foreach (int nb in outer.RingP[v]) nAcc += outer.VertexNormal(nb);
-                    inwardDir[v] = nAcc.Length > 1e-12 ? -nAcc.Normalized() : -outer.VertexNormal(v);
+                    var candDir = nAcc.Length > 1e-12 ? -nAcc.Normalized() : -outer.VertexNormal(v);
+                    inwardDir[v] = ProjectStrictlyInward(outer, vertQuads, v, candDir);
                     solid.Vertices[nv + v] = solid.Vertices[v] + inwardDir[v] * localThick[v];
                 }
             }
+        }
+
+        // Re-check final rim spokes after shrinkwrap & collision updates so no rim ribbon hides a sharp twist
+        foreach (var (v, nbs) in bndNext)
+        {
+            if (nbs.Count != 2) continue;
+            var d0 = (solid.Vertices[nv + v] - solid.Vertices[v]);
+            var d1 = (solid.Vertices[nv + nbs[0]] - solid.Vertices[nbs[0]]);
+            var d2 = (solid.Vertices[nv + nbs[1]] - solid.Vertices[nbs[1]]);
+            if (d0.Length < 1e-9 || d1.Length < 1e-9 || d2.Length < 1e-9) continue;
+            d0 = d0.Normalized(); d1 = d1.Normalized(); d2 = d2.Normalized();
+            if (Vec3.Dot(d0, d1) < rimNormalTurnCos || Vec3.Dot(d0, d2) < rimNormalTurnCos)
+                creases.Add(QuadMesh.EdgeKey(v, nv + v));
         }
 
         var stubbornBoundary = new HashSet<int>();
@@ -547,6 +588,31 @@ public static class CageSolidifier
         }
 
         return (new SolidifiedCage(solid, creases, outerCount, outerCount, openEdges.Count), stubbornBoundary);
+    }
+
+    private static Vec3 ProjectStrictlyInward(QuadMesh outer, List<int>[] vertQuads, int v, Vec3 candidate)
+    {
+        var d = candidate.Length > 1e-12 ? candidate.Normalized() : -outer.VertexNormal(v);
+        var inc = vertQuads[v];
+        if (inc.Count == 0) return d;
+
+        for (int iter = 0; iter < 4; iter++)
+        {
+            bool adjusted = false;
+            foreach (int qi in inc)
+            {
+                var qn = QuadMeshQuality.QuadNormal(outer.Vertices, outer.Quads[qi]);
+                double dot = Vec3.Dot(d, qn);
+                if (dot > -0.25)
+                {
+                    d -= qn * (dot + 0.30);
+                    if (d.Length > 1e-12) d = d.Normalized();
+                    adjusted = true;
+                }
+            }
+            if (!adjusted) break;
+        }
+        return d.Length > 1e-12 ? d : -outer.VertexNormal(v);
     }
 
     private static Vec3 VMin(Vec3 a, Vec3 b) => new(Math.Min(a.X, b.X), Math.Min(a.Y, b.Y), Math.Min(a.Z, b.Z));

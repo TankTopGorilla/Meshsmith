@@ -385,7 +385,8 @@ public static class FeatureCreaseDetector
         QuadMesh qm,
         FeatureRidgeGraph? triRidges,
         double quadHighDeg = 38.0,
-        double quadLowDeg = 25.0)
+        double quadLowDeg = 25.0,
+        int minInteriorChainEdges = 2)
     {
         var result = new HashSet<(int, int)>();
         if (qm.Quads.Length == 0 || quadHighDeg <= 0.0 || quadHighDeg >= 180.0)
@@ -394,8 +395,8 @@ public static class FeatureCreaseDetector
         quadLowDeg = Math.Clamp(quadLowDeg, 0.0, quadHighDeg);
         double cosHigh = Math.Cos(quadHighDeg * Math.PI / 180.0);
         double cosLow = Math.Cos(quadLowDeg * Math.PI / 180.0);
-        double cosRidgeMin = Math.Cos(20.0 * Math.PI / 180.0);
-        double cosTurnMax = Math.Cos(45.0 * Math.PI / 180.0);
+        double cosRidgeMin = Math.Cos(Math.Clamp(quadLowDeg, 20.0, 52.0) * Math.PI / 180.0);
+        double cosTurnMax = Math.Cos(32.0 * Math.PI / 180.0);
         bool hasRidges = triRidges is not null && triRidges.SegmentCount > 0;
 
         var quadNormals = new Vec3[qm.Quads.Length];
@@ -473,35 +474,52 @@ public static class FeatureCreaseDetector
 
         var active = GrowHysteresisChains(cands, vertToEdges, cosTurnMax);
 
-        // Iteratively prune isolated 1-edge dangling interior darts
-        // (interior crease edge where BOTH endpoints have crease-degree == 1 and neither is a boundary vertex)
-        var creaseDeg = new int[qm.Vertices.Length];
+        // Prune any interior-only connected crease component with < 2 edges (isolated 1-edge darts)
+        // so diagonal stair-stepped zig-zags on rounded lips never form.
+        var activeVertEdges = new Dictionary<int, List<int>>(cands.Count);
         for (int i = 0; i < cands.Count; i++)
         {
             if (!active[i]) continue;
-            creaseDeg[cands[i].U]++;
-            creaseDeg[cands[i].V]++;
+            AddVertEdge(activeVertEdges, cands[i].U, i);
+            AddVertEdge(activeVertEdges, cands[i].V, i);
         }
 
-        bool pruned;
-        do
+        var visited = new bool[cands.Count];
+        var queue = new Queue<int>();
+        var comp = new List<int>();
+        for (int i = 0; i < cands.Count; i++)
         {
-            pruned = false;
-            for (int i = 0; i < cands.Count; i++)
+            if (!active[i] || visited[i]) continue;
+            comp.Clear();
+            bool touchesBoundary = false;
+            visited[i] = true;
+            queue.Enqueue(i);
+
+            while (queue.Count > 0)
             {
-                if (!active[i]) continue;
-                int u = cands[i].U, v = cands[i].V;
-                if (creaseDeg[u] == 1 && creaseDeg[v] == 1 &&
-                    !qm.IsBoundaryVertex[u] && !qm.IsBoundaryVertex[v])
+                int ei = queue.Dequeue();
+                comp.Add(ei);
+                int u = cands[ei].U, v = cands[ei].V;
+                if (qm.IsBoundaryVertex[u] || qm.IsBoundaryVertex[v])
+                    touchesBoundary = true;
+
+                if (activeVertEdges.TryGetValue(u, out var lu))
                 {
-                    active[i] = false;
-                    creaseDeg[u]--;
-                    creaseDeg[v]--;
-                    pruned = true;
+                    foreach (int nb in lu)
+                        if (!visited[nb]) { visited[nb] = true; queue.Enqueue(nb); }
+                }
+                if (activeVertEdges.TryGetValue(v, out var lv))
+                {
+                    foreach (int nb in lv)
+                        if (!visited[nb]) { visited[nb] = true; queue.Enqueue(nb); }
                 }
             }
+
+            if (!touchesBoundary && comp.Count < minInteriorChainEdges)
+            {
+                foreach (int ei in comp) active[ei] = false;
+            }
         }
-        while (pruned);
 
         for (int i = 0; i < cands.Count; i++)
         {

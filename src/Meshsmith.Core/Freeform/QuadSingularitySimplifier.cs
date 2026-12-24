@@ -25,10 +25,24 @@ public static class QuadSingularitySimplifier
     public static QuadMesh Simplify(
         QuadMesh qm,
         HashSet<(int, int)>? lockedEdges = null,
-        int[]? mirrorVertexOf = null)
+        int[]? mirrorVertexOf = null) =>
+        Simplify(qm, lockedEdges, mirrorVertexOf, out _);
+
+    /// <summary>
+    /// Iteratively simplifies interior <c>(3, 5)</c> singularity pairs on <paramref name="qm"/> and
+    /// returns the updated <paramref name="updatedMirrorVertexOf"/> map remapped to the compacted output cage.
+    /// </summary>
+    public static QuadMesh Simplify(
+        QuadMesh qm,
+        HashSet<(int, int)>? lockedEdges,
+        int[]? mirrorVertexOf,
+        out int[]? updatedMirrorVertexOf)
     {
         if (qm.Quads.Length < 4 || qm.NonManifoldEdgeCount > 0)
+        {
+            updatedMirrorVertexOf = mirrorVertexOf;
             return qm;
+        }
 
         if (mirrorVertexOf is not null && mirrorVertexOf.Length != qm.Vertices.Length)
             throw new ArgumentException("mirrorVertexOf length must match vertex count.", nameof(mirrorVertexOf));
@@ -67,6 +81,7 @@ public static class QuadSingularitySimplifier
                 break;
         }
 
+        updatedMirrorVertexOf = curMirror;
         return cur;
     }
 
