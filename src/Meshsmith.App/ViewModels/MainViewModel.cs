@@ -22,6 +22,7 @@ public sealed class MainViewModel : ObservableObject
     private string _toleranceInput = "";
     private string _thickenInput = "";
     private bool _autoAlign;
+    private bool _strictSymmetry;
     private bool _isRecentOpen;
 
     private const string ConversionFailedTitle = "CONVERSION FAILED";
@@ -242,6 +243,13 @@ public sealed class MainViewModel : ObservableObject
     {
         get => _autoAlign;
         set => Set(ref _autoAlign, value);
+    }
+
+    /// <summary>When enabled in Freeform mode, strictly mirrors fitted NURBS control-cage positions across the detected bilateral symmetry plane.</summary>
+    public bool StrictSymmetry
+    {
+        get => _strictSymmetry;
+        set => Set(ref _strictSymmetry, value);
     }
 
     /// <summary>Re-run exists only once there is something to re-run: a result or a failure.</summary>
@@ -601,7 +609,8 @@ public sealed class MainViewModel : ObservableObject
                     $"mode={settings.Mode} detail={settings.FreeformDetail} units={settings.InputUnits} repair={settings.Repair} verify={settings.VerifyArtifacts} iges={settings.WriteIges}") +
                     (settings.ToleranceOverride is { } tolVal ? string.Create(CultureInfo.InvariantCulture, $" tol={tolVal:G}") : "") +
                     (settings.ThickenMm is { } thVal ? string.Create(CultureInfo.InvariantCulture, $" thicken={thVal:G}") : "") +
-                    (settings.AutoAlign ? " align=true" : "");
+                    (settings.AutoAlign ? " align=true" : "") +
+                    (settings.Symmetry != SymmetryMode.AutoTopology ? $" symmetry={settings.Symmetry}" : "");
                 var inputs = new DiagnosticInputs(_sourcePath, _errorTitle, ex.Message, failedStage,
                     typeof(MainViewModel).Assembly.GetName().Version?.ToString() ?? "unknown",
                     DateTime.UtcNow, settingsSummary);
@@ -846,7 +855,8 @@ public sealed class MainViewModel : ObservableObject
                                                       ParseThicken(),
                                                       _autoAlign,
                                                       _preferences.InputUnits,
-                                                      _preferences.WriteIges);
+                                                      _preferences.WriteIges,
+                                                      _strictSymmetry ? SymmetryMode.StrictSymmetric : SymmetryMode.AutoTopology);
 
     private void SyncStageLabels()
     {

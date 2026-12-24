@@ -79,6 +79,17 @@ public sealed class WorkerConversionService : IConversionService
             arguments.Add("true");
         }
 
+        if (settings.Symmetry != Meshsmith.Core.Freeform.SymmetryMode.AutoTopology)
+        {
+            arguments.Add("--symmetry");
+            arguments.Add(settings.Symmetry switch
+            {
+                Meshsmith.Core.Freeform.SymmetryMode.StrictSymmetric => "strict",
+                Meshsmith.Core.Freeform.SymmetryMode.None => "none",
+                _ => "auto"
+            });
+        }
+
         if (settings.InputUnits != InputUnitMode.Auto)
         {
             arguments.Add("--units");

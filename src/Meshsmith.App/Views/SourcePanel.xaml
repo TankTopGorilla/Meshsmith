@@ -130,6 +130,11 @@
                     AutomationProperties.Name="Canonical PCA alignment"
                     Content="Auto-align scan axes (PCA)"
                     ToolTip="Aligns raw 3D scans to principal axes before NURBS surfacing" />
+          <CheckBox Style="{StaticResource CheckSwitch}" Margin="0,6,0,0" FontSize="11.5"
+                    IsChecked="{Binding StrictSymmetry}"
+                    AutomationProperties.Name="Symmetrize geometry"
+                    Content="Symmetrize geometry"
+                    ToolTip="Strictly mirror fitted NURBS control-cage positions across the detected bilateral symmetry plane" />
         </StackPanel>
 
         <TextBlock Style="{StaticResource SectionLabel}" Text="SURFACE LEGEND"

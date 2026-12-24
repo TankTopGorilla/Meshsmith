@@ -40,11 +40,12 @@ internal static class Program
         Console.Error.WriteLine("                        [--verify]                        read the export back even for a big body (slow)");
         Console.Error.WriteLine("                        [--detail coarse|medium|fine]     freeform NURBS density (default medium)");
         Console.Error.WriteLine("                        [--target-quads <N>]              override freeform quad cage target");
-        Console.Error.WriteLine("                        [--crease <deg>]                  freeform crease angle (default 40)");
-        Console.Error.WriteLine("                        [--hard-crease <deg>]             freeform hard styling crease angle (default 85)");
-        Console.Error.WriteLine("                        [--fill-holes <mm>]               freeform pinhole max perimeter (default 80)");
+        Console.Error.WriteLine("                        [--crease <deg>]                  freeform crease angle (default 35)");
+        Console.Error.WriteLine("                        [--hard-crease <deg>]             freeform hard styling crease angle (default 78)");
+        Console.Error.WriteLine("                        [--fill-holes <mm>]               freeform pinhole max perimeter (default 18)");
         Console.Error.WriteLine("                        [--denoise <N>]                   freeform bilateral denoise passes (default 1)");
         Console.Error.WriteLine("                        [--thicken <mm>]                  solidify open freeform scan with wall thickness");
+        Console.Error.WriteLine("                        [--symmetry auto|strict|none]     freeform bilateral symmetry mode (default auto)");
         Console.Error.WriteLine("                        [--align]                         canonical PCA alignment in freeform mode");
         Console.Error.WriteLine("                        [--decimate]                      force quadric decimation before classification");
         Console.Error.WriteLine("                        [--decimate-target <N>]           target triangle count for decimation (default 60000)");
@@ -81,12 +82,13 @@ internal static class Program
         var mode = Meshsmith.Core.Pipeline.ConversionMode.Prismatic;
         var detail = Meshsmith.Core.Freeform.FreeformDetailPreset.Medium;
         int? targetQuads = null;
-        double creaseDeg = 40.0;
-        double hardCreaseDeg = 85.0;
-        double fillHolesMm = 80.0;
+        double creaseDeg = 35.0;
+        double hardCreaseDeg = 78.0;
+        double fillHolesMm = 18.0;
         int denoiseIters = 1;
         double? thickenMm = null;
         bool autoAlign = false;
+        var symmetry = Meshsmith.Core.Freeform.SymmetryMode.AutoTopology;
 
         try
         {
@@ -170,6 +172,16 @@ internal static class Program
                             throw new ArgumentException("--thicken must be a positive number in millimetres");
                         thickenMm = th;
                         break;
+                    case "--symmetry":
+                        string sVal = RequireArg(args, ref i, flag);
+                        symmetry = sVal.ToLowerInvariant() switch
+                        {
+                            "auto" => Meshsmith.Core.Freeform.SymmetryMode.AutoTopology,
+                            "strict" => Meshsmith.Core.Freeform.SymmetryMode.StrictSymmetric,
+                            "none" => Meshsmith.Core.Freeform.SymmetryMode.None,
+                            _ => throw new ArgumentException($"--symmetry takes auto, strict, or none, not '{sVal}'")
+                        };
+                        break;
                     case "--decimate-target":
                         if (!int.TryParse(RequireArg(args, ref i, flag), NumberStyles.Integer, inv, out decimateTarget) || decimateTarget < 8)
                             throw new ArgumentException("--decimate-target must be an integer >= 8");
@@ -241,7 +253,8 @@ internal static class Program
                     MaxHolePerimeterMm: fillHolesMm,
                     DenoiseIterations: denoiseIters,
                     ThickenMm: thickenMm,
-                    AutoAlign: autoAlign);
+                    AutoAlign: autoAlign,
+                    Symmetry: symmetry);
 
                 result = Meshsmith.Core.Pipeline.ConversionPipeline.Run(input,
                     new Meshsmith.Core.Pipeline.ConversionOptions

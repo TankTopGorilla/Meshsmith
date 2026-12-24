@@ -19,7 +19,8 @@ public sealed record ConversionSettings(bool Repair = true, bool VerifyArtifacts
                                         double? ThickenMm = null,
                                         bool AutoAlign = false,
                                         InputUnitMode InputUnits = InputUnitMode.Auto,
-                                        bool WriteIges = true)
+                                        bool WriteIges = true,
+                                        SymmetryMode Symmetry = SymmetryMode.AutoTopology)
 {
     public static ConversionSettings Default { get; } = new();
 }
@@ -49,7 +50,8 @@ public sealed class ConversionService : IConversionService
             Freeform = new FreeformOptions(
                 Detail: settings.FreeformDetail,
                 ThickenMm: settings.ThickenMm,
-                AutoAlign: settings.AutoAlign),
+                AutoAlign: settings.AutoAlign,
+                Symmetry: settings.Symmetry),
             Progress = (stage, fraction) => progress.Report(new ConversionProgress(stage, fraction))
         }, cancellationToken), cancellationToken);
 }

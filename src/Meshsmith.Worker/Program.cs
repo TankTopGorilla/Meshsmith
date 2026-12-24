@@ -44,6 +44,7 @@ internal static class Program
         var detail = Meshsmith.Core.Freeform.FreeformDetailPreset.Medium;
         double? thickenMm = null;
         bool autoAlign = false;
+        var symmetry = Meshsmith.Core.Freeform.SymmetryMode.AutoTopology;
 
         for (int i = 0; i < args.Length - 1; i++)
         {
@@ -89,6 +90,14 @@ internal static class Program
                     break;
                 case "--align":
                     autoAlign = ReadSwitch(args[++i], fallback: false);
+                    break;
+                case "--symmetry":
+                    symmetry = args[++i].ToLowerInvariant() switch
+                    {
+                        "strict" => Meshsmith.Core.Freeform.SymmetryMode.StrictSymmetric,
+                        "none" => Meshsmith.Core.Freeform.SymmetryMode.None,
+                        _ => Meshsmith.Core.Freeform.SymmetryMode.AutoTopology
+                    };
                     break;
             }
         }
@@ -189,7 +198,8 @@ internal static class Program
                 Freeform = new Meshsmith.Core.Freeform.FreeformOptions(
                     Detail: detail,
                     ThickenMm: thickenMm,
-                    AutoAlign: autoAlign),
+                    AutoAlign: autoAlign,
+                    Symmetry: symmetry),
                 KeepTemporaryFiles = true,
                 Progress = (stage, fraction) => Emit(writer, new WorkerMessage
                 {

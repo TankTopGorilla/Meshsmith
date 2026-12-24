@@ -40,6 +40,25 @@ public sealed class FreeformUiWiringTests
         Assert.Contains("3", args);
         Assert.Contains("--align", args);
         Assert.Contains("true", args);
+        Assert.DoesNotContain("--symmetry", args);
+
+        var strictArgs = WorkerConversionService.BuildArguments(
+            @"C:\scan.ply", @"C:\work",
+            new ConversionSettings(
+                Mode: ConversionMode.Freeform,
+                Symmetry: SymmetryMode.StrictSymmetric),
+            "pipe-sym");
+        Assert.Contains("--symmetry", strictArgs);
+        Assert.Contains("strict", strictArgs);
+
+        var noneArgs = WorkerConversionService.BuildArguments(
+            @"C:\scan.ply", @"C:\work",
+            new ConversionSettings(
+                Mode: ConversionMode.Freeform,
+                Symmetry: SymmetryMode.None),
+            "pipe-nosym");
+        Assert.Contains("--symmetry", noneArgs);
+        Assert.Contains("none", noneArgs);
     }
 
     [Fact]
@@ -52,6 +71,7 @@ public sealed class FreeformUiWiringTests
         vm.Mode = ConversionMode.Freeform;
         vm.FreeformDetail = FreeformDetailPreset.Fine;
         vm.ThickenInput = "3.5";
+        vm.StrictSymmetry = true;
         Assert.True(vm.ShowFreeformOptions);
 
         await vm.LoadFileAsync(TempFiles.Stl());
@@ -61,6 +81,7 @@ public sealed class FreeformUiWiringTests
         Assert.Equal(ConversionMode.Freeform, conversion.LastSettings!.Mode);
         Assert.Equal(FreeformDetailPreset.Fine, conversion.LastSettings.FreeformDetail);
         Assert.Equal(3.5, conversion.LastSettings.ThickenMm);
+        Assert.Equal(SymmetryMode.StrictSymmetric, conversion.LastSettings.Symmetry);
     }
 
     [Fact]
