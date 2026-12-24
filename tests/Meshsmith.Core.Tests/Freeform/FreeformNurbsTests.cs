@@ -355,7 +355,9 @@ public sealed class FreeformNurbsTests(ITestOutputHelper output)
                 var res = engine.Convert(mesh, outS13, new FreeformOptions(
                     Detail: FreeformDetailPreset.Medium, DenoiseIterations: 0, RefitInteriorPoles: true));
 
-                output.WriteLine($"S13 ({sw.Elapsed.TotalSeconds:F2}s): thin={res.ThinWallDetected} quads={res.QuadCount} faces={res.NurbsFaceCount} ({mesh.TriangleCount / Math.Max(1, res.NurbsFaceCount)} tris/face) solids={res.SolidCount} free={res.FreeEdgeCount} valid={res.IsValid} art={res.Artifact.Status} area={res.SurfaceAreaMm2 / res.OriginalAreaMm2:F3}x m2s=({res.Deviation.MeshToNurbsMedianMm:F3}/{res.Deviation.MeshToNurbsP95Mm:F3}/{res.Deviation.MeshToNurbsMaxMm:F2}) s2m=({res.Deviation.NurbsToMeshMedianMm:F3}/{res.Deviation.NurbsToMeshP95Mm:F3}/{res.Deviation.NurbsToMeshMaxMm:F2}) mm");
+                var s13Shape = ReadStepShape(outS13);
+                var s13Audit = FreeformQualityAuditor.Audit(s13Shape);
+                output.WriteLine($"S13 ({sw.Elapsed.TotalSeconds:F2}s): thin={res.ThinWallDetected} quads={res.QuadCount} faces={res.NurbsFaceCount} (bspline={s13Audit.BsplineFaces}, plane={s13Audit.PlaneFaces}) ({mesh.TriangleCount / Math.Max(1, res.NurbsFaceCount)} tris/face) solids={res.SolidCount} free={res.FreeEdgeCount} valid={res.IsValid} art={res.Artifact.Status} area={res.SurfaceAreaMm2 / res.OriginalAreaMm2:F3}x m2s=({res.Deviation.MeshToNurbsMedianMm:F3}/{res.Deviation.MeshToNurbsP95Mm:F3}/{res.Deviation.MeshToNurbsMaxMm:F2}) s2m=({res.Deviation.NurbsToMeshMedianMm:F3}/{res.Deviation.NurbsToMeshP95Mm:F3}/{res.Deviation.NurbsToMeshMaxMm:F2}) mm | G1 smoothSeams={s13Audit.SmoothSeamCount} med={s13Audit.G1KinkMedianDeg:F3}deg p90={s13Audit.G1KinkP90Deg:F3}deg p95={s13Audit.G1KinkP95Deg:F3}deg max={s13Audit.G1KinkMaxDeg:F2}deg >1deg={s13Audit.SeamsOver1Deg} >3deg={s13Audit.SeamsOver3Deg} | knots C2={s13Audit.C2InternalKnots} C1mult2={s13Audit.C1Mult2InternalKnots}");
 
                 Assert.True(res.ThinWallDetected);
                 Assert.True(res.IsSolid);
@@ -363,9 +365,13 @@ public sealed class FreeformNurbsTests(ITestOutputHelper output)
                 Assert.Equal(0, res.FreeEdgeCount);
                 Assert.True(res.IsValid);
                 Assert.Equal(ArtifactStatus.Verified, res.Artifact.Status);
-                Assert.True(res.NurbsFaceCount < 1400, $"Expected compact face count, got {res.NurbsFaceCount}");
-                Assert.True(res.Deviation.MeshToNurbsMedianMm < 0.30);
-                AssertCadBooleanEditableAndC1Clean(outS13);
+                Assert.True(res.NurbsFaceCount <= 520, $"Expected compact Class-A face count <= 520, got {res.NurbsFaceCount}");
+                Assert.Equal(0, s13Audit.C1Mult2InternalKnots);
+                Assert.True(s13Audit.G1KinkMedianDeg <= 0.25, $"Expected G1 kink median <= 0.25 deg, got {s13Audit.G1KinkMedianDeg:F3} deg");
+                Assert.True(s13Audit.G1KinkP90Deg <= 2.8, $"Expected G1 kink P90 <= 2.8 deg, got {s13Audit.G1KinkP90Deg:F3} deg");
+                Assert.True(res.Deviation.MeshToNurbsMedianMm <= 0.115, $"Expected m2s median <= 0.115 mm, got {res.Deviation.MeshToNurbsMedianMm:F3} mm");
+                Assert.True(res.Deviation.MeshToNurbsP95Mm <= 1.25, $"Expected m2s P95 <= 1.25 mm, got {res.Deviation.MeshToNurbsP95Mm:F3} mm");
+                AssertCadBooleanEditableAndC1Clean(outS13, checkSelfInter: true);
             }
             finally
             {
@@ -385,11 +391,13 @@ public sealed class FreeformNurbsTests(ITestOutputHelper output)
 
                 var surf = engine.Convert(mesh, outSurf, new FreeformOptions(
                     Detail: FreeformDetailPreset.Medium, DenoiseIterations: 1, RefitInteriorPoles: true));
-                output.WriteLine($"MR2 surface ({sw.Elapsed.TotalSeconds:F2}s): quads={surf.QuadCount} faces={surf.NurbsFaceCount} ({mesh.TriangleCount / Math.Max(1, surf.NurbsFaceCount)} tris/face) free={surf.FreeEdgeCount} valid={surf.IsValid} art={surf.Artifact.Status} area={surf.SurfaceAreaMm2 / surf.OriginalAreaMm2:F3}x m2s=({surf.Deviation.MeshToNurbsMedianMm:F3}/{surf.Deviation.MeshToNurbsP95Mm:F3}) s2m=({surf.Deviation.NurbsToMeshMedianMm:F3}/{surf.Deviation.NurbsToMeshP95Mm:F3}) mm");
+                var mr2SurfAudit = FreeformQualityAuditor.Audit(ReadStepShape(outSurf));
+                output.WriteLine($"MR2 surface ({sw.Elapsed.TotalSeconds:F2}s): quads={surf.QuadCount} faces={surf.NurbsFaceCount} (bspline={mr2SurfAudit.BsplineFaces}, plane={mr2SurfAudit.PlaneFaces}) ({mesh.TriangleCount / Math.Max(1, surf.NurbsFaceCount)} tris/face) free={surf.FreeEdgeCount} valid={surf.IsValid} art={surf.Artifact.Status} area={surf.SurfaceAreaMm2 / surf.OriginalAreaMm2:F3}x m2s=({surf.Deviation.MeshToNurbsMedianMm:F3}/{surf.Deviation.MeshToNurbsP95Mm:F3}) s2m=({surf.Deviation.NurbsToMeshMedianMm:F3}/{surf.Deviation.NurbsToMeshP95Mm:F3}) mm | G1 med={mr2SurfAudit.G1KinkMedianDeg:F3}deg p90={mr2SurfAudit.G1KinkP90Deg:F3}deg C2={mr2SurfAudit.C2InternalKnots} C1mult2={mr2SurfAudit.C1Mult2InternalKnots}");
 
                 Assert.False(surf.IsSolid);
                 Assert.True(surf.IsValid);
                 Assert.Equal(ArtifactStatus.Verified, surf.Artifact.Status);
+                Assert.Equal(0, mr2SurfAudit.C1Mult2InternalKnots);
                 Assert.True(surf.NurbsFaceCount < 1600);
                 Assert.True(surf.Deviation.MeshToNurbsMedianMm < 0.75, $"MR2 m2sMed={surf.Deviation.MeshToNurbsMedianMm:F3}");
                 Assert.True(surf.Deviation.NurbsToMeshMedianMm < 0.75, $"MR2 s2mMed={surf.Deviation.NurbsToMeshMedianMm:F3}");
@@ -398,15 +406,17 @@ public sealed class FreeformNurbsTests(ITestOutputHelper output)
                 sw.Restart();
                 var solid = engine.Convert(mesh, outSolid, new FreeformOptions(
                     Detail: FreeformDetailPreset.Medium, DenoiseIterations: 1, ThickenMm: 3.0, RefitInteriorPoles: true));
-                output.WriteLine($"MR2 solid 3mm ({sw.Elapsed.TotalSeconds:F2}s): quads={solid.QuadCount} faces={solid.NurbsFaceCount} solids={solid.SolidCount} free={solid.FreeEdgeCount} valid={solid.IsValid} art={solid.Artifact.Status} vol={solid.VolumeMm3 / 1e6:F3} L m2s=({solid.Deviation.MeshToNurbsMedianMm:F3}/{solid.Deviation.MeshToNurbsP95Mm:F3}) mm");
+                var mr2SolidAudit = FreeformQualityAuditor.Audit(ReadStepShape(outSolid));
+                output.WriteLine($"MR2 solid 3mm ({sw.Elapsed.TotalSeconds:F2}s): quads={solid.QuadCount} faces={solid.NurbsFaceCount} (bspline={mr2SolidAudit.BsplineFaces}, plane={mr2SolidAudit.PlaneFaces}) solids={solid.SolidCount} free={solid.FreeEdgeCount} valid={solid.IsValid} art={solid.Artifact.Status} vol={solid.VolumeMm3 / 1e6:F3} L m2s=({solid.Deviation.MeshToNurbsMedianMm:F3}/{solid.Deviation.MeshToNurbsP95Mm:F3}) mm | G1 med={mr2SolidAudit.G1KinkMedianDeg:F3}deg p90={mr2SolidAudit.G1KinkP90Deg:F3}deg C2={mr2SolidAudit.C2InternalKnots} C1mult2={mr2SolidAudit.C1Mult2InternalKnots}");
 
                 Assert.True(solid.IsSolid);
                 Assert.Equal(1, solid.SolidCount);
                 Assert.Equal(0, solid.FreeEdgeCount);
                 Assert.True(solid.IsValid);
                 Assert.Equal(ArtifactStatus.Verified, solid.Artifact.Status);
+                Assert.Equal(0, mr2SolidAudit.C1Mult2InternalKnots);
                 Assert.True(solid.VolumeMm3 > 1e6);
-                AssertCadBooleanEditableAndC1Clean(outSolid);
+                AssertCadBooleanEditableAndC1Clean(outSolid, checkSelfInter: true);
             }
             finally
             {
@@ -426,14 +436,14 @@ public sealed class FreeformNurbsTests(ITestOutputHelper output)
         return shape;
     }
 
-    private void AssertC1ContinuityAndNoSmallEdges(string stepPath)
+    private void AssertC1ContinuityAndNoSmallEdges(string stepPath, bool checkSelfInter = false)
     {
         var shape = ReadStepShape(stepPath);
         var aa = new BOPAlgo_ArgumentAnalyzer
         {
             Shape1 = shape,
             ArgumentTypeMode = false,
-            SelfInterMode = false,
+            SelfInterMode = checkSelfInter,
             SmallEdgeMode = true,
             RebuildFaceMode = false,
             TangentMode = false,
@@ -443,12 +453,61 @@ public sealed class FreeformNurbsTests(ITestOutputHelper output)
             CurveOnSurfaceMode = true
         };
         aa.Perform();
-        Assert.False(aa.HasFaulty, $"BOPAlgo_ArgumentAnalyzer flagged Continuity/SmallEdge/PCurve faults in {Path.GetFileName(stepPath)}");
+        if (aa.HasFaulty)
+        {
+            var flags = new List<string>();
+            void TestFlag(string name, Action<BOPAlgo_ArgumentAnalyzer> cfg)
+            {
+                var sub = new BOPAlgo_ArgumentAnalyzer
+                {
+                    Shape1 = shape, ArgumentTypeMode = false, SelfInterMode = false,
+                    SmallEdgeMode = false, RebuildFaceMode = false, TangentMode = false,
+                    MergeVertexMode = false, MergeEdgeMode = false, ContinuityMode = false, CurveOnSurfaceMode = false
+                };
+                cfg(sub);
+                sub.Perform();
+                if (sub.HasFaulty) flags.Add(name);
+            }
+            TestFlag("Continuity", x => x.ContinuityMode = true);
+            TestFlag("SmallEdge", x => x.SmallEdgeMode = true);
+            TestFlag("PCurve", x => x.CurveOnSurfaceMode = true);
+            if (checkSelfInter && flags.Count == 0) flags.Add("SelfInter");
+
+            var details = new List<string>();
+            int idx = 0;
+            foreach (var item in aa.CheckResult)
+            {
+                if (idx < 10)
+                {
+                    var fList = new List<string>();
+                    foreach (var fs in item.FaultyShapes1)
+                    {
+                        if (fs.IsNull) { fList.Add("null"); continue; }
+                        if (fs.ShapeType == TopAbs_ShapeEnum.TopAbs_FACE)
+                        {
+                            var f = (TopoDS_Face)fs;
+                            BRepGProp.SurfaceProperties(f, out var sp, 1e-4);
+                            var ad = new BRepAdaptor_Surface(f, true);
+                            fList.Add($"Face(area={sp.Mass:F1}, u=[{ad.FirstUParameter:F0},{ad.LastUParameter:F0}], v=[{ad.FirstVParameter:F0},{ad.LastVParameter:F0}])");
+                        }
+                        else
+                        {
+                            fList.Add(fs.ShapeType.ToString());
+                        }
+                    }
+                    details.Add($"[{idx}] {item.CheckStatus}: {string.Join(" | ", fList)}");
+                }
+                idx++;
+            }
+            output.WriteLine($"  BOPAlgo CheckResult count={idx}:");
+            foreach (var d in details) output.WriteLine($"    {d}");
+            Assert.Fail($"BOPAlgo_ArgumentAnalyzer flagged [{string.Join(", ", flags)}] faults in {Path.GetFileName(stepPath)}");
+        }
     }
 
-    private void AssertCadBooleanEditableAndC1Clean(string stepPath)
+    private void AssertCadBooleanEditableAndC1Clean(string stepPath, bool checkSelfInter = false)
     {
-        AssertC1ContinuityAndNoSmallEdges(stepPath);
+        AssertC1ContinuityAndNoSmallEdges(stepPath, checkSelfInter);
         var shape = ReadStepShape(stepPath);
         BRepGProp.VolumeProperties(shape, out var origProps, true);
         double origVol = Math.Abs(origProps.Mass);
