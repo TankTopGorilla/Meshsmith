@@ -9,8 +9,12 @@ namespace Meshsmith.Core.Freeform;
 /// </summary>
 public static class QuadTopologySanitizer
 {
-    public static QuadMesh Sanitize(QuadMesh input, bool keepLargestComponentOnly = true)
+    public static QuadMesh Sanitize(
+        QuadMesh input,
+        bool keepLargestComponentOnly = true,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (input.Quads.Length == 0 || input.Vertices.Length == 0)
             return input;
 
@@ -36,7 +40,8 @@ public static class QuadTopologySanitizer
         if (preQuads.Count == 0)
             return new QuadMesh([], []);
 
-        CollapseBoundaryDoubletsAndDegenerateQuads(verts, preQuads);
+        CollapseBoundaryDoubletsAndDegenerateQuads(verts, preQuads, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
 
         // 1. Drop any remaining unrepairable degenerate or zero-area quads
         var valid = new List<int[]>(preQuads.Count);
@@ -226,17 +231,127 @@ public static class QuadTopologySanitizer
         // 6. Collapse interior valence-2 doublets and boundary-touching pinched doublets iteratively
         for (int pass = 0; pass < 6; pass++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             int beforeQuads = result.Quads.Length;
-            result = CollapseInteriorDoublets(result);
-            result = CollapsePinchedBoundaryDoublets(result);
+            result = CollapseInteriorDoublets(result, cancellationToken);
+            result = CollapsePinchedBoundaryDoublets(result, cancellationToken);
             if (result.Quads.Length == beforeQuads)
                 break;
         }
 
         // 7. For each closed quad component independently, ensure positive signed volume (outward normals)
-        OrientClosedComponentsOutward(result);
+        OrientClosedComponentsOutward(result, cancellationToken);
 
         return result;
+    }
+
+    /// <summary>
+    /// Incremental O(1) edge-to-quad and vertex-to-quad adjacency index that eliminates per-edit
+    /// full dictionary rebuilds and O(nq) linear vertex scans during degenerate/doublet repair.
+    /// </summary>
+    private sealed class IncrementalQuadAdjacency
+    {
+        private readonly Dictionary<(int, int), List<int>> _edgeToQuads;
+        private readonly List<int>[] _vertexToQuads;
+
+        public IncrementalQuadAdjacency(int vertexCount, List<int[]> quads, bool[] alive)
+        {
+            _edgeToQuads = new Dictionary<(int, int), List<int>>(quads.Count * 2);
+            _vertexToQuads = new List<int>[vertexCount];
+            for (int v = 0; v < vertexCount; v++)
+                _vertexToQuads[v] = new List<int>(4);
+
+            for (int qi = 0; qi < quads.Count; qi++)
+            {
+                if (alive[qi])
+                    AddQuad(qi, quads[qi]);
+            }
+        }
+
+        public void AddQuad(int qi, int[] q)
+        {
+            for (int c = 0; c < 4; c++)
+            {
+                var vl = _vertexToQuads[q[c]];
+                if (!vl.Contains(qi)) vl.Add(qi);
+            }
+            for (int e = 0; e < 4; e++)
+            {
+                int a = q[e], b = q[(e + 1) & 3];
+                if (a == b) continue;
+                var k = QuadMesh.EdgeKey(a, b);
+                if (!_edgeToQuads.TryGetValue(k, out var list))
+                    _edgeToQuads[k] = list = new List<int>(2);
+                if (!list.Contains(qi)) list.Add(qi);
+            }
+        }
+
+        public void RemoveQuad(int qi, int[] q)
+        {
+            for (int c = 0; c < 4; c++)
+                _vertexToQuads[q[c]].Remove(qi);
+
+            for (int e = 0; e < 4; e++)
+            {
+                int a = q[e], b = q[(e + 1) & 3];
+                if (a == b) continue;
+                var k = QuadMesh.EdgeKey(a, b);
+                if (_edgeToQuads.TryGetValue(k, out var list))
+                {
+                    list.Remove(qi);
+                    if (list.Count == 0)
+                        _edgeToQuads.Remove(k);
+                }
+            }
+        }
+
+        public void KillQuad(int qi, List<int[]> quads, bool[] alive)
+        {
+            if (qi < 0 || !alive[qi]) return;
+            RemoveQuad(qi, quads[qi]);
+            alive[qi] = false;
+        }
+
+        public void ReplaceQuad(int qi, List<int[]> quads, bool[] alive, int[] newQuad)
+        {
+            if (alive[qi])
+                RemoveQuad(qi, quads[qi]);
+            quads[qi] = newQuad;
+            alive[qi] = true;
+            AddQuad(qi, newQuad);
+        }
+
+        public int CountOtherQuadsOnEdge(int a, int b, int excludeA, int excludeB = -1)
+        {
+            if (!_edgeToQuads.TryGetValue(QuadMesh.EdgeKey(a, b), out var list))
+                return 0;
+            int cnt = 0;
+            for (int i = 0; i < list.Count; i++)
+            {
+                int qi = list[i];
+                if (qi != excludeA && qi != excludeB) cnt++;
+            }
+            return cnt;
+        }
+
+        public bool TryGetQuadsOnEdge(int a, int b, out List<int> list) =>
+            _edgeToQuads.TryGetValue(QuadMesh.EdgeKey(a, b), out list!);
+
+        public bool TryGetQuadsOnEdgeKey((int, int) key, out List<int> list) =>
+            _edgeToQuads.TryGetValue(key, out list!);
+
+        public List<int> GetVertexQuads(int v) => _vertexToQuads[v];
+
+        public bool VertexUsedByOtherQuad(int v, int excludeQi, bool[] alive)
+        {
+            var list = _vertexToQuads[v];
+            for (int i = 0; i < list.Count; i++)
+            {
+                int qi = list[i];
+                if (qi != excludeQi && alive[qi]) return true;
+            }
+            return false;
+        }
     }
 
     /// <summary>
@@ -245,7 +360,10 @@ public static class QuadTopologySanitizer
     /// quads by welding the short degenerate edge along the boundary rather than deleting the quad
     /// and biting a rectangular notch out of an opening.
     /// </summary>
-    internal static void CollapseBoundaryDoubletsAndDegenerateQuads(List<Vec3> verts, List<int[]> quads)
+    internal static void CollapseBoundaryDoubletsAndDegenerateQuads(
+        List<Vec3> verts,
+        List<int[]> quads,
+        CancellationToken cancellationToken = default)
     {
         if (quads.Count == 0) return;
 
@@ -273,6 +391,7 @@ public static class QuadTopologySanitizer
         bool anyCandidate = false;
         for (int qi = 0; qi < quads.Count; qi++)
         {
+            if ((qi & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
             var q = quads[qi];
             if (q[0] == q[1] || q[1] == q[2] || q[2] == q[3] || q[3] == q[0] || q[0] == q[2] || q[1] == q[3])
             {
@@ -296,25 +415,25 @@ public static class QuadTopologySanitizer
         }
         if (!anyCandidate) return;
 
+        // Build incremental edge + vertex adjacency ONCE and update in O(1) per repaired quad.
+        var adj = new IncrementalQuadAdjacency(verts.Count, quads, alive);
+
         for (int pass = 0; pass < 8; pass++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             bool changed = false;
-
-            var edgeToQuads = BuildEdgeMap(quads, alive);
 
             for (int qi = 0; qi < quads.Count; qi++)
             {
+                if ((qi & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
                 if (!alive[qi]) continue;
                 var q = quads[qi];
 
                 // Case 1: Quad with 2 adjacent repeated vertices -> 3-vertex collapsed quad [a, a, b, c]
                 if (TryExtractThreeDistinctVertices(q, out int u, out int v, out int w))
                 {
-                    if (TryRepairCollapsedTriangleQuad(qi, u, v, w, verts, quads, alive, edgeToQuads))
-                    {
+                    if (TryRepairCollapsedTriangleQuad(qi, u, v, w, verts, quads, alive, adj))
                         changed = true;
-                        edgeToQuads = BuildEdgeMap(quads, alive);
-                    }
                     continue;
                 }
 
@@ -325,18 +444,16 @@ public static class QuadTopologySanitizer
                     int o0 = q[0] == q[2] ? q[1] : q[0];
                     int o1 = q[0] == q[2] ? q[3] : q[2];
                     if (o0 != o1 && o0 != shared && o1 != shared &&
-                        CountOtherQuadsOnEdge(edgeToQuads, shared, o0, qi) >= 1 &&
-                        CountOtherQuadsOnEdge(edgeToQuads, shared, o1, qi) >= 1 &&
-                        TryWeldVertices(o0, o1, (verts[o0] + verts[o1]) * 0.5, qi, -1, shared, verts, quads, alive, edgeToQuads))
+                        adj.CountOtherQuadsOnEdge(shared, o0, qi) >= 1 &&
+                        adj.CountOtherQuadsOnEdge(shared, o1, qi) >= 1 &&
+                        TryWeldVertices(o0, o1, (verts[o0] + verts[o1]) * 0.5, qi, -1, shared, verts, quads, alive, adj))
                     {
                         changed = true;
-                        edgeToQuads = BuildEdgeMap(quads, alive);
                     }
                     else
                     {
-                        alive[qi] = false;
+                        adj.KillQuad(qi, quads, alive);
                         changed = true;
-                        edgeToQuads = BuildEdgeMap(quads, alive);
                     }
                     continue;
                 }
@@ -354,11 +471,8 @@ public static class QuadTopologySanitizer
                 if (area > 1e-12 && minEdge > shortEps)
                     continue;
 
-                if (TryRepairDegenerateFourVertexQuad(qi, q, minEdgeIdx, shortEps, avgEdge, verts, quads, alive, edgeToQuads))
-                {
+                if (TryRepairDegenerateFourVertexQuad(qi, q, minEdgeIdx, shortEps, avgEdge, verts, quads, alive, adj))
                     changed = true;
-                    edgeToQuads = BuildEdgeMap(quads, alive);
-                }
             }
 
             if (!changed) break;
@@ -369,26 +483,6 @@ public static class QuadTopologySanitizer
             if (alive[qi]) quads[write++] = quads[qi];
         if (write < quads.Count)
             quads.RemoveRange(write, quads.Count - write);
-    }
-
-    private static Dictionary<(int, int), List<int>> BuildEdgeMap(List<int[]> quads, bool[] alive)
-    {
-        var map = new Dictionary<(int, int), List<int>>(quads.Count * 2);
-        for (int qi = 0; qi < quads.Count; qi++)
-        {
-            if (!alive[qi]) continue;
-            var q = quads[qi];
-            for (int e = 0; e < 4; e++)
-            {
-                int a = q[e], b = q[(e + 1) & 3];
-                if (a == b) continue;
-                var k = QuadMesh.EdgeKey(a, b);
-                if (!map.TryGetValue(k, out var list))
-                    map[k] = list = new List<int>(2);
-                if (!list.Contains(qi)) list.Add(qi);
-            }
-        }
-        return map;
     }
 
     private static bool TryExtractThreeDistinctVertices(int[] q, out int u, out int v, out int w)
@@ -412,23 +506,10 @@ public static class QuadTopologySanitizer
         return false;
     }
 
-    private static int CountOtherQuadsOnEdge(Dictionary<(int, int), List<int>> edgeToQuads, int a, int b, int excludeA, int excludeB = -1)
-    {
-        if (!edgeToQuads.TryGetValue(QuadMesh.EdgeKey(a, b), out var list))
-            return 0;
-        int cnt = 0;
-        for (int i = 0; i < list.Count; i++)
-        {
-            int qi = list[i];
-            if (qi != excludeA && qi != excludeB) cnt++;
-        }
-        return cnt;
-    }
-
     private static bool TryRepairCollapsedTriangleQuad(
         int qi, int u, int v, int w,
         List<Vec3> verts, List<int[]> quads, bool[] alive,
-        Dictionary<(int, int), List<int>> edgeToQuads)
+        IncrementalQuadAdjacency adj)
     {
         // Three edges of collapsed triangle (u, v, w):
         // (u, v) opposite w, (v, w) opposite u, (w, u) opposite v.
@@ -437,7 +518,7 @@ public static class QuadTopologySanitizer
         int openIdx = -1;
         for (int i = 0; i < 3; i++)
         {
-            if (CountOtherQuadsOnEdge(edgeToQuads, edges[i].P, edges[i].Q, qi) == 0)
+            if (adj.CountOtherQuadsOnEdge(edges[i].P, edges[i].Q, qi) == 0)
             {
                 openCount++;
                 openIdx = i;
@@ -450,14 +531,14 @@ public static class QuadTopologySanitizer
         {
             var (p, q, opp) = edges[openIdx];
             var mid = (verts[p] + verts[q]) * 0.5;
-            if (TryWeldVertices(p, q, mid, qi, -1, opp, verts, quads, alive, edgeToQuads))
+            if (TryWeldVertices(p, q, mid, qi, -1, opp, verts, quads, alive, adj))
                 return true;
         }
 
         // Subcase 1B: Protruding triangular ear (>= 2 open edges) -> remove cleanly (zero notch).
         if (openCount >= 2)
         {
-            alive[qi] = false;
+            adj.KillQuad(qi, quads, alive);
             return true;
         }
 
@@ -465,7 +546,7 @@ public static class QuadTopologySanitizer
         for (int i = 0; i < 3; i++)
         {
             var (p, q, opp) = edges[i];
-            if (!edgeToQuads.TryGetValue(QuadMesh.EdgeKey(p, q), out var list)) continue;
+            if (!adj.TryGetQuadsOnEdge(p, q, out var list)) continue;
             if (list.Count != 2) continue;
             int nb = list[0] == qi ? list[1] : list[0];
             if (!alive[nb]) continue;
@@ -480,8 +561,8 @@ public static class QuadTopologySanitizer
             int[] merged = [opp, p, nbOpp, q];
             if (QuadAreaRaw(verts, merged) > 1e-12)
             {
-                quads[qi] = merged;
-                alive[nb] = false;
+                adj.KillQuad(nb, quads, alive);
+                adj.ReplaceQuad(qi, quads, alive, merged);
                 return true;
             }
         }
@@ -492,7 +573,7 @@ public static class QuadTopologySanitizer
     private static bool TryRepairDegenerateFourVertexQuad(
         int qi, int[] q, int minEdgeIdx, double shortEps, double avgEdge,
         List<Vec3> verts, List<int[]> quads, bool[] alive,
-        Dictionary<(int, int), List<int>> edgeToQuads)
+        IncrementalQuadAdjacency adj)
     {
         // Check if qi has 2 adjacent open edges meeting at an isolated corner c: [a, b, c, d]
         for (int ci = 0; ci < 4; ci++)
@@ -501,19 +582,19 @@ public static class QuadTopologySanitizer
             int b = q[(ci + 3) & 3];
             int c = q[ci];
             int d = q[(ci + 1) & 3];
-            bool bcOpen = CountOtherQuadsOnEdge(edgeToQuads, b, c, qi) == 0;
-            bool cdOpen = CountOtherQuadsOnEdge(edgeToQuads, c, d, qi) == 0;
-            bool abInt = CountOtherQuadsOnEdge(edgeToQuads, a, b, qi) >= 1;
-            bool daInt = CountOtherQuadsOnEdge(edgeToQuads, d, a, qi) >= 1;
+            bool bcOpen = adj.CountOtherQuadsOnEdge(b, c, qi) == 0;
+            bool cdOpen = adj.CountOtherQuadsOnEdge(c, d, qi) == 0;
+            bool abInt = adj.CountOtherQuadsOnEdge(a, b, qi) >= 1;
+            bool daInt = adj.CountOtherQuadsOnEdge(d, a, qi) >= 1;
             if (!bcOpen || !cdOpen || !abInt || !daInt) continue;
 
             // Corner c must not be used by any other quad
-            if (VertexUsedByOtherQuad(c, qi, quads, alive)) continue;
+            if (adj.VertexUsedByOtherQuad(c, qi, alive)) continue;
 
             // Weld pinched diagonal (b, d) together so neighbors on (a, b) and (d, a) seam cleanly
             if ((verts[b] - verts[d]).Length <= avgEdge * 0.65 || QuadAreaRaw(verts, q) <= 1e-12)
             {
-                if (TryWeldVertices(b, d, (verts[b] + verts[d]) * 0.5, qi, -1, a, verts, quads, alive, edgeToQuads))
+                if (TryWeldVertices(b, d, (verts[b] + verts[d]) * 0.5, qi, -1, a, verts, quads, alive, adj))
                     return true;
             }
         }
@@ -525,15 +606,15 @@ public static class QuadTopologySanitizer
         int w = q[(minEdgeIdx + 2) & 3];
         int z = q[(minEdgeIdx + 3) & 3];
 
-        bool uvOpen = CountOtherQuadsOnEdge(edgeToQuads, u, v, qi) == 0;
-        bool wzOpen = CountOtherQuadsOnEdge(edgeToQuads, w, z, qi) == 0;
-        bool vwOpen = CountOtherQuadsOnEdge(edgeToQuads, v, w, qi) == 0;
-        bool zuOpen = CountOtherQuadsOnEdge(edgeToQuads, z, u, qi) == 0;
+        bool uvOpen = adj.CountOtherQuadsOnEdge(u, v, qi) == 0;
+        bool wzOpen = adj.CountOtherQuadsOnEdge(w, z, qi) == 0;
+        bool vwOpen = adj.CountOtherQuadsOnEdge(v, w, qi) == 0;
+        bool zuOpen = adj.CountOtherQuadsOnEdge(z, u, qi) == 0;
 
         // Flat sliver ear sticking out along interior edge (w, z) with 3 open edges
         if (uvOpen && vwOpen && zuOpen && !wzOpen)
         {
-            alive[qi] = false;
+            adj.KillQuad(qi, quads, alive);
             return true;
         }
 
@@ -542,7 +623,7 @@ public static class QuadTopologySanitizer
             (verts[u] - verts[z]).Length <= shortEps &&
             (verts[v] - verts[w]).Length <= shortEps)
         {
-            if (TryDoubleWeldVertices(z, u, verts[z], w, v, verts[w], qi, verts, quads, alive, edgeToQuads))
+            if (TryDoubleWeldVertices(z, u, verts[z], w, v, verts[w], qi, verts, quads, alive, adj))
                 return true;
         }
 
@@ -551,21 +632,10 @@ public static class QuadTopologySanitizer
             (verts[u] - verts[v]).Length <= avgEdge * 0.45 &&
             (verts[w] - verts[z]).Length <= avgEdge * 0.45)
         {
-            if (TryDoubleWeldVertices(u, v, (verts[u] + verts[v]) * 0.5, z, w, (verts[z] + verts[w]) * 0.5, qi, verts, quads, alive, edgeToQuads))
+            if (TryDoubleWeldVertices(u, v, (verts[u] + verts[v]) * 0.5, z, w, (verts[z] + verts[w]) * 0.5, qi, verts, quads, alive, adj))
                 return true;
         }
 
-        return false;
-    }
-
-    private static bool VertexUsedByOtherQuad(int v, int excludeQi, List<int[]> quads, bool[] alive)
-    {
-        for (int qi = 0; qi < quads.Count; qi++)
-        {
-            if (!alive[qi] || qi == excludeQi) continue;
-            var q = quads[qi];
-            if (q[0] == v || q[1] == v || q[2] == v || q[3] == v) return true;
-        }
         return false;
     }
 
@@ -573,30 +643,46 @@ public static class QuadTopologySanitizer
         int keepV, int dropV, Vec3 mergedPos,
         int excludeA, int excludeB, int allowedCommonNeighbor,
         List<Vec3> verts, List<int[]> quads, bool[] alive,
-        Dictionary<(int, int), List<int>> edgeToQuads)
+        IncrementalQuadAdjacency adj)
     {
         if (keepV == dropV) return false;
 
-        // Collect all neighbors of keepV and dropV in remaining alive quads
+        // Collect all neighbors of keepV and dropV ONLY from their O(1) incident quad lists
+        var keepQuads = adj.GetVertexQuads(keepV);
+        var dropQuads = adj.GetVertexQuads(dropV);
         var keepNeighbors = new HashSet<int>();
         var dropNeighbors = new HashSet<int>();
-        var affectedQuads = new List<int>();
+        var affectedQuads = new List<int>(keepQuads.Count + dropQuads.Count);
+        var dropAffected = new List<int>(dropQuads.Count);
 
-        for (int qi = 0; qi < quads.Count; qi++)
+        for (int i = 0; i < keepQuads.Count; i++)
         {
+            int qi = keepQuads[i];
             if (!alive[qi] || qi == excludeA || qi == excludeB) continue;
             var q = quads[qi];
-            bool hasKeep = q[0] == keepV || q[1] == keepV || q[2] == keepV || q[3] == keepV;
-            bool hasDrop = q[0] == dropV || q[1] == dropV || q[2] == dropV || q[3] == dropV;
-            if (hasKeep && hasDrop) return false; // Would collapse another quad!
-            if (!hasKeep && !hasDrop) continue;
-
+            if (q[0] == dropV || q[1] == dropV || q[2] == dropV || q[3] == dropV)
+                return false; // Would collapse another quad!
             affectedQuads.Add(qi);
             for (int e = 0; e < 4; e++)
             {
                 int a = q[e], b = q[(e + 1) & 3];
                 if (a == keepV && b != keepV) keepNeighbors.Add(b);
                 else if (b == keepV && a != keepV) keepNeighbors.Add(a);
+            }
+        }
+
+        for (int i = 0; i < dropQuads.Count; i++)
+        {
+            int qi = dropQuads[i];
+            if (!alive[qi] || qi == excludeA || qi == excludeB) continue;
+            var q = quads[qi];
+            if (q[0] == keepV || q[1] == keepV || q[2] == keepV || q[3] == keepV)
+                return false; // Would collapse another quad!
+            affectedQuads.Add(qi);
+            dropAffected.Add(qi);
+            for (int e = 0; e < 4; e++)
+            {
+                int a = q[e], b = q[(e + 1) & 3];
                 if (a == dropV && b != dropV) dropNeighbors.Add(b);
                 else if (b == dropV && a != dropV) dropNeighbors.Add(a);
             }
@@ -609,8 +695,8 @@ public static class QuadTopologySanitizer
             {
                 if (nb != allowedCommonNeighbor)
                     return false;
-                int combined = CountOtherQuadsOnEdge(edgeToQuads, keepV, nb, excludeA, excludeB) +
-                               CountOtherQuadsOnEdge(edgeToQuads, dropV, nb, excludeA, excludeB);
+                int combined = adj.CountOtherQuadsOnEdge(keepV, nb, excludeA, excludeB) +
+                               adj.CountOtherQuadsOnEdge(dropV, nb, excludeA, excludeB);
                 if (combined > 2)
                     return false;
             }
@@ -636,16 +722,19 @@ public static class QuadTopologySanitizer
             }
         }
 
-        // Apply weld cleanly
+        // Apply weld cleanly and update incremental adjacency in O(valence)
         verts[keepV] = mergedPos;
-        foreach (int qi in affectedQuads)
+        if (excludeA >= 0) adj.KillQuad(excludeA, quads, alive);
+        if (excludeB >= 0) adj.KillQuad(excludeB, quads, alive);
+        for (int i = 0; i < dropAffected.Count; i++)
         {
+            int qi = dropAffected[i];
             var q = quads[qi];
+            adj.RemoveQuad(qi, q);
             for (int c = 0; c < 4; c++)
                 if (q[c] == dropV) q[c] = keepV;
+            adj.AddQuad(qi, q);
         }
-        if (excludeA >= 0) alive[excludeA] = false;
-        if (excludeB >= 0) alive[excludeB] = false;
         return true;
     }
 
@@ -654,23 +743,36 @@ public static class QuadTopologySanitizer
         int keep2, int drop2, Vec3 pos2,
         int excludeQi,
         List<Vec3> verts, List<int[]> quads, bool[] alive,
-        Dictionary<(int, int), List<int>> edgeToQuads)
+        IncrementalQuadAdjacency adj)
     {
         if (keep1 == drop1 || keep2 == drop2 || keep1 == keep2 || keep1 == drop2 || drop1 == keep2 || drop1 == drop2)
             return false;
 
-        var affectedQuads = new List<int>();
+        var candidateSet = new HashSet<int>();
+        void CollectIncident(int v)
+        {
+            var list = adj.GetVertexQuads(v);
+            for (int i = 0; i < list.Count; i++)
+            {
+                int qi = list[i];
+                if (alive[qi] && qi != excludeQi)
+                    candidateSet.Add(qi);
+            }
+        }
+        CollectIncident(keep1);
+        CollectIncident(drop1);
+        CollectIncident(keep2);
+        CollectIncident(drop2);
+
+        var affectedQuads = new List<int>(candidateSet.Count);
+        var remappedQuads = new List<int>(candidateSet.Count);
         var edgeCounts = new Dictionary<(int, int), int>();
 
-        for (int qi = 0; qi < quads.Count; qi++)
+        foreach (int qi in candidateSet)
         {
-            if (!alive[qi] || qi == excludeQi) continue;
             var q = quads[qi];
             int m0 = Remap(q[0]), m1 = Remap(q[1]), m2 = Remap(q[2]), m3 = Remap(q[3]);
-            bool touched = m0 != q[0] || m1 != q[1] || m2 != q[2] || m3 != q[3] ||
-                           q[0] == keep1 || q[1] == keep1 || q[2] == keep1 || q[3] == keep1 ||
-                           q[0] == keep2 || q[1] == keep2 || q[2] == keep2 || q[3] == keep2;
-            if (!touched) continue;
+            bool remapped = m0 != q[0] || m1 != q[1] || m2 != q[2] || m3 != q[3];
 
             if (m0 == m1 || m1 == m2 || m2 == m3 || m3 == m0 || m0 == m2 || m1 == m3)
                 return false;
@@ -688,6 +790,7 @@ public static class QuadTopologySanitizer
             }
 
             affectedQuads.Add(qi);
+            if (remapped) remappedQuads.Add(qi);
             int[] mq = [m0, m1, m2, m3];
             for (int e = 0; e < 4; e++)
             {
@@ -700,14 +803,13 @@ public static class QuadTopologySanitizer
         foreach (var (k, c) in edgeCounts)
         {
             if (c > 2) return false;
-            // Also check unaffected quads sharing the same edge (only possible when neither endpoint was drop1/drop2)
             if (k.Item1 != keep1 && k.Item1 != keep2 && k.Item2 != keep1 && k.Item2 != keep2)
                 continue;
-            if (edgeToQuads.TryGetValue(k, out var existing))
+            if (adj.TryGetQuadsOnEdgeKey(k, out var existing))
             {
                 int extra = 0;
                 foreach (int eqi in existing)
-                    if (alive[eqi] && eqi != excludeQi && !affectedQuads.Contains(eqi))
+                    if (alive[eqi] && eqi != excludeQi && !candidateSet.Contains(eqi))
                         extra++;
                 if (c + extra > 2) return false;
             }
@@ -715,12 +817,15 @@ public static class QuadTopologySanitizer
 
         verts[keep1] = pos1;
         verts[keep2] = pos2;
-        foreach (int qi in affectedQuads)
+        adj.KillQuad(excludeQi, quads, alive);
+        for (int i = 0; i < remappedQuads.Count; i++)
         {
+            int qi = remappedQuads[i];
             var q = quads[qi];
+            adj.RemoveQuad(qi, q);
             for (int c = 0; c < 4; c++) q[c] = Remap(q[c]);
+            adj.AddQuad(qi, q);
         }
-        alive[excludeQi] = false;
         return true;
 
         int Remap(int v) => v == drop1 ? keep1 : v == drop2 ? keep2 : v;
@@ -743,8 +848,9 @@ public static class QuadTopologySanitizer
     /// boundary apex <c>v</c> whose boundary arms fold back tightly) and pinched 2-open-edge
     /// boundary diamond quads by welding the pinched boundary pair rather than dropping quads.
     /// </summary>
-    private static QuadMesh CollapsePinchedBoundaryDoublets(QuadMesh qm)
+    private static QuadMesh CollapsePinchedBoundaryDoublets(QuadMesh qm, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (qm.OpenEdgeCount == 0 || qm.Quads.Length < 2)
             return qm;
 
@@ -769,7 +875,7 @@ public static class QuadTopologySanitizer
         var alive = new bool[quads.Count];
         Array.Fill(alive, true);
 
-        var edgeToQuads = BuildEdgeMap(quads, alive);
+        var adj = new IncrementalQuadAdjacency(verts.Count, quads, alive);
         var touchedVert = new bool[verts.Count];
         bool changed = false;
 
@@ -779,6 +885,7 @@ public static class QuadTopologySanitizer
         //    Weld bOut <-> bIn into midpoint m and merge q0 + q1 into single quad [u, y, m, x].
         for (int v = 0; v < qm.Vertices.Length; v++)
         {
+            if ((v & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
             if (touchedVert[v] || !qm.VertexUsed[v] || !qm.IsBoundaryVertex[v] || qm.RingQuads[v].Length != 2)
                 continue;
             if (qm.RingP[v].Length != 3 || qm.RingQ[v].Length != 2)
@@ -800,11 +907,11 @@ public static class QuadTopologySanitizer
                 continue;
 
             // Guarantee edges of the merged quad [u, y, bOut, x] stay strictly 2-manifold
-            if (CountOtherQuadsOnEdge(edgeToQuads, bOut, y, q0, q1) +
-                CountOtherQuadsOnEdge(edgeToQuads, bIn, y, q0, q1) > 1)
+            if (adj.CountOtherQuadsOnEdge(bOut, y, q0, q1) +
+                adj.CountOtherQuadsOnEdge(bIn, y, q0, q1) > 1)
                 continue;
-            if (CountOtherQuadsOnEdge(edgeToQuads, bOut, x, q0, q1) +
-                CountOtherQuadsOnEdge(edgeToQuads, bIn, x, q0, q1) > 1)
+            if (adj.CountOtherQuadsOnEdge(bOut, x, q0, q1) +
+                adj.CountOtherQuadsOnEdge(bIn, x, q0, q1) > 1)
                 continue;
 
             var dOut = (verts[bOut] - verts[v]).Normalized();
@@ -823,15 +930,13 @@ public static class QuadTopologySanitizer
             var newN = Vec3.Cross(mid - pU, pX - pY).Normalized();
             if (oldN.Length > 0.5 && (newN.Length < 0.5 || Vec3.Dot(oldN, newN) <= 0.1)) continue;
 
-            if (!TryWeldVertices(bOut, bIn, mid, q0, q1, allowedCommonNeighbor: -1, verts, quads, alive, edgeToQuads))
+            if (!TryWeldVertices(bOut, bIn, mid, q0, q1, allowedCommonNeighbor: -1, verts, quads, alive, adj))
                 continue;
 
-            // Replace q0 with the merged quad [u, y, bOut, x] (q1 stays dead)
-            quads[q0] = [u, y, bOut, x];
-            alive[q0] = true;
+            // Replace q0 with the merged quad [u, y, bOut, x] (q1 stays dead) and update adjacency incrementally
+            adj.ReplaceQuad(q0, quads, alive, [u, y, bOut, x]);
             touchedVert[v] = touchedVert[bOut] = touchedVert[bIn] = touchedVert[u] = touchedVert[x] = touchedVert[y] = true;
             changed = true;
-            edgeToQuads = BuildEdgeMap(quads, alive);
         }
 
         // 2. Pinched 2-open-edge boundary diamond quad [a, b, c, d]:
@@ -839,6 +944,7 @@ public static class QuadTopologySanitizer
         //    (< 0.30 * min(|a-b|, |a-d|)) or concave/zero-score -> weld b <-> d along boundary!
         for (int qi = 0; qi < quads.Count; qi++)
         {
+            if ((qi & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
             if (!alive[qi]) continue;
             var q = quads[qi];
             for (int ci = 0; ci < 4; ci++)
@@ -847,22 +953,19 @@ public static class QuadTopologySanitizer
                 int b = q[(ci + 3) & 3];
                 int c = q[ci];
                 int d = q[(ci + 1) & 3];
-                if (CountOtherQuadsOnEdge(edgeToQuads, b, c, qi) != 0) continue;
-                if (CountOtherQuadsOnEdge(edgeToQuads, c, d, qi) != 0) continue;
-                if (CountOtherQuadsOnEdge(edgeToQuads, a, b, qi) != 1) continue;
-                if (CountOtherQuadsOnEdge(edgeToQuads, d, a, qi) != 1) continue;
-                if (VertexUsedByOtherQuad(c, qi, quads, alive)) continue;
+                if (adj.CountOtherQuadsOnEdge(b, c, qi) != 0) continue;
+                if (adj.CountOtherQuadsOnEdge(c, d, qi) != 0) continue;
+                if (adj.CountOtherQuadsOnEdge(a, b, qi) != 1) continue;
+                if (adj.CountOtherQuadsOnEdge(d, a, qi) != 1) continue;
+                if (adj.VertexUsedByOtherQuad(c, qi, alive)) continue;
 
                 double sideMin = Math.Min((verts[b] - verts[a]).Length, (verts[d] - verts[a]).Length);
                 double diagLen = (verts[b] - verts[d]).Length;
                 bool pinched = (sideMin > 1e-9 && diagLen < 0.30 * sideMin) && diagLen < 0.45 * avgEdge;
                 if (!pinched) continue;
 
-                if (TryWeldVertices(b, d, (verts[b] + verts[d]) * 0.5, qi, -1, a, verts, quads, alive, edgeToQuads))
-                {
+                if (TryWeldVertices(b, d, (verts[b] + verts[d]) * 0.5, qi, -1, a, verts, quads, alive, adj))
                     changed = true;
-                    edgeToQuads = BuildEdgeMap(quads, alive);
-                }
                 break;
             }
         }
@@ -877,8 +980,9 @@ public static class QuadTopologySanitizer
         return Compact(verts, kept);
     }
 
-    private static QuadMesh CollapseInteriorDoublets(QuadMesh qm)
+    private static QuadMesh CollapseInteriorDoublets(QuadMesh qm, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         // A doublet is an interior vertex of valence 2: two quads (v, a, c, b) and (v, b, d, a)
         // share both edges (v, a) and (v, b). Merging them into one quad (a, c, b, d) removes the
         // singular valence-2 vertex cleanly.
@@ -927,8 +1031,9 @@ public static class QuadTopologySanitizer
         return Compact(qm.Vertices, nextQuads);
     }
 
-    private static void OrientClosedComponentsOutward(QuadMesh qm)
+    private static void OrientClosedComponentsOutward(QuadMesh qm, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         int nQuads = qm.Quads.Length;
         if (nQuads == 0) return;
 

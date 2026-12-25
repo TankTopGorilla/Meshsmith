@@ -11,7 +11,8 @@ namespace Meshsmith.Core.Freeform;
 
 /// <summary>
 /// Direct 100% C² Class-A fair bicubic B-spline surface fitter with cross-seam G¹ tangent-plane
-/// coupling and thin-plate bending energy regularized interior refitting:
+/// coupling (including torn-corner auto-release) and third divided-difference Coons-departure
+/// regularized interior refitting solved via matrix-free Jacobi-PCG:
 /// 1) Computes shared smooth vertex normals and projects incident Catmull-Clark boundary end-handles
 ///    into each smooth vertex's common tangent plane,
 /// 2) Verifies T-junction boundary curve conformity (&lt;= 2.5e-4 mm) and splits any non-conforming
@@ -21,15 +22,17 @@ namespace Meshsmith.Core.Freeform;
 ///    canonical shared macro-boundary curves,
 /// 4) Enforces cross-seam G¹ tangent-plane continuity across every smooth macro-seam (including
 ///    extraordinary valence != 4 stars and 1xN strips) by solving Greville normal-alignment systems
-///    on the first interior pole rows,
+///    on the first interior pole rows, automatically releasing G¹ lock at any corner twisted &gt;= 30°,
 /// 5) Refits strictly interior poles (nu &gt;= 5 &amp;&amp; nv &gt;= 5, boundary + G¹ rings 100% locked) via
-///    3 Gauss-Newton passes minimizing data distance + thin-plate bending energy with opposing-wall
-///    normal rejection and anti-fold rollback.
+///    4 Gauss-Newton passes minimizing data distance + third divided-difference Coons-departure
+///    fairing with quartic-backoff empty-cell stabilization via matrix-free Jacobi-PCG.
 /// </summary>
 public static class FairNurbsSurfaceFitter
 {
     private const double TJunctionTolMm = 2.5e-4;
     private const double SmoothSeamCosThreshold = 0.882947592858927; // cos(28 deg)
+    private const double CornerTwistReleaseDeg = 30.0;
+    private static readonly double CornerTwistReleaseCos = Math.Cos(CornerTwistReleaseDeg * Math.PI / 180.0);
     private const double MinRefitNormalDot = 0.25;
 
     private readonly struct VertexChainKey : IEquatable<VertexChainKey>
@@ -85,7 +88,8 @@ public static class FairNurbsSurfaceFitter
         Func<PackedPatch, SpatialSurfaceIndex?>? oppositeWallSelector = null,
         double minOppositeWallClearanceMm = 0.0,
         int[]? quadGroupIds = null,
-        Action<double>? onProgress = null)
+        Action<double>? onProgress = null,
+        Action<int>? onTornCornersReleased = null)
     {
         ArgumentNullException.ThrowIfNull(qm);
         ArgumentNullException.ThrowIfNull(eval);
@@ -174,13 +178,14 @@ public static class FairNurbsSurfaceFitter
             preG1InnerIdx = BuildSampledPoleGridIndex(finalPatches, poleGrids, flatKnotCache, p => PatchGroup(p) == 1);
         }
 
-        CoupleCrossSeamG1(
+        int tornCornersReleased = CoupleCrossSeamG1(
             qm, finalPatches, poleGrids, creases, smoothVerts, flatKnotCache, cancellationToken,
             preG1Poles,
             twoPhaseWalls
                 ? i => PatchGroup(finalPatches[i]) switch { 0 => preG1InnerIdx, 1 => preG1OuterIdx, _ => null }
                 : null,
             twoPhaseWalls ? Math.Min(0.30, minOppositeWallClearanceMm * 0.65) : 0.0);
+        onTornCornersReleased?.Invoke(tornCornersReleased);
 
         // Post-G1 actual wall clearance check: verify BOTH outer and inner patches against the actual
         // post-G1 opposing pole surfaces, damping ONLY the few patches whose G1 shift grazed the opposite wall.
@@ -2102,7 +2107,7 @@ public static class FairNurbsSurfaceFitter
         return (verts, segs);
     }
 
-    private static void CoupleCrossSeamG1(
+    private static int CoupleCrossSeamG1(
         QuadMesh qm,
         List<PackedPatch> patches,
         Vec3[][,] poleGrids,
@@ -2115,7 +2120,7 @@ public static class FairNurbsSurfaceFitter
         double g1OppositeMinClearMm = 0.0)
     {
         int nPatches = patches.Count;
-        if (nPatches == 0) return;
+        if (nPatches == 0) return 0;
 
         // Map every boundary quad half-edge (qi, edge) -> (patchIdx, side, offsetAlongSide)
         var halfEdgeToSide = new Dictionary<(int Quad, int Edge), (int Patch, int Side, int Offset)>(nPatches * 16);
@@ -2234,7 +2239,41 @@ public static class FairNurbsSurfaceFitter
             }
         }
 
-        if (fullSeams.Count == 0 && partialSeams.Count == 0 && staggeredSeams.Count == 0) return;
+        if (fullSeams.Count == 0 && partialSeams.Count == 0 && staggeredSeams.Count == 0) return 0;
+
+        // Snapshot unconstrained pre-G1 pole grids, corner-interior normals, and fixed boundary corner normals
+        // plus vertex-to-patch-corner incidence so any torn corner (>= 30 deg normal twist) releases G1 lock
+        // symmetrically across all patches sharing that corner vertex (preventing seam crossovers and folds).
+        var unconstrainedPoles = new Vec3[nPatches][,];
+        var unconstrainedCornerNormals = new Vec3[nPatches][,]; // [4 corners, 2: interior corner normal, fixed boundary corner normal]
+        var patchCornerVertices = new int[nPatches, 4];
+        var vertexToPatchCorners = new Dictionary<int, List<(int PatchIdx, int Corner)>>(nPatches * 2);
+        var cornerReleased = new bool[nPatches, 4];
+        var releasedPoleMask = new bool[nPatches][,];
+        int tornCornersReleased = 0;
+
+        for (int i = 0; i < nPatches; i++)
+        {
+            var p = patches[i];
+            int nu = p.M + 3, nv = p.N + 3;
+            unconstrainedPoles[i] = (Vec3[,])poleGrids[i].Clone();
+            releasedPoleMask[i] = new bool[nu, nv];
+            var flatU = GetUniformFlatKnots(p.M, flatKnotCache);
+            var flatV = GetUniformFlatKnots(p.N, flatKnotCache);
+            var cNormals = new Vec3[4, 2];
+            for (int corner = 0; corner < 4; corner++)
+            {
+                cNormals[corner, 0] = EvalCornerInteriorNormal(unconstrainedPoles[i], p.M, p.N, corner, flatU, flatV);
+                cNormals[corner, 1] = EvalFixedCornerBoundaryNormal(unconstrainedPoles[i], p.M, p.N, corner, flatU, flatV);
+
+                int cv = GetPatchCornerVertex(qm, p, corner);
+                patchCornerVertices[i, corner] = cv;
+                if (!vertexToPatchCorners.TryGetValue(cv, out var inc))
+                    vertexToPatchCorners[cv] = inc = new List<(int, int)>(4);
+                inc.Add((i, corner));
+            }
+            unconstrainedCornerNormals[i] = cNormals;
+        }
 
         var deltaSum = new Vec3[nPatches][,];
         var deltaCount = new int[nPatches][,];
@@ -2499,6 +2538,7 @@ public static class FairNurbsSurfaceFitter
 
             // Apply damped updates per patch with anti-fold guard
             double baseRelax = pass < totalPasses - 1 ? 0.85 : 1.0;
+            var newlyTornVertices = new HashSet<int>();
             for (int pi = 0; pi < nPatches; pi++)
             {
                 var p = patches[pi];
@@ -2515,9 +2555,15 @@ public static class FairNurbsSurfaceFitter
 
                 var backup = (Vec3[,])poles.Clone();
                 var oppIdx = oppositeIndexForPatch?.Invoke(pi);
-                var origRef = initialPoleGrids is not null ? initialPoleGrids[pi] : backup;
+                var origRef = initialPoleGrids is not null ? initialPoleGrids[pi] : unconstrainedPoles[pi];
+                var relMask = releasedPoleMask[pi];
+                var origCornerN = unconstrainedCornerNormals[pi];
+                var flatU = GetUniformFlatKnots(p.M, flatKnotCache);
+                var flatV = GetUniformFlatKnots(p.N, flatKnotCache);
+
                 bool accepted = false;
                 double dampScale = 1.0;
+                int acceptedCornerMask = 0;
                 for (int retry = 0; retry < 5; retry++)
                 {
                     if (retry > 0)
@@ -2529,26 +2575,313 @@ public static class FairNurbsSurfaceFitter
                     for (int r = 1; r < nu - 1; r++)
                     for (int c = 1; c < nv - 1; c++)
                     {
+                        if (relMask[r, c])
+                        {
+                            poles[r, c] = unconstrainedPoles[pi][r, c];
+                            continue;
+                        }
                         int cnt = dCnt[r, c];
                         if (cnt == 0) continue;
                         double relax = (cnt > 1 ? Math.Min(baseRelax, 0.80) : baseRelax) * dampScale;
                         poles[r, c] += (dSum[r, c] / cnt) * relax;
                     }
+
+                    // Torn-corner auto-release: if G1 enforcement twists a corner interior normal >= 30 deg
+                    // away from both the unconstrained fit and the fixed corner tangent plane, release G1 lock
+                    // at that corner before fold rejection (deferring permanent state commit until accepted).
+                    int retryCornerMask = 0;
+                    for (int corner = 0; corner < 4; corner++)
+                    {
+                        if (cornerReleased[pi, corner]) continue;
+                        var curN = EvalCornerInteriorNormal(poles, p.M, p.N, corner, flatU, flatV);
+                        if (IsCornerInteriorTorn(origCornerN, corner, curN, CornerTwistReleaseCos))
+                        {
+                            retryCornerMask |= 1 << corner;
+                            RestoreCornerPoles(poles, unconstrainedPoles[pi], nu, nv, corner, includeNeighbors: false);
+                        }
+                    }
+
                     bool ok = !PoleGridHasNormalFold(poles, p.M, p.N, flatKnotCache);
                     if (ok && oppIdx is not null && g1OppositeMinClearMm > 0.0)
                         ok = !PoleGridViolatesOppositeWall(origRef, poles, p.M, p.N, flatKnotCache, oppIdx, g1OppositeMinClearMm);
                     if (ok)
                     {
                         accepted = true;
+                        acceptedCornerMask = retryCornerMask;
                         break;
                     }
                     dampScale *= 0.5;
                 }
 
                 if (!accepted)
+                {
                     poleGrids[pi] = backup;
+                }
+                else if (acceptedCornerMask != 0)
+                {
+                    for (int corner = 0; corner < 4; corner++)
+                    {
+                        if ((acceptedCornerMask & (1 << corner)) == 0) continue;
+                        cornerReleased[pi, corner] = true;
+                        tornCornersReleased++;
+                        MarkCornerPolesReleased(relMask, nu, nv, corner, includeNeighbors: false);
+                        newlyTornVertices.Add(patchCornerVertices[pi, corner]);
+                    }
+                }
+            }
+
+            // Symmetrically release G1 lock on all peer patches sharing any newly torn corner vertex
+            // so adjacent patches at that vertex never cross each other across their shared seam.
+            foreach (int tornV in newlyTornVertices)
+            {
+                if (!vertexToPatchCorners.TryGetValue(tornV, out var peers)) continue;
+                foreach (var (peerPi, peerCorner) in peers)
+                {
+                    if (cornerReleased[peerPi, peerCorner]) continue;
+                    var peerP = patches[peerPi];
+                    int pNu = peerP.M + 3, pNv = peerP.N + 3;
+                    var peerPoles = poleGrids[peerPi];
+                    int cr = (peerCorner == 0 || peerCorner == 3) ? 1 : pNu - 2;
+                    int cc = (peerCorner == 0 || peerCorner == 1) ? 1 : pNv - 2;
+                    var savedPole = peerPoles[cr, cc];
+                    peerPoles[cr, cc] = unconstrainedPoles[peerPi][cr, cc];
+
+                    var peerOppIdx = oppositeIndexForPatch?.Invoke(peerPi);
+                    var peerOrigRef = initialPoleGrids is not null ? initialPoleGrids[peerPi] : unconstrainedPoles[peerPi];
+                    bool peerOk = !PoleGridHasNormalFold(peerPoles, peerP.M, peerP.N, flatKnotCache);
+                    if (peerOk && peerOppIdx is not null && g1OppositeMinClearMm > 0.0)
+                        peerOk = !PoleGridViolatesOppositeWall(peerOrigRef, peerPoles, peerP.M, peerP.N, flatKnotCache, peerOppIdx, g1OppositeMinClearMm);
+
+                    if (peerOk)
+                    {
+                        cornerReleased[peerPi, peerCorner] = true;
+                        releasedPoleMask[peerPi][cr, cc] = true;
+                        tornCornersReleased++;
+                    }
+                    else
+                    {
+                        peerPoles[cr, cc] = savedPole;
+                    }
+                }
             }
         }
+
+        return tornCornersReleased;
+    }
+
+    private static int GetPatchCornerVertex(QuadMesh qm, PackedPatch p, int corner)
+    {
+        var (qi, rot, localCorner) = corner switch
+        {
+            0 => (p.Cells[0, 0].Quad, p.Cells[0, 0].Rot, 0),
+            1 => (p.Cells[p.M - 1, 0].Quad, p.Cells[p.M - 1, 0].Rot, 1),
+            2 => (p.Cells[p.M - 1, p.N - 1].Quad, p.Cells[p.M - 1, p.N - 1].Rot, 2),
+            _ => (p.Cells[0, p.N - 1].Quad, p.Cells[0, p.N - 1].Rot, 3),
+        };
+        return qm.Quads[qi][(rot + localCorner) & 3];
+    }
+
+    /// <summary>
+    /// Evaluates the unit surface normal at the interior corner sample <c>(u0 +/- 0.20, v0 +/- 0.20)</c>,
+    /// near the peak sensitivity of <c>B1'(t) * B1(t)</c> directly governed by the corner interior twist pole.
+    /// </summary>
+    public static Vec3 EvalCornerInteriorNormal(
+        Vec3[,] poles,
+        int m,
+        int n,
+        int corner,
+        double[] flatU,
+        double[] flatV)
+    {
+        double uBase = (corner == 0 || corner == 3) ? 0.0 : m;
+        double uSign = (corner == 0 || corner == 3) ? 1.0 : -1.0;
+        double vBase = (corner == 0 || corner == 1) ? 0.0 : n;
+        double vSign = (corner == 0 || corner == 1) ? 1.0 : -1.0;
+        return EvalPoleGridNormal(poles, m, n, uBase + 0.20 * uSign, vBase + 0.20 * vSign, flatU, flatV);
+    }
+
+    /// <summary>
+    /// Evaluates unit surface normals at three corner-vicinity samples (along both incident boundary
+    /// curves and diagonally into the corner) to detect G1 corner twist caused by interior corner poles.
+    /// </summary>
+    public static void EvalCornerVicinityNormals(
+        Vec3[,] poles,
+        int m,
+        int n,
+        int corner,
+        double[] flatU,
+        double[] flatV,
+        Span<Vec3> normals)
+    {
+        double uBase = (corner == 0 || corner == 3) ? 0.0 : m;
+        double uSign = (corner == 0 || corner == 3) ? 1.0 : -1.0;
+        double vBase = (corner == 0 || corner == 1) ? 0.0 : n;
+        double vSign = (corner == 0 || corner == 1) ? 1.0 : -1.0;
+
+        double du = 0.25 * uSign;
+        double dv = 0.25 * vSign;
+        normals[0] = EvalPoleGridNormal(poles, m, n, uBase + du, vBase, flatU, flatV);
+        normals[1] = EvalPoleGridNormal(poles, m, n, uBase, vBase + dv, flatU, flatV);
+        normals[2] = EvalPoleGridNormal(poles, m, n, uBase + du, vBase + dv, flatU, flatV);
+    }
+
+    private static Vec3 EvalPoleGridNormal(
+        Vec3[,] poles,
+        int m,
+        int n,
+        double u,
+        double v,
+        double[] flatU,
+        double[] flatV)
+    {
+        int nu = m + 3, nv = n + 3;
+        int spU = SubdToNurbsBuilder.FindSpan(nu, 3, u, flatU);
+        int spV = SubdToNurbsBuilder.FindSpan(nv, 3, v, flatV);
+        BasisFunsAndDeriv1(spU, u, flatU, out var bU, out var dU);
+        BasisFunsAndDeriv1(spV, v, flatV, out var bV, out var dV);
+
+        var duVec = Vec3.Zero;
+        var dvVec = Vec3.Zero;
+        for (int a = 0; a <= 3; a++)
+        {
+            int r = spU - 3 + a;
+            for (int b = 0; b <= 3; b++)
+            {
+                int c = spV - 3 + b;
+                var pt = poles[r, c];
+                duVec += pt * (dU[a] * bV[b]);
+                dvVec += pt * (bU[a] * dV[b]);
+            }
+        }
+
+        var cr = Vec3.Cross(duVec, dvVec);
+        double mag = cr.Length;
+        return mag > 1e-12 ? cr / mag : Vec3.Zero;
+    }
+
+    private static Vec3 EvalFixedCornerBoundaryNormal(
+        Vec3[,] poles,
+        int m,
+        int n,
+        int corner,
+        double[] flatU,
+        double[] flatV)
+    {
+        double uBase = (corner == 0 || corner == 3) ? 0.0 : m;
+        double vBase = (corner == 0 || corner == 1) ? 0.0 : n;
+        return EvalPoleGridNormal(poles, m, n, uBase, vBase, flatU, flatV);
+    }
+
+    private static bool IsCornerInteriorTorn(
+        Vec3[,] unconstrainedCornerNormals,
+        int corner,
+        Vec3 currentNormal,
+        double minCos)
+    {
+        var origN = unconstrainedCornerNormals[corner, 0];
+        if (origN.Length < 0.5) return false;
+        if (currentNormal.Length < 0.5) return true;
+        if (Vec3.Dot(origN, currentNormal) > minCos) return false;
+
+        var bndN = unconstrainedCornerNormals[corner, 1];
+        if (bndN.Length < 0.5) return true;
+        double curBndDot = Vec3.Dot(currentNormal, bndN);
+        double origBndDot = Vec3.Dot(origN, bndN);
+        return curBndDot <= minCos && curBndDot < origBndDot;
+    }
+
+    private static void RestoreCornerPoles(
+        Vec3[,] poles,
+        Vec3[,] unconstrained,
+        int nu,
+        int nv,
+        int corner,
+        bool includeNeighbors)
+    {
+        int cr = (corner == 0 || corner == 3) ? 1 : nu - 2;
+        int cc = (corner == 0 || corner == 1) ? 1 : nv - 2;
+        poles[cr, cc] = unconstrained[cr, cc];
+
+        if (!includeNeighbors) return;
+
+        // Only restore non-corner interior neighbors (never touch the opposite corner on 1-span strips).
+        if (nu >= 5)
+        {
+            int nr = (corner == 0 || corner == 3) ? 2 : nu - 3;
+            poles[nr, cc] = unconstrained[nr, cc];
+        }
+        if (nv >= 5)
+        {
+            int nc = (corner == 0 || corner == 1) ? 2 : nv - 3;
+            poles[cr, nc] = unconstrained[cr, nc];
+        }
+    }
+
+    private static void MarkCornerPolesReleased(
+        bool[,] releasedMask,
+        int nu,
+        int nv,
+        int corner,
+        bool includeNeighbors)
+    {
+        int cr = (corner == 0 || corner == 3) ? 1 : nu - 2;
+        int cc = (corner == 0 || corner == 1) ? 1 : nv - 2;
+        releasedMask[cr, cc] = true;
+
+        if (!includeNeighbors) return;
+
+        if (nu >= 5)
+        {
+            int nr = (corner == 0 || corner == 3) ? 2 : nu - 3;
+            releasedMask[nr, cc] = true;
+        }
+        if (nv >= 5)
+        {
+            int nc = (corner == 0 || corner == 1) ? 2 : nv - 3;
+            releasedMask[cr, nc] = true;
+        }
+    }
+
+    /// <summary>
+    /// Evaluates whether applying a candidate G1 pole displacement to a patch twists any corner normal
+    /// by at least <paramref name="maxCornerTwistDeg"/> relative to <paramref name="unconstrainedPoles"/>,
+    /// releasing any torn corner poles back to their unconstrained positions and returning the count released.
+    /// </summary>
+    public static int EnforceCornerTwistAutoRelease(
+        Vec3[,] unconstrainedPoles,
+        Vec3[,] g1Poles,
+        int m,
+        int n,
+        double maxCornerTwistDeg = CornerTwistReleaseDeg)
+    {
+        int nu = m + 3, nv = n + 3;
+        var flatCache = new Dictionary<int, double[]>(2);
+        var flatU = GetUniformFlatKnots(m, flatCache);
+        var flatV = GetUniformFlatKnots(n, flatCache);
+        double minCos = Math.Cos(maxCornerTwistDeg * Math.PI / 180.0);
+
+        var origCornerN = new Vec3[4, 2];
+        for (int corner = 0; corner < 4; corner++)
+        {
+            origCornerN[corner, 0] = EvalCornerInteriorNormal(unconstrainedPoles, m, n, corner, flatU, flatV);
+            origCornerN[corner, 1] = EvalFixedCornerBoundaryNormal(unconstrainedPoles, m, n, corner, flatU, flatV);
+        }
+
+        int released = 0;
+        for (int corner = 0; corner < 4; corner++)
+        {
+            var curN = EvalCornerInteriorNormal(g1Poles, m, n, corner, flatU, flatV);
+            if (!IsCornerInteriorTorn(origCornerN, corner, curN, minCos))
+                continue;
+
+            released++;
+            RestoreCornerPoles(g1Poles, unconstrainedPoles, nu, nv, corner, includeNeighbors: false);
+            curN = EvalCornerInteriorNormal(g1Poles, m, n, corner, flatU, flatV);
+            if (IsCornerInteriorTorn(origCornerN, corner, curN, minCos))
+                RestoreCornerPoles(g1Poles, unconstrainedPoles, nu, nv, corner, includeNeighbors: true);
+        }
+
+        return released;
     }
 
     private static void ComputeEndpointG1Coeff(
@@ -2946,9 +3279,10 @@ public static class FairNurbsSurfaceFitter
     }
 
     /// <summary>
-    /// Thin-plate bending energy regularized least-squares fit of strictly interior poles
-    /// (r in 3..nu-2, c in 3..nv-2, 1-based) over 3 Gauss-Newton outer passes while keeping
-    /// boundary C0 poles (1, nu / 1, nv) and G1 cross-tangent rings (2, nu-1 / 2, nv-1) 100% locked.
+    /// Third divided-difference Coons-departure regularized least-squares fit of strictly interior poles
+    /// (r in 3..nu-2, c in 3..nv-2, 1-based) over 4 Gauss-Newton outer passes solved via matrix-free
+    /// Jacobi-preconditioned Conjugate Gradient over the sparse 7x7 banded normal equations, with
+    /// quartic-backoff empty-cell stabilization and 100% locked C0 boundary + G1 cross-tangent rings.
     /// </summary>
     private static bool RefitInteriorPolesFair(
         Geom_BSplineSurface surf,
@@ -2981,6 +3315,13 @@ public static class FairNurbsSurfaceFitter
         var flatU = SubdToNurbsBuilder.BuildFlatKnots(surf, isU: true);
         var flatV = SubdToNurbsBuilder.BuildFlatKnots(surf, isU: false);
 
+        var grevilleU = new double[nu];
+        for (int r = 0; r < nu; r++)
+            grevilleU[r] = (flatU[r + 1] + flatU[r + 2] + flatU[r + 3]) / 3.0;
+        var grevilleV = new double[nv];
+        for (int c = 0; c < nv; c++)
+            grevilleV[c] = (flatV[c + 1] + flatV[c + 2] + flatV[c + 3]) / 3.0;
+
         double uEdgeLen = 0, vEdgeLen = 0;
         for (int r = 0; r < nu - 1; r++) uEdgeLen += (initialPoles[r + 1, 0] - initialPoles[r, 0]).Length;
         for (int c = 0; c < nv - 1; c++) vEdgeLen += (initialPoles[0, c + 1] - initialPoles[0, c]).Length;
@@ -2993,6 +3334,7 @@ public static class FairNurbsSurfaceFitter
 
         var origPoles = (Vec3[,])initialPoles.Clone();
         var curPoles = (Vec3[,])initialPoles.Clone();
+        var coonsPoles = JacobiPcgFairSolver.BuildCoonsPoleGrid(origPoles, grevilleU, grevilleV);
 
         // Precompute sample grid basis & derivative basis scaled to actual knot span count (supports half-integer C2 refinement)
         int uKnotSpans = Math.Max(1, surf.NbUKnots() - 1);
@@ -3023,98 +3365,41 @@ public static class FairNurbsSurfaceFitter
         // Normalize data sample weight so data/fairness balance is invariant to sampling density
         double sampleWeight = (double)(uKnotSpans * vKnotSpans) / (suCount * svCount) * 4.0;
 
-        // Pre-assemble the constant thin-plate bending energy Hessian & RHS contribution:
-        // sum (||d2u P||^2 + 2*||dudv P||^2 + ||d2v P||^2)
-        // Including stencils at r=1..nu-2 and c=1..nv-2 guarantees zero shrinkage bias on constant-curvature surfaces!
-        var fairH = new double[kFree, kFree];
+        // Pre-assemble the constant sparse 7x7 banded third divided-difference Coons-departure fairing operator
+        var fairOp = new BandedPatchNormalOperator(intU, intV);
         var fairRhsX = new double[kFree];
         var fairRhsY = new double[kFree];
         var fairRhsZ = new double[kFree];
 
-        int FreeIndex(int r, int c) => (r >= 2 && r <= nu - 3 && c >= 2 && c <= nv - 3)
-            ? (r - 2) * intV + (c - 2)
-            : -1;
+        JacobiPcgFairSolver.AssembleThirdDiffCoonsFairing(
+            fairOp, fairRhsX, fairRhsY, fairRhsZ,
+            origPoles, coonsPoles, grevilleU, grevilleV, fairW);
 
-        void AddStencil(ReadOnlySpan<(int R, int C, double Coeff)> terms, double weight)
-        {
-            if (weight <= 0) return;
-            var fixedPart = Vec3.Zero;
-            Span<(int Idx, double Coeff)> freeTerms = stackalloc (int, double)[4];
-            int nFree = 0;
-
-            for (int t = 0; t < terms.Length; t++)
-            {
-                int idx = FreeIndex(terms[t].R, terms[t].C);
-                if (idx >= 0)
-                    freeTerms[nFree++] = (idx, terms[t].Coeff);
-                else
-                    fixedPart += origPoles[terms[t].R, terms[t].C] * terms[t].Coeff;
-            }
-            if (nFree == 0) return;
-
-            for (int a = 0; a < nFree; a++)
-            {
-                int ia = freeTerms[a].Idx;
-                double wa = weight * freeTerms[a].Coeff;
-                fairRhsX[ia] -= wa * fixedPart.X;
-                fairRhsY[ia] -= wa * fixedPart.Y;
-                fairRhsZ[ia] -= wa * fixedPart.Z;
-                for (int b = 0; b < nFree; b++)
-                    fairH[ia, freeTerms[b].Idx] += wa * freeTerms[b].Coeff;
-            }
-        }
-
-        if (fairW > 0)
-        {
-            Span<(int, int, double)> s3 = stackalloc (int, int, double)[3];
-            Span<(int, int, double)> s4 = stackalloc (int, int, double)[4];
-
-            // d2u P[r, c] = P[r-1,c] - 2*P[r,c] + P[r+1,c]
-            for (int r = 1; r <= nu - 2; r++)
-            for (int c = 2; c <= nv - 3; c++)
-            {
-                s3[0] = (r - 1, c, 1.0);
-                s3[1] = (r, c, -2.0);
-                s3[2] = (r + 1, c, 1.0);
-                AddStencil(s3, fairW);
-            }
-
-            // d2v P[r, c] = P[r,c-1] - 2*P[r,c] + P[r,c+1]
-            for (int r = 2; r <= nu - 3; r++)
-            for (int c = 1; c <= nv - 2; c++)
-            {
-                s3[0] = (r, c - 1, 1.0);
-                s3[1] = (r, c, -2.0);
-                s3[2] = (r, c + 1, 1.0);
-                AddStencil(s3, fairW);
-            }
-
-            // 2 * ||dudv P[r, c]||^2 where dudv = P[r+1,c+1] - P[r+1,c] - P[r,c+1] + P[r,c]
-            for (int r = 1; r <= nu - 3; r++)
-            for (int c = 1; c <= nv - 3; c++)
-            {
-                s4[0] = (r, c, 1.0);
-                s4[1] = (r + 1, c, -1.0);
-                s4[2] = (r, c + 1, -1.0);
-                s4[3] = (r + 1, c + 1, 1.0);
-                AddStencil(s4, 2.0 * fairW);
-            }
-        }
-
-        var H = new double[kFree, kFree];
+        var iterOp = new BandedPatchNormalOperator(intU, intV);
         var rhsX = new double[kFree];
         var rhsY = new double[kFree];
         var rhsZ = new double[kFree];
-        Span<(int Idx, double Basis)> freeSupport = stackalloc (int, double)[16];
+        var sx = new double[kFree];
+        var sy = new double[kFree];
+        var sz = new double[kFree];
+        var poleSupport = new double[kFree];
+        var acceptedSamples = new List<(int Iu, int Iv, Vec3 Target)>(suCount * svCount);
+        Span<(int Ur, int Uc, int Idx, double Basis)> freeSupport = stackalloc (int, int, int, double)[16];
+
+        BandedPatchNormalOperator? emptyBaseOp = null;
+        double[]? emptyBaseRhsX = null, emptyBaseRhsY = null, emptyBaseRhsZ = null;
+        double[]? refX = null, refY = null, refZ = null;
 
         // 4 Gauss-Newton outer passes
         for (int iter = 0; iter < 4; iter++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            Array.Copy(fairH, H, fairH.Length);
+            iterOp.CopyFrom(fairOp);
             Array.Copy(fairRhsX, rhsX, kFree);
             Array.Copy(fairRhsY, rhsY, kFree);
             Array.Copy(fairRhsZ, rhsZ, kFree);
+            Array.Clear(poleSupport);
+            acceptedSamples.Clear();
 
             int acceptedHits = 0;
             for (int iu = 0; iu < suCount; iu++)
@@ -3148,11 +3433,16 @@ public static class FairNurbsSurfaceFitter
                             su += p * (da * bV[b]);
                             sv += p * (wa * dV[b]);
 
-                            int fIdx = FreeIndex(r, c);
-                            if (fIdx >= 0)
-                                freeSupport[nSup++] = (fIdx, w);
+                            if (r >= 2 && r <= nu - 3 && c >= 2 && c <= nv - 3)
+                            {
+                                int ur = r - 2;
+                                int uc = c - 2;
+                                freeSupport[nSup++] = (ur, uc, ur * intV + uc, w);
+                            }
                             else
+                            {
                                 fixedPart += origPoles[r, c] * w;
+                            }
                         }
                     }
 
@@ -3167,17 +3457,21 @@ public static class FairNurbsSurfaceFitter
                     if (Vec3.Dot(surfNormal, hit.Normal) < MinRefitNormalDot) continue;
 
                     acceptedHits++;
+                    acceptedSamples.Add((iu, iv, hit.Point));
                     var targetFree = hit.Point - fixedPart;
 
                     for (int a = 0; a < nSup; a++)
                     {
                         int ia = freeSupport[a].Idx;
+                        int urA = freeSupport[a].Ur;
+                        int ucA = freeSupport[a].Uc;
                         double wa = sampleWeight * freeSupport[a].Basis;
+                        poleSupport[ia] += wa;
                         rhsX[ia] += wa * targetFree.X;
                         rhsY[ia] += wa * targetFree.Y;
                         rhsZ[ia] += wa * targetFree.Z;
                         for (int b = 0; b < nSup; b++)
-                            H[ia, freeSupport[b].Idx] += wa * freeSupport[b].Basis;
+                            iterOp.AddEntry(urA, ucA, freeSupport[b].Ur, freeSupport[b].Uc, wa * freeSupport[b].Basis);
                     }
                 }
             }
@@ -3186,18 +3480,142 @@ public static class FairNurbsSurfaceFitter
 
             // Gentle Levenberg-Marquardt damping toward curPoles guarantees SPD even with sparse hits
             const double damp = 1e-4;
+            double minSupport = sampleWeight * 0.25;
+            bool anyEmptyCell = false;
+
             for (int r = 2; r <= nu - 3; r++)
             for (int c = 2; c <= nv - 3; c++)
             {
                 int idx = (r - 2) * intV + (c - 2);
-                H[idx, idx] += damp;
-                rhsX[idx] += damp * curPoles[r, c].X;
-                rhsY[idx] += damp * curPoles[r, c].Y;
-                rhsZ[idx] += damp * curPoles[r, c].Z;
+                var cp = curPoles[r, c];
+                iterOp.AddDiagonal(idx, damp);
+                rhsX[idx] += damp * cp.X;
+                rhsY[idx] += damp * cp.Y;
+                rhsZ[idx] += damp * cp.Z;
+                sx[idx] = cp.X;
+                sy[idx] = cp.Y;
+                sz[idx] = cp.Z;
+                if (poleSupport[idx] < minSupport)
+                    anyEmptyCell = true;
             }
 
-            if (!SolveSpdOrLinearMultiRhs(H, rhsX, rhsY, rhsZ, out var sx, out var sy, out var sz, cancellationToken))
-                break;
+            if (!anyEmptyCell)
+            {
+                var solve = JacobiPcgFairSolver.Solve3D(
+                    iterOp, rhsX, rhsY, rhsZ, sx, sy, sz,
+                    relativeTolerance: 1e-9, cancellationToken: cancellationToken);
+                if (!solve.Converged)
+                    break;
+            }
+            else
+            {
+                // Quartic-backoff empty-cell stabilization: anchor unsupported interior poles gently
+                // toward the smooth initial surface while guaranteeing supported data samples do not drift.
+                emptyBaseOp ??= new BandedPatchNormalOperator(intU, intV);
+                emptyBaseRhsX ??= new double[kFree];
+                emptyBaseRhsY ??= new double[kFree];
+                emptyBaseRhsZ ??= new double[kFree];
+                refX ??= new double[kFree];
+                refY ??= new double[kFree];
+                refZ ??= new double[kFree];
+
+                emptyBaseOp.CopyFrom(iterOp);
+                Array.Copy(rhsX, emptyBaseRhsX, kFree);
+                Array.Copy(rhsY, emptyBaseRhsY, kFree);
+                Array.Copy(rhsZ, emptyBaseRhsZ, kFree);
+
+                // Reference solve without empty-cell pull to establish true data-sample positions and RMS
+                var refSolve = JacobiPcgFairSolver.Solve3D(
+                    iterOp, rhsX, rhsY, rhsZ, sx, sy, sz,
+                    relativeTolerance: 1e-9, cancellationToken: cancellationToken);
+                if (!refSolve.Converged)
+                    break;
+
+                Array.Copy(sx, refX, kFree);
+                Array.Copy(sy, refY, kFree);
+                Array.Copy(sz, refZ, kFree);
+
+                double refErrSqSum = 0.0;
+                for (int sIdx = 0; sIdx < acceptedSamples.Count; sIdx++)
+                {
+                    var (siu, siv, sTarget) = acceptedSamples[sIdx];
+                    var sRefPt = EvalSampleFromFreePoles(siu, siv, uSpans, vSpans, uBasis, vBasis, origPoles, refX, refY, refZ, nu, nv, intV);
+                    var d = sRefPt - sTarget;
+                    refErrSqSum += Vec3.Dot(d, d);
+                }
+                double refRms = Math.Sqrt(refErrSqSum / Math.Max(1, acceptedSamples.Count));
+                double allowedMove = Math.Max(0.5 * refRms, 0.01);
+
+                double basePull = Math.Max(fairW * 0.5, 0.02);
+                double pullScale = 1.0;
+                bool pullOk = false;
+
+                for (int backoff = 0; backoff < 4; backoff++)
+                {
+                    iterOp.CopyFrom(emptyBaseOp);
+                    Array.Copy(emptyBaseRhsX, rhsX, kFree);
+                    Array.Copy(emptyBaseRhsY, rhsY, kFree);
+                    Array.Copy(emptyBaseRhsZ, rhsZ, kFree);
+
+                    for (int r = 2; r <= nu - 3; r++)
+                    for (int c = 2; c <= nv - 3; c++)
+                    {
+                        int idx = (r - 2) * intV + (c - 2);
+                        double deficit = 1.0 - poleSupport[idx] / minSupport;
+                        if (deficit <= 0.0) continue;
+                        double wPull = basePull * pullScale * deficit;
+                        var anchor = origPoles[r, c];
+                        iterOp.AddDiagonal(idx, wPull);
+                        rhsX[idx] += wPull * anchor.X;
+                        rhsY[idx] += wPull * anchor.Y;
+                        rhsZ[idx] += wPull * anchor.Z;
+                    }
+
+                    // Warm-start from reference solution for fast convergence
+                    Array.Copy(refX, sx, kFree);
+                    Array.Copy(refY, sy, kFree);
+                    Array.Copy(refZ, sz, kFree);
+
+                    var pullSolve = JacobiPcgFairSolver.Solve3D(
+                        iterOp, rhsX, rhsY, rhsZ, sx, sy, sz,
+                        relativeTolerance: 1e-9, cancellationToken: cancellationToken);
+                    if (!pullSolve.Converged)
+                    {
+                        Array.Copy(refX, sx, kFree);
+                        Array.Copy(refY, sy, kFree);
+                        Array.Copy(refZ, sz, kFree);
+                        pullOk = true;
+                        break;
+                    }
+
+                    double maxMoved = 0.0;
+                    for (int sIdx = 0; sIdx < acceptedSamples.Count; sIdx++)
+                    {
+                        var (siu, siv, _) = acceptedSamples[sIdx];
+                        var pRef = EvalSampleFromFreePoles(siu, siv, uSpans, vSpans, uBasis, vBasis, origPoles, refX, refY, refZ, nu, nv, intV);
+                        var pNew = EvalSampleFromFreePoles(siu, siv, uSpans, vSpans, uBasis, vBasis, origPoles, sx, sy, sz, nu, nv, intV);
+                        double moved = (pNew - pRef).Length;
+                        if (moved > maxMoved) maxMoved = moved;
+                    }
+
+                    if (maxMoved <= allowedMove || backoff == 3)
+                    {
+                        pullOk = true;
+                        break;
+                    }
+
+                    double ratio = (0.8 * allowedMove) / maxMoved;
+                    double quartic = ratio * ratio * ratio * ratio;
+                    pullScale = Math.Max(1e-6, pullScale * Math.Min(0.5, quartic));
+                }
+
+                if (!pullOk)
+                {
+                    Array.Copy(refX, sx, kFree);
+                    Array.Copy(refY, sy, kFree);
+                    Array.Copy(refZ, sz, kFree);
+                }
+            }
 
             for (int r = 2; r <= nu - 3; r++)
             for (int c = 2; c <= nv - 3; c++)
@@ -3408,6 +3826,55 @@ public static class FairNurbsSurfaceFitter
         for (int c = 2; c <= nv - 3; c++)
             surf.SetPole(r + 1, c + 1, origPoles[r, c].ToPnt());
         return false;
+    }
+
+    private static Vec3 EvalSampleFromFreePoles(
+        int iu,
+        int iv,
+        int[] uSpans,
+        int[] vSpans,
+        double[][] uBasis,
+        double[][] vBasis,
+        Vec3[,] fixedPoles,
+        double[] freeX,
+        double[] freeY,
+        double[] freeZ,
+        int nu,
+        int nv,
+        int intV)
+    {
+        int spU = uSpans[iu];
+        int spV = vSpans[iv];
+        var bU = uBasis[iu];
+        var bV = vBasis[iv];
+        double px = 0.0, py = 0.0, pz = 0.0;
+
+        for (int a = 0; a <= 3; a++)
+        {
+            int r = spU - 3 + a;
+            double wa = bU[a];
+            bool rFree = r >= 2 && r <= nu - 3;
+            for (int b = 0; b <= 3; b++)
+            {
+                int c = spV - 3 + b;
+                double w = wa * bV[b];
+                if (rFree && c >= 2 && c <= nv - 3)
+                {
+                    int idx = (r - 2) * intV + (c - 2);
+                    px += w * freeX[idx];
+                    py += w * freeY[idx];
+                    pz += w * freeZ[idx];
+                }
+                else
+                {
+                    var fp = fixedPoles[r, c];
+                    px += w * fp.X;
+                    py += w * fp.Y;
+                    pz += w * fp.Z;
+                }
+            }
+        }
+        return new Vec3(px, py, pz);
     }
 
     private static Geom_BSplineSurface? CreateC2BSplineSurface(Vec3[,] poles, int m, int n)

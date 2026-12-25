@@ -37,7 +37,28 @@ public static class PlanarPatchPromoter
     private const double MaxBoundaryCurveDistMm = 4e-4;
     private const double MaxAreaDeltaRatio = 0.005;
 
+    private sealed class PlanarCandidate
+    {
+        public required Vec3 Origin { get; init; }
+        public required Vec3 Normal { get; init; }
+        public required Vec3 FaceNormal { get; init; }
+        public required double Area { get; init; }
+        public required List<Vec3> Poles { get; init; }
+    }
+
     public static (List<TopoDS_Face> Faces, int PromotedCount) TryPromotePlanarFaces(
+        IReadOnlyList<TopoDS_Face> faces,
+        double planarityTolMm = 0.08,
+        double minAreaMm2 = 150.0,
+        CancellationToken cancellationToken = default,
+        Action<double>? onProgress = null)
+    {
+        var (result, promoted, _) = TryPromotePlanarFacesWithSewInfo(
+            faces, planarityTolMm, minAreaMm2, cancellationToken, onProgress);
+        return (result, promoted);
+    }
+
+    internal static (List<TopoDS_Face> Faces, int PromotedCount, int? OriginalFreeEdges) TryPromotePlanarFacesWithSewInfo(
         IReadOnlyList<TopoDS_Face> faces,
         double planarityTolMm = 0.08,
         double minAreaMm2 = 150.0,
@@ -49,20 +70,49 @@ public static class PlanarPatchPromoter
 
         int count = faces.Count;
         var result = new List<TopoDS_Face>(count);
-        if (count == 0) return (result, 0);
+        if (count == 0) return (result, 0, null);
 
-        // 1. Pre-sew to identify faces sharing any smooth seam (< 28 deg dihedral).
+        // 0. Fast geometric pre-screen BEFORE doing any full-model BRepBuilderAPI_Sewing:
+        //    reject non-B-splines, curved control-pole nets, and small faces in pure C# math.
+        //    When zero candidates exist (typical on curved freeform scans), skip upfront sewing completely!
+        var candidates = new PlanarCandidate?[count];
+        var isCandidate = new bool[count];
+        int candidateCount = 0;
+
+        for (int i = 0; i < count; i++)
+        {
+            if ((i & 15) == 0) cancellationToken.ThrowIfCancellationRequested();
+            if (TryPreScreenPlanarCandidate(faces[i], planarityTolMm, minAreaMm2, out var cand))
+            {
+                candidates[i] = cand;
+                isCandidate[i] = true;
+                candidateCount++;
+            }
+        }
+
+        if (candidateCount == 0)
+        {
+            for (int i = 0; i < count; i++) result.Add(faces[i]);
+            onProgress?.Invoke(1.0);
+            return (result, 0, null);
+        }
+
+        onProgress?.Invoke(0.15);
+
+        // 1. Pre-sew ONCE to identify candidate faces sharing any smooth seam (< 28 deg dihedral),
+        //    simultaneously counting original free edges so callers never need a second sew of the same faces.
         //    Never use TopoDS_Face/TopoDS_Edge as C# Dictionary keys; use TopExp maps only.
-        var hasSmoothSeam = DetectFacesWithSmoothSeams(faces, cancellationToken);
-        onProgress?.Invoke(0.40);
+        var hasSmoothSeam = DetectFacesWithSmoothSeams(faces, isCandidate, cancellationToken, out int? originalFreeEdges);
+        onProgress?.Invoke(0.45);
 
         int promoted = 0;
-        double lastProg = 0.40;
+        double lastProg = 0.45;
         for (int i = 0; i < count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var origFace = faces[i];
-            if (!hasSmoothSeam[i] && TryPromoteSingleFace(origFace, planarityTolMm, minAreaMm2, out var planeFace))
+            if (isCandidate[i] && !hasSmoothSeam[i] &&
+                TryPromotePreScreenedFace(origFace, candidates[i]!, planarityTolMm, out var planeFace))
             {
                 result.Add(planeFace);
                 promoted++;
@@ -74,7 +124,7 @@ public static class PlanarPatchPromoter
 
             if (onProgress is not null)
             {
-                double frac = 0.40 + 0.60 * (i + 1) / count;
+                double frac = 0.45 + 0.55 * (i + 1) / count;
                 if (i + 1 == count || frac - lastProg >= 0.05)
                 {
                     lastProg = frac;
@@ -83,13 +133,81 @@ public static class PlanarPatchPromoter
             }
         }
 
-        return (result, promoted);
+        return (result, promoted, originalFreeEdges);
     }
 
-    private static bool[] DetectFacesWithSmoothSeams(IReadOnlyList<TopoDS_Face> faces, CancellationToken cancellationToken)
+    private static bool TryPreScreenPlanarCandidate(
+        TopoDS_Face face,
+        double planarityTolMm,
+        double minAreaMm2,
+        out PlanarCandidate candidate)
+    {
+        candidate = null!;
+        try
+        {
+            var adapt = new BRepAdaptor_Surface(face, true);
+            if (adapt.GetType() != GeomAbs_SurfaceType.GeomAbs_BSplineSurface)
+                return false;
+
+            var bs = adapt.BSpline();
+            var trsf = adapt.Trsf();
+            int nu = bs.NbUPoles(), nv = bs.NbVPoles();
+            var poles = new List<Vec3>(nu * nv);
+            for (int r = 1; r <= nu; r++)
+            for (int c = 1; c <= nv; c++)
+                poles.Add(Vec3.From(bs.Pole(r, c).Transformed(trsf)));
+
+            if (!TryFitPlanePca(poles, out var origin, out var normal))
+                return false;
+
+            // Fast pole-planarity gate rejects curved freeform patches before expensive BRepGProp integration.
+            if (MaxPlaneDistance(poles, origin, normal) > planarityTolMm)
+                return false;
+
+            var origProps = new GProp_GProps();
+            BRepGProp.SurfaceProperties(face, origProps, 1e-6);
+            double origArea = Math.Abs(origProps.Mass());
+            if (!double.IsFinite(origArea) || origArea < minAreaMm2)
+                return false;
+
+            // Orient fitted plane normal to match the original face's outward normal.
+            double uMid = 0.5 * (adapt.FirstUParameter() + adapt.LastUParameter());
+            double vMid = 0.5 * (adapt.FirstVParameter() + adapt.LastVParameter());
+            var d1p = new gp_Pnt();
+            var du = new gp_Vec();
+            var dv = new gp_Vec();
+            adapt.D1(uMid, vMid, ref d1p, ref du, ref dv);
+            var faceN = Vec3.Cross(new Vec3(du.X(), du.Y(), du.Z()), new Vec3(dv.X(), dv.Y(), dv.Z()));
+            if (faceN.Length < 1e-12) return false;
+            faceN = faceN.Normalized();
+            if (face.Orientation() == TopAbs_Orientation.TopAbs_REVERSED) faceN = -faceN;
+            if (Vec3.Dot(normal, faceN) < 0) normal = -normal;
+
+            candidate = new PlanarCandidate
+            {
+                Origin = origin,
+                Normal = normal,
+                FaceNormal = faceN,
+                Area = origArea,
+                Poles = poles
+            };
+            return true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
+    private static bool[] DetectFacesWithSmoothSeams(
+        IReadOnlyList<TopoDS_Face> faces,
+        bool[] isCandidate,
+        CancellationToken cancellationToken,
+        out int? originalFreeEdges)
     {
         int count = faces.Count;
         var hasSmooth = new bool[count];
+        originalFreeEdges = null;
         if (count <= 1) return hasSmooth;
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -127,6 +245,7 @@ public static class PlanarPatchPromoter
                     sewnToInput[sIdx] = i;
             }
 
+            int freeCount = 0;
             var edgeFaces = new TopTools_IndexedDataMapOfShapeListOfShape();
             TopExp.MapShapesAndAncestors(sewed, TopAbs_ShapeEnum.TopAbs_EDGE, TopAbs_ShapeEnum.TopAbs_FACE, edgeFaces);
             for (int ei = 1; ei <= edgeFaces.Extent(); ei++)
@@ -136,22 +255,37 @@ public static class PlanarPatchPromoter
                 if (BRep_Tool.Degenerated(edge)) continue;
 
                 var adj = edgeFaces.FindFromIndex(ei);
-                if (adj.Extent() != 2) continue;
+                int adjCount = adj.Extent();
+                if (adjCount == 1)
+                {
+                    freeCount++;
+                    continue;
+                }
+                if (adjCount != 2) continue;
 
                 var f1 = TopoDS.Face(adj.First());
                 var f2 = TopoDS.Face(adj.Last());
                 if (f1.IsSame(f2)) continue;
 
+                int idx1 = sewnFaceMap.FindIndex(f1);
+                int idx2 = sewnFaceMap.FindIndex(f2);
+                int inp1 = idx1 > 0 && idx1 <= sewnCount ? sewnToInput[idx1] : -1;
+                int inp2 = idx2 > 0 && idx2 <= sewnCount ? sewnToInput[idx2] : -1;
+
+                // Skip dihedral evaluation on seams touching zero planar candidates (and already-disqualified ones).
+                bool check1 = inp1 >= 0 && isCandidate[inp1] && !hasSmooth[inp1];
+                bool check2 = inp2 >= 0 && isCandidate[inp2] && !hasSmooth[inp2];
+                if (!check1 && !check2) continue;
+
                 bool measured = FreeformQualityAuditor.TryMeasureEdgeDihedralDeg(edge, f1, f2, out _, out double minDeg);
                 if (!measured || minDeg < SharpCreaseCutoffDeg)
                 {
-                    int idx1 = sewnFaceMap.FindIndex(f1);
-                    int idx2 = sewnFaceMap.FindIndex(f2);
-                    if (idx1 > 0 && sewnToInput[idx1] >= 0) hasSmooth[sewnToInput[idx1]] = true;
-                    if (idx2 > 0 && sewnToInput[idx2] >= 0) hasSmooth[sewnToInput[idx2]] = true;
+                    if (inp1 >= 0) hasSmooth[inp1] = true;
+                    if (inp2 >= 0) hasSmooth[inp2] = true;
                 }
             }
 
+            originalFreeEdges = freeCount;
             GC.KeepAlive(sewer);
         }
         catch (OperationCanceledException)
@@ -167,52 +301,20 @@ public static class PlanarPatchPromoter
         return hasSmooth;
     }
 
-    private static bool TryPromoteSingleFace(
+    private static bool TryPromotePreScreenedFace(
         TopoDS_Face face,
+        PlanarCandidate pre,
         double planarityTolMm,
-        double minAreaMm2,
         out TopoDS_Face planeFace)
     {
         planeFace = null!;
         try
         {
-            var adapt = new BRepAdaptor_Surface(face, true);
-            if (adapt.GetType() != GeomAbs_SurfaceType.GeomAbs_BSplineSurface)
-                return false;
-
-            var origProps = new GProp_GProps();
-            BRepGProp.SurfaceProperties(face, origProps, 1e-6);
-            double origArea = Math.Abs(origProps.Mass());
-            if (!double.IsFinite(origArea) || origArea < minAreaMm2)
-                return false;
-
-            var bs = adapt.BSpline();
-            var trsf = adapt.Trsf();
-            int nu = bs.NbUPoles(), nv = bs.NbVPoles();
-            var poles = new List<Vec3>(nu * nv);
-            for (int r = 1; r <= nu; r++)
-            for (int c = 1; c <= nv; c++)
-                poles.Add(Vec3.From(bs.Pole(r, c).Transformed(trsf)));
-
-            if (!TryFitPlanePca(poles, out var origin, out var normal))
-                return false;
-
-            // Orient fitted plane normal to match the original face's outward normal.
-            double uMid = 0.5 * (adapt.FirstUParameter() + adapt.LastUParameter());
-            double vMid = 0.5 * (adapt.FirstVParameter() + adapt.LastVParameter());
-            var d1p = new gp_Pnt();
-            var du = new gp_Vec();
-            var dv = new gp_Vec();
-            adapt.D1(uMid, vMid, ref d1p, ref du, ref dv);
-            var faceN = Vec3.Cross(new Vec3(du.X(), du.Y(), du.Z()), new Vec3(dv.X(), dv.Y(), dv.Z()));
-            if (faceN.Length < 1e-12) return false;
-            faceN = faceN.Normalized();
-            if (face.Orientation() == TopAbs_Orientation.TopAbs_REVERSED) faceN = -faceN;
-            if (Vec3.Dot(normal, faceN) < 0) normal = -normal;
-
-            // Verify pole planarity.
-            double maxPoleDist = MaxPlaneDistance(poles, origin, normal);
-            if (maxPoleDist > planarityTolMm) return false;
+            var origin = pre.Origin;
+            var normal = pre.Normal;
+            var faceN = pre.FaceNormal;
+            double origArea = pre.Area;
+            var poles = pre.Poles;
 
             // Collect wires and sample 3D boundary curves to verify <= 4e-4 mm planarity.
             var origWires = new List<TopoDS_Wire>();

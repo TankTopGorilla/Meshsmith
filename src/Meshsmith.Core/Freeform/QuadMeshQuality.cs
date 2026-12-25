@@ -99,7 +99,7 @@ internal static class QuadMeshQuality
     /// Iteratively prunes folded boundary ear flaps and dart boundary quads produced by raw-scan
     /// border noise, then re-sanitizes to guarantee clean 2-manifold pure-quad topology.
     /// </summary>
-    public static QuadMesh PruneFoldedBoundaryQuads(QuadMesh qm)
+    public static QuadMesh PruneFoldedBoundaryQuads(QuadMesh qm, CancellationToken cancellationToken = default)
     {
         if (qm.OpenEdgeCount == 0 || qm.Quads.Length <= 4)
             return qm;
@@ -110,6 +110,7 @@ internal static class QuadMeshQuality
 
         for (int pass = 0; pass < 4; pass++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var edgeCount = new Dictionary<(int, int), int>(qm.Quads.Length * 2);
             var edgeQuads = new Dictionary<(int, int), List<int>>(qm.Quads.Length * 2);
             for (int qi = 0; qi < qm.Quads.Length; qi++)
@@ -172,21 +173,22 @@ internal static class QuadMeshQuality
             if (alive[qi]) kept.Add(qm.Quads[qi]);
         if (kept.Count == 0) return qm;
 
-        return QuadTopologySanitizer.Sanitize(new QuadMesh(qm.Vertices, kept.ToArray()));
+        return QuadTopologySanitizer.Sanitize(new QuadMesh(qm.Vertices, kept.ToArray()), cancellationToken: cancellationToken);
     }
 
     /// <summary>
     /// Drops boundary-touching quads involved in non-adjacent outer-vs-outer self-intersections
     /// (typically curled double-wall scanner scraps on open scan borders).
     /// </summary>
-    public static QuadMesh PruneOuterSelfIntersections(QuadMesh qm)
+    public static QuadMesh PruneOuterSelfIntersections(QuadMesh qm, CancellationToken cancellationToken = default)
     {
         if (qm.OpenEdgeCount == 0 || qm.Quads.Length <= 8)
             return qm;
 
         for (int round = 0; round < 4; round++)
         {
-            var hits = FindNonAdjQuadIntersections(qm);
+            cancellationToken.ThrowIfCancellationRequested();
+            var hits = FindNonAdjQuadIntersections(qm, cancellationToken);
             if (hits.Count == 0) break;
             var toDrop = new HashSet<int>();
             foreach (var (qi, qj) in hits)
@@ -198,7 +200,9 @@ internal static class QuadMeshQuality
             var kept = new List<int[]>(qm.Quads.Length - toDrop.Count);
             for (int qi = 0; qi < qm.Quads.Length; qi++)
                 if (!toDrop.Contains(qi)) kept.Add(qm.Quads[qi]);
-            qm = PruneFoldedBoundaryQuads(QuadTopologySanitizer.Sanitize(new QuadMesh(qm.Vertices, kept.ToArray())));
+            qm = PruneFoldedBoundaryQuads(
+                QuadTopologySanitizer.Sanitize(new QuadMesh(qm.Vertices, kept.ToArray()), cancellationToken: cancellationToken),
+                cancellationToken);
         }
         return qm;
     }
@@ -206,7 +210,7 @@ internal static class QuadMeshQuality
     /// <summary>
     /// Drops any remaining boundary-touching dart quad that could not be untangled in place.
     /// </summary>
-    public static QuadMesh PruneRemainingBoundaryDarts(QuadMesh qm)
+    public static QuadMesh PruneRemainingBoundaryDarts(QuadMesh qm, CancellationToken cancellationToken = default)
     {
         if (qm.OpenEdgeCount == 0 || qm.Quads.Length <= 8)
             return qm;
@@ -221,14 +225,20 @@ internal static class QuadMeshQuality
         var kept = new List<int[]>(qm.Quads.Length - toDrop.Count);
         for (int qi = 0; qi < qm.Quads.Length; qi++)
             if (!toDrop.Contains(qi)) kept.Add(qm.Quads[qi]);
-        return PruneFoldedBoundaryQuads(QuadTopologySanitizer.Sanitize(new QuadMesh(qm.Vertices, kept.ToArray())));
+        return PruneFoldedBoundaryQuads(
+            QuadTopologySanitizer.Sanitize(new QuadMesh(qm.Vertices, kept.ToArray()), cancellationToken: cancellationToken),
+            cancellationToken);
     }
 
     /// <summary>
     /// Post-fit outer hygiene: drops any boundary quad that still produces a Catmull-Clark
     /// Bezier normal fold or adjacent SubD self-intersection after shrinkwrap.
     /// </summary>
-    public static QuadMesh PrunePostFitOuterDefects(QuadMesh qm, HashSet<(int, int)> initialCreases, double hardCreaseAngleDeg)
+    public static QuadMesh PrunePostFitOuterDefects(
+        QuadMesh qm,
+        HashSet<(int, int)> initialCreases,
+        double hardCreaseAngleDeg,
+        CancellationToken cancellationToken = default)
     {
         if (qm.OpenEdgeCount == 0 || qm.Quads.Length <= 8)
             return qm;
@@ -236,8 +246,9 @@ internal static class QuadMeshQuality
         var creases = initialCreases;
         for (int round = 0; round < 3; round++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var eval = new CatmullClarkBezierEvaluator(qm, creases);
-            var hits = FindSubdQuadIntersections(qm, eval, includeAdjacent: true, gridSub: 2);
+            var hits = FindSubdQuadIntersections(qm, eval, includeAdjacent: true, gridSub: 2, cancellationToken);
             var toDrop = new HashSet<int>();
             foreach (var (qi, qj) in hits)
             {
@@ -253,7 +264,9 @@ internal static class QuadMeshQuality
             var kept = new List<int[]>(qm.Quads.Length - toDrop.Count);
             for (int qi = 0; qi < qm.Quads.Length; qi++)
                 if (!toDrop.Contains(qi)) kept.Add(qm.Quads[qi]);
-            qm = PruneFoldedBoundaryQuads(QuadTopologySanitizer.Sanitize(new QuadMesh(qm.Vertices, kept.ToArray())));
+            qm = PruneFoldedBoundaryQuads(
+                QuadTopologySanitizer.Sanitize(new QuadMesh(qm.Vertices, kept.ToArray()), cancellationToken: cancellationToken),
+                cancellationToken);
             creases = qm.DetectCreaseEdges(hardCreaseAngleDeg);
         }
         return qm;
@@ -353,11 +366,12 @@ internal static class QuadMeshQuality
         }
     }
 
-    public static void RelaxOuterSelfIntersections(QuadMesh qm, int passes = 6)
+    public static void RelaxOuterSelfIntersections(QuadMesh qm, int passes = 6, CancellationToken cancellationToken = default)
     {
         for (int p = 0; p < passes; p++)
         {
-            var hits = FindNonAdjQuadIntersections(qm);
+            cancellationToken.ThrowIfCancellationRequested();
+            var hits = FindNonAdjQuadIntersections(qm, cancellationToken);
             if (hits.Count == 0) break;
             var verts = new HashSet<int>();
             foreach (var (qi, qj) in hits)
@@ -378,14 +392,16 @@ internal static class QuadMeshQuality
         }
     }
 
-    public static void RelaxFoldedBezierQuads(QuadMesh qm, HashSet<(int, int)> creases, int passes = 6)
+    public static void RelaxFoldedBezierQuads(QuadMesh qm, HashSet<(int, int)> creases, int passes = 6, CancellationToken cancellationToken = default)
     {
         for (int pass = 0; pass < passes; pass++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var eval = new CatmullClarkBezierEvaluator(qm, creases);
             var badVerts = new HashSet<int>();
             for (int qi = 0; qi < qm.Quads.Length; qi++)
             {
+                if ((qi & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
                 if (BezierHasNormalFold(eval.ComputeBezierPatch(qi, 0)))
                 {
                     foreach (int v in qm.Quads[qi]) badVerts.Add(v);
@@ -458,70 +474,31 @@ internal static class QuadMeshQuality
         }
     }
 
-    public static List<(int QuadA, int QuadB)> FindNonAdjQuadIntersections(QuadMesh qm)
+    public static List<(int QuadA, int QuadB)> FindNonAdjQuadIntersections(
+        QuadMesh qm,
+        CancellationToken cancellationToken = default)
     {
-        int nq = qm.Quads.Length;
-        var boxes = new (Vector3 Min, Vector3 Max)[nq];
-        var tris = new (Vector3 A, Vector3 B, Vector3 C)[nq * 2];
-        var vsets = new HashSet<int>[nq];
-
-        for (int qi = 0; qi < nq; qi++)
-        {
-            var q = qm.Quads[qi];
-            vsets[qi] = [q[0], q[1], q[2], q[3]];
-            var p0 = ToV3(qm.Vertices[q[0]]);
-            var p1 = ToV3(qm.Vertices[q[1]]);
-            var p2 = ToV3(qm.Vertices[q[2]]);
-            var p3 = ToV3(qm.Vertices[q[3]]);
-            tris[2 * qi] = (p0, p1, p2);
-            tris[2 * qi + 1] = (p0, p2, p3);
-            boxes[qi] = (
-                Vector3.Min(Vector3.Min(p0, p1), Vector3.Min(p2, p3)),
-                Vector3.Max(Vector3.Max(p0, p1), Vector3.Max(p2, p3)));
-        }
-
-        var hits = new List<(int, int)>();
-        for (int i = 0; i < nq; i++)
-        {
-            var bi = boxes[i];
-            for (int j = i + 1; j < nq; j++)
-            {
-                var bj = boxes[j];
-                if (bi.Max.X < bj.Min.X || bj.Max.X < bi.Min.X ||
-                    bi.Max.Y < bj.Min.Y || bj.Max.Y < bi.Min.Y ||
-                    bi.Max.Z < bj.Min.Z || bj.Max.Z < bi.Min.Z)
-                    continue;
-                if (vsets[i].Overlaps(vsets[j])) continue;
-                bool hit = false;
-                for (int a = 0; a < 2 && !hit; a++)
-                for (int b = 0; b < 2 && !hit; b++)
-                {
-                    var ta = ShrinkTri(tris[2 * i + a], 0.99f);
-                    var tb = ShrinkTri(tris[2 * j + b], 0.99f);
-                    if (TriTriIntersect(ta.A, ta.B, ta.C, tb.A, tb.B, tb.C))
-                        hit = true;
-                }
-                if (hit) hits.Add((i, j));
-            }
-        }
-        return hits;
+        if (qm.Quads.Length < 2) return [];
+        var grid = new SpatialQuadGrid(qm, maxDimCells: 64);
+        return grid.FindNonAdjacentQuadIntersections(qm, cancellationToken);
     }
 
     public static List<(int QuadA, int QuadB)> FindSubdQuadIntersections(
         QuadMesh qm,
         CatmullClarkBezierEvaluator eval,
         bool includeAdjacent,
-        int gridSub = 2)
+        int gridSub = 2,
+        CancellationToken cancellationToken = default)
     {
         int nq = qm.Quads.Length;
-        var boxes = new (Vector3 Min, Vector3 Max)[nq];
+        if (nq < 2) return [];
+        var boxes = new (Vec3 Min, Vec3 Max)[nq];
+        var fBoxes = new (Vector3 Min, Vector3 Max)[nq];
         var tris = new (Vector3 A, Vector3 B, Vector3 C)[nq][];
-        var vsets = new HashSet<int>[nq];
 
         for (int qi = 0; qi < nq; qi++)
         {
-            var q = qm.Quads[qi];
-            vsets[qi] = [q[0], q[1], q[2], q[3]];
+            if ((qi & 127) == 0) cancellationToken.ThrowIfCancellationRequested();
             var bez = eval.ComputeBezierPatch(qi, 0);
             var pts = new Vector3[gridSub + 1, gridSub + 1];
             Vector3 minB = new(float.MaxValue), maxB = new(float.MinValue);
@@ -533,7 +510,8 @@ internal static class QuadMeshQuality
                 minB = Vector3.Min(minB, pv);
                 maxB = Vector3.Max(maxB, pv);
             }
-            boxes[qi] = (minB, maxB);
+            fBoxes[qi] = (minB, maxB);
+            boxes[qi] = (new Vec3(minB.X, minB.Y, minB.Z), new Vec3(maxB.X, maxB.Y, maxB.Z));
             var tl = new (Vector3, Vector3, Vector3)[gridSub * gridSub * 2];
             int idx = 0;
             for (int iu = 0; iu < gridSub; iu++)
@@ -545,75 +523,29 @@ internal static class QuadMeshQuality
             tris[qi] = tl;
         }
 
-        // Spatial grid acceleration so 8,000+ quads execute in ~30 ms instead of O(N^2)
-        Vector3 gMin = new(float.MaxValue), gMax = new(float.MinValue);
-        float avgDiag = 0f;
-        for (int i = 0; i < nq; i++)
+        var grid = new SpatialQuadGrid(boxes, maxDimCells: 64);
+        var hits = new List<(int QuadA, int QuadB)>();
+        var quads = qm.Quads;
+
+        grid.ForEachOverlappingPair((lo, hi) =>
         {
-            gMin = Vector3.Min(gMin, boxes[i].Min);
-            gMax = Vector3.Max(gMax, boxes[i].Max);
-            avgDiag += (boxes[i].Max - boxes[i].Min).Length();
-        }
-        float cellSize = nq > 0 ? Math.Max(avgDiag / nq * 1.5f, 1e-2f) : 10f;
-        float invCell = 1f / cellSize;
+            var bi = fBoxes[lo];
+            var bj = fBoxes[hi];
+            if (bi.Max.X < bj.Min.X || bj.Max.X < bi.Min.X ||
+                bi.Max.Y < bj.Min.Y || bj.Max.Y < bi.Min.Y ||
+                bi.Max.Z < bj.Min.Z || bj.Max.Z < bi.Min.Z)
+                return;
 
-        var grid = new Dictionary<(int, int, int), List<int>>(nq * 2);
-        for (int i = 0; i < nq; i++)
-        {
-            var b = boxes[i];
-            int x0 = (int)MathF.Floor((b.Min.X - gMin.X) * invCell);
-            int y0 = (int)MathF.Floor((b.Min.Y - gMin.Y) * invCell);
-            int z0 = (int)MathF.Floor((b.Min.Z - gMin.Z) * invCell);
-            int x1 = Math.Min(x0 + 24, (int)MathF.Floor((b.Max.X - gMin.X) * invCell));
-            int y1 = Math.Min(y0 + 24, (int)MathF.Floor((b.Max.Y - gMin.Y) * invCell));
-            int z1 = Math.Min(z0 + 24, (int)MathF.Floor((b.Max.Z - gMin.Z) * invCell));
-            for (int x = x0; x <= x1; x++)
-            for (int y = y0; y <= y1; y++)
-            for (int z = z0; z <= z1; z++)
-            {
-                var key = (x, y, z);
-                if (!grid.TryGetValue(key, out var list))
-                    grid[key] = list = new List<int>(8);
-                list.Add(i);
-            }
-        }
+            bool adj = SpatialQuadGrid.QuadsShareVertex(quads[lo], quads[hi]);
+            if (adj && !includeAdjacent) return;
+            float shrink = adj ? 0.90f : 0.98f;
 
-        var checkedPairs = new HashSet<long>(nq * 8);
-        var hits = new List<(int, int)>();
-
-        foreach (var bucket in grid.Values)
-        {
-            int cnt = bucket.Count;
-            if (cnt < 2) continue;
-            for (int ai = 0; ai < cnt; ai++)
-            {
-                int i = bucket[ai];
-                var bi = boxes[i];
-                for (int biIdx = ai + 1; biIdx < cnt; biIdx++)
-                {
-                    int j = bucket[biIdx];
-                    int lo = i < j ? i : j, hi = i < j ? j : i;
-                    long pairKey = ((long)lo << 32) | (uint)hi;
-                    if (!checkedPairs.Add(pairKey)) continue;
-
-                    var bj = boxes[j];
-                    if (bi.Max.X < bj.Min.X || bj.Max.X < bi.Min.X ||
-                        bi.Max.Y < bj.Min.Y || bj.Max.Y < bi.Min.Y ||
-                        bi.Max.Z < bj.Min.Z || bj.Max.Z < bi.Min.Z)
-                        continue;
-
-                    bool adj = vsets[lo].Overlaps(vsets[hi]);
-                    if (adj && !includeAdjacent) continue;
-                    float shrink = adj ? 0.90f : 0.98f;
-
-                    if (TriListsIntersect(tris[lo], tris[hi], shrink))
-                        hits.Add((lo, hi));
-                }
-            }
-        }
+            if (TriListsIntersect(tris[lo], tris[hi], shrink))
+                hits.Add((lo, hi));
+        }, cancellationToken);
 
         // Deterministic ordering
-        hits.Sort((a, b) => a.Item1 != b.Item1 ? a.Item1.CompareTo(b.Item1) : a.Item2.CompareTo(b.Item2));
+        hits.Sort((a, b) => a.QuadA != b.QuadA ? a.QuadA.CompareTo(b.QuadA) : a.QuadB.CompareTo(b.QuadB));
         return hits;
     }
 
@@ -689,7 +621,7 @@ internal static class QuadMeshQuality
         return t > 1e-4f && t < 1f - 1e-4f;
     }
 
-    private static bool TriTriIntersect(Vector3 a0, Vector3 a1, Vector3 a2, Vector3 b0, Vector3 b1, Vector3 b2) =>
+    internal static bool TriTriIntersect(Vector3 a0, Vector3 a1, Vector3 a2, Vector3 b0, Vector3 b1, Vector3 b2) =>
         SegTriIntersect(a0, a1, b0, b1, b2) || SegTriIntersect(a1, a2, b0, b1, b2) || SegTriIntersect(a2, a0, b0, b1, b2) ||
         SegTriIntersect(b0, b1, a0, a1, a2) || SegTriIntersect(b1, b2, a0, a1, a2) || SegTriIntersect(b2, b0, a0, a1, a2);
 }

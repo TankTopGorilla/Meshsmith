@@ -37,6 +37,7 @@ public static class CageSolidifier
 
         for (int attempt = 0; attempt < 3; attempt++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var (result, stubbornBoundaryQuads) = SolidifyCore(
                 currentOuter, thicknessMm, currentCreases, innerTargetMesh, innerIndex, cancellationToken);
 
@@ -57,7 +58,8 @@ public static class CageSolidifier
             if (kept.Count < 8) return result;
 
             currentOuter = QuadMeshQuality.PruneFoldedBoundaryQuads(
-                QuadTopologySanitizer.Sanitize(new QuadMesh((Vec3[])currentOuter.Vertices.Clone(), kept.ToArray())));
+                QuadTopologySanitizer.Sanitize(new QuadMesh((Vec3[])currentOuter.Vertices.Clone(), kept.ToArray()), cancellationToken: cancellationToken),
+                cancellationToken);
             if (currentOuter.OpenEdgeCount == 0) return result;
             currentCreases = currentOuter.DetectCreaseEdges(85.0);
         }
@@ -145,17 +147,11 @@ public static class CageSolidifier
             inwardDir = nextDir;
         }
 
-        // 2. Compute safe local wall thickness combining concave curvature bound + opposite-wall raycast
-        var outerBoxes = new (Vec3 Min, Vec3 Max)[outerCount];
-        var outerVertSets = new HashSet<int>[outerCount];
-        for (int qi = 0; qi < outerCount; qi++)
-        {
-            var q = outer.Quads[qi];
-            outerVertSets[qi] = [q[0], q[1], q[2], q[3]];
-            outerBoxes[qi] = (
-                VMin(VMin(outer.Vertices[q[0]], outer.Vertices[q[1]]), VMin(outer.Vertices[q[2]], outer.Vertices[q[3]])),
-                VMax(VMax(outer.Vertices[q[0]], outer.Vertices[q[1]]), VMax(outer.Vertices[q[2]], outer.Vertices[q[3]])));
-        }
+        // 2. Compute safe local wall thickness combining concave curvature bound + spatial-grid opposite-wall raycast
+        var outerGrid = new SpatialQuadGrid(outer, maxDimCells: 64);
+        var rayStamps = outerGrid.CreateStampBuffer();
+        var rayCandidates = new List<int>(32);
+        int rayStamp = 0;
 
         var localThick = new double[nv];
         Array.Fill(localThick, thicknessMm);
@@ -163,6 +159,7 @@ public static class CageSolidifier
 
         for (int v = 0; v < nv; v++)
         {
+            if ((v & 127) == 0) cancellationToken.ThrowIfCancellationRequested();
             var p = outer.Vertices[v];
             var dir = inwardDir[v];
             double dirLen = dir.Length;
@@ -180,18 +177,18 @@ public static class CageSolidifier
                     safeT = Math.Min(safeT, 0.55 * elen / shrinkRate);
             }
 
-            // (b) Opposite-wall raycast clearance so inner wall never punches through narrow scan folds
+            // (b) Opposite-wall raycast clearance via SpatialQuadGrid so inner wall never punches through narrow scan folds
             var rMin = VMin(p, p + uDir * (thicknessMm * 3.0));
             var rMax = VMax(p, p + uDir * (thicknessMm * 3.0));
-            for (int qi = 0; qi < outerCount; qi++)
+            if (++rayStamp == int.MaxValue) { Array.Clear(rayStamps); rayStamp = 1; }
+            rayCandidates.Clear();
+            outerGrid.QueryAabb(rMin, rMax, rayCandidates, rayStamps, rayStamp);
+
+            for (int ci = 0; ci < rayCandidates.Count; ci++)
             {
-                if (outerVertSets[qi].Contains(v)) continue;
-                var ob = outerBoxes[qi];
-                if (rMax.X < ob.Min.X || ob.Max.X < rMin.X ||
-                    rMax.Y < ob.Min.Y || ob.Max.Y < rMin.Y ||
-                    rMax.Z < ob.Min.Z || ob.Max.Z < rMin.Z)
-                    continue;
+                int qi = rayCandidates[ci];
                 var q = outer.Quads[qi];
+                if (q[0] == v || q[1] == v || q[2] == v || q[3] == v) continue;
                 if (QuadMeshQuality.RayTriHit(p, uDir, outer.Vertices[q[0]], outer.Vertices[q[1]], outer.Vertices[q[2]], out double h1) && h1 > 1e-4)
                     safeT = Math.Min(safeT, (h1 / dirLen) * 0.35);
                 if (QuadMeshQuality.RayTriHit(p, uDir, outer.Vertices[q[0]], outer.Vertices[q[2]], outer.Vertices[q[3]], out double h2) && h2 > 1e-4)
@@ -377,7 +374,7 @@ public static class CageSolidifier
             }
 
             int subGrid = (pass >= 10 && badQuadCount < 16) ? 3 : 2;
-            var ccHits = QuadMeshQuality.FindSubdQuadIntersections(solid, eval, includeAdjacent: true, gridSub: subGrid);
+            var ccHits = QuadMeshQuality.FindSubdQuadIntersections(solid, eval, includeAdjacent: true, gridSub: subGrid, cancellationToken);
             foreach (var (qi, qj) in ccHits)
             {
                 int gi = qi < outerCount ? 0 : (qi < outerCount * 2 ? 1 : 2);
@@ -449,7 +446,7 @@ public static class CageSolidifier
                     stubbornOuterQuads.Clear();
                     break;
                 }
-                var fineHits = QuadMeshQuality.FindSubdQuadIntersections(solid, eval, includeAdjacent: true, gridSub: 3);
+                var fineHits = QuadMeshQuality.FindSubdQuadIntersections(solid, eval, includeAdjacent: true, gridSub: 3, cancellationToken);
                 if (fineHits.Count == 0)
                 {
                     stubbornOuterQuads.Clear();

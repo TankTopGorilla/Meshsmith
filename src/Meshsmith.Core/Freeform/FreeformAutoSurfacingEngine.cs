@@ -290,14 +290,14 @@ public sealed class FreeformAutoSurfacingEngine
 
         if (mirrorVertexOf is null)
         {
-            baseCage = QuadMeshQuality.PruneFoldedBoundaryQuads(baseCage);
-            baseCage = QuadMeshQuality.PruneOuterSelfIntersections(baseCage);
+            baseCage = QuadMeshQuality.PruneFoldedBoundaryQuads(baseCage, cancellationToken);
+            baseCage = QuadMeshQuality.PruneOuterSelfIntersections(baseCage, cancellationToken);
         }
-        else if (QuadMeshQuality.FindNonAdjQuadIntersections(baseCage).Count > 0 || HasSevereFoldedBoundaryQuad(baseCage))
+        else if (QuadMeshQuality.FindNonAdjQuadIntersections(baseCage, cancellationToken).Count > 0 || HasSevereFoldedBoundaryQuad(baseCage))
         {
             int beforePrune = baseCage.Quads.Length;
-            baseCage = QuadMeshQuality.PruneFoldedBoundaryQuads(baseCage);
-            baseCage = QuadMeshQuality.PruneOuterSelfIntersections(baseCage);
+            baseCage = QuadMeshQuality.PruneFoldedBoundaryQuads(baseCage, cancellationToken);
+            baseCage = QuadMeshQuality.PruneOuterSelfIntersections(baseCage, cancellationToken);
             if (baseCage.Quads.Length != beforePrune)
                 mirrorVertexOf = null;
         }
@@ -388,10 +388,10 @@ public sealed class FreeformAutoSurfacingEngine
         // Post-fit outer hygiene: relax outer overlaps & folded Bezier quads non-destructively FIRST
         // so salvageable quads stay intact (preserving exact bilateral symmetry), and prune ONLY truly
         // irrecoverable residual defects.
-        QuadMeshQuality.RelaxOuterSelfIntersections(baseCage, passes: 4);
-        QuadMeshQuality.RelaxFoldedBezierQuads(baseCage, hardCreases, passes: 8);
+        QuadMeshQuality.RelaxOuterSelfIntersections(baseCage, passes: 4, cancellationToken);
+        QuadMeshQuality.RelaxFoldedBezierQuads(baseCage, hardCreases, passes: 8, cancellationToken);
         int quadsBeforePostPrune = baseCage.Quads.Length;
-        baseCage = QuadMeshQuality.PrunePostFitOuterDefects(baseCage, hardCreases, options.HardCreaseAngleDeg);
+        baseCage = QuadMeshQuality.PrunePostFitOuterDefects(baseCage, hardCreases, options.HardCreaseAngleDeg, cancellationToken);
         if (baseCage.Quads.Length != quadsBeforePostPrune)
         {
             mirrorVertexOf = null;
@@ -412,7 +412,7 @@ public sealed class FreeformAutoSurfacingEngine
                 cancellationToken: cancellationToken,
                 fairedBoundaries: fairedBoundaries,
                 featureRidges: triRidges);
-            QuadMeshQuality.RelaxFoldedBezierQuads(baseCage, hardCreases, passes: 6);
+            QuadMeshQuality.RelaxFoldedBezierQuads(baseCage, hardCreases, passes: 6, cancellationToken);
         }
         if (strictSym && mirrorVertexOf is not null && symmetryPlane is not null)
             EnforceVertexSymmetry(baseCage, mirrorVertexOf, symmetryPlane);
@@ -534,14 +534,15 @@ public sealed class FreeformAutoSurfacingEngine
         var componentFaces = nurbsBuild.Faces;
         if (options.PromotePlanarFaces && componentFaces.Count > 0)
         {
-            var (promotedFaces, promotedCount) = PlanarPatchPromoter.TryPromotePlanarFaces(
+            var (promotedFaces, promotedCount, origFreeFromPreSew) = PlanarPatchPromoter.TryPromotePlanarFacesWithSewInfo(
                 componentFaces,
                 cancellationToken: cancellationToken,
                 onProgress: progress is null ? null : frac => progress.Report(("surfacing", 0.88 + 0.08 * frac)));
             if (promotedCount > 0)
             {
                 progress?.Report(("surfacing", 0.96));
-                int origFree = FreeformBrepAssembler.CountFreeEdgesAfterSew(componentFaces, 1e-3, cancellationToken);
+                int origFree = origFreeFromPreSew
+                    ?? FreeformBrepAssembler.CountFreeEdgesAfterSew(componentFaces, 1e-3, cancellationToken);
                 if (CanKeepPromotedPlanes(promotedFaces, expectSolid, origFree, cancellationToken))
                     componentFaces = promotedFaces;
             }
@@ -981,9 +982,9 @@ public sealed class FreeformAutoSurfacingEngine
             {
                 sewer.Perform();
             }
-            if (sewer.NbFreeEdges() != expectedFreeEdges) return false;
             var sewed = sewer.SewedShape();
             if (sewed.IsNull()) return false;
+            if (FreeformBrepAssembler.CountFreeEdges(sewed) != expectedFreeEdges) return false;
 
             if (expectSolid && expectedFreeEdges > 0)
             {
@@ -1000,7 +1001,7 @@ public sealed class FreeformAutoSurfacingEngine
                 {
                     loose.Perform();
                 }
-                if (loose.NbFreeEdges() > expectedFreeEdges) return false;
+                if (FreeformBrepAssembler.CountFreeEdges(loose.SewedShape()) > expectedFreeEdges) return false;
             }
 
             using var aa = new BOPAlgo_ArgumentAnalyzer();
