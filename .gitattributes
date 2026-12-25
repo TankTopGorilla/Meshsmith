@@ -1,0 +1,5 @@
+# Enforce LF on POSIX shell scripts and GitHub Actions workflows across all OSes,
+# even when Git for Windows has core.autocrlf=true enabled.
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
