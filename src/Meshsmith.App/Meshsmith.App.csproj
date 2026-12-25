@@ -43,10 +43,10 @@
        spawns it so the two share one native runtime folder instead of shipping the natives twice. -->
   <Target Name="CopyConversionWorker" AfterTargets="Build">
     <ItemGroup>
-      <WorkerPayload Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0-windows7.0/Meshsmith.Worker.exe" />
-      <WorkerPayload Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0-windows7.0/Meshsmith.Worker.dll" />
-      <WorkerPayload Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0-windows7.0/Meshsmith.Worker.runtimeconfig.json" />
-      <WorkerPayload Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0-windows7.0/Meshsmith.Worker.deps.json" />
+      <WorkerPayload Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker.exe" />
+      <WorkerPayload Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker.dll" />
+      <WorkerPayload Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker.runtimeconfig.json" />
+      <WorkerPayload Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker.deps.json" />
     </ItemGroup>
     <Copy SourceFiles="@(WorkerPayload)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
   </Target>
@@ -55,10 +55,10 @@
        so copy it into $(PublishDir) explicitly (NetOcc native runtimes publish automatically). -->
   <Target Name="PublishConversionWorker" AfterTargets="Publish">
     <ItemGroup>
-      <WorkerPublish Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0-windows7.0/Meshsmith.Worker.exe" />
-      <WorkerPublish Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0-windows7.0/Meshsmith.Worker.dll" />
-      <WorkerPublish Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0-windows7.0/Meshsmith.Worker.deps.json" />
-      <WorkerPublish Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0-windows7.0/Meshsmith.Worker.runtimeconfig.json" />
+      <WorkerPublish Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker.exe" />
+      <WorkerPublish Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker.dll" />
+      <WorkerPublish Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker.deps.json" />
+      <WorkerPublish Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker.runtimeconfig.json" />
     </ItemGroup>
     <Copy SourceFiles="@(WorkerPublish)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
   </Target>

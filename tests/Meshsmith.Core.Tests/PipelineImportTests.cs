@@ -81,8 +81,7 @@ public class PipelineImportTests
     [Fact]
     public void Cli_prints_the_format_and_unit_note()
     {
-        string exe = Path.Combine(CliOutputDirectory(), "Meshsmith.Cli.exe");
-        Assert.True(File.Exists(exe), $"no CLI at {exe} - build the solution first");
+        string exe = CliTestLocator.CliExe();
 
         string input = Path.Combine(RepoRoot(), "fixtures", "cube_10.stl");
         string output = Path.Combine(Path.GetTempPath(), $"p10a-cli-{Guid.NewGuid():N}.step");
@@ -139,18 +138,7 @@ public class PipelineImportTests
         }
     }
 
-    private static string RepoRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Meshsmith.slnx")))
-            directory = directory.Parent;
-        if (directory is null) throw new InvalidOperationException("Meshsmith.slnx not found above " + AppContext.BaseDirectory);
-        return directory.FullName;
-    }
+    private static string RepoRoot() => CliTestLocator.RepoRoot();
 
-    private static string CliOutputDirectory()
-    {
-        var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
-        return Path.Combine(RepoRoot(), "src", "Meshsmith.Cli", "bin", configuration, "net8.0-windows7.0");
-    }
+    private static string CliOutputDirectory() => CliTestLocator.CliOutputDirectory();
 }

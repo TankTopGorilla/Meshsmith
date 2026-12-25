@@ -8,21 +8,9 @@ public sealed class Phase2CliTests
 {
     private readonly record struct CliRun(int Exit, string Stdout, string Stderr);
 
-    private static string RepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Meshsmith.slnx")))
-            dir = dir.Parent;
-        return dir?.FullName ?? throw new InvalidOperationException("Meshsmith.slnx not found");
-    }
+    private static string RepoRoot() => CliTestLocator.RepoRoot();
 
-    private static string CliExe()
-    {
-        string config = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
-        string exe = Path.Combine(RepoRoot(), "src", "Meshsmith.Cli", "bin", config, "net8.0-windows7.0", "Meshsmith.Cli.exe");
-        Assert.True(File.Exists(exe), $"CLI not built at {exe}");
-        return exe;
-    }
+    private static string CliExe() => CliTestLocator.CliExe();
 
     private static CliRun RunCli(params string[] args)
     {

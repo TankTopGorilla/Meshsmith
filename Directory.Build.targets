@@ -1,13 +1,33 @@
 <Project>
-  <!-- Meshsmith ships on Windows x64 only. Keep only NetOcc.runtime.win-x64 native assets so
-       RID-agnostic builds and tests do not copy linux-x64, osx-arm64, or win-x86 native libraries
-       into output folders while preserving existing net8.0-windows* output paths. -->
-  <Target Name="_MeshsmithTrimNonWin64NetOcc" AfterTargets="ResolvePackageAssets">
+  <!-- Keep ONLY the NetOcc native runtime package matching the active target RID
+       (explicit -r / RuntimeIdentifier, or host OS RID on RID-agnostic builds/tests).
+       This preserves zero bloat on Windows dev/publish while enabling clean linux-x64 and
+       osx-arm64 builds and cross-publishes. -->
+  <Target Name="_MeshsmithTrimForeignNetOcc" AfterTargets="ResolvePackageAssets" Condition="'$(_MeshsmithTargetRid)' != ''">
     <ItemGroup>
       <NativeCopyLocalItems Remove="@(NativeCopyLocalItems)"
-                            Condition="$([System.String]::Copy('%(NativeCopyLocalItems.NuGetPackageId)').ToLowerInvariant().StartsWith('netocc.runtime.')) and !$([System.String]::Copy('%(NativeCopyLocalItems.NuGetPackageId)').ToLowerInvariant().Equals('netocc.runtime.win-x64'))" />
+                            Condition="$([System.String]::Copy('%(NativeCopyLocalItems.NuGetPackageId)').ToLowerInvariant().StartsWith('netocc.runtime.')) and !$([System.String]::Copy('%(NativeCopyLocalItems.NuGetPackageId)').ToLowerInvariant().Equals('$(_MeshsmithNetOccRuntimePackage)'))" />
       <RuntimeTargetsCopyLocalItems Remove="@(RuntimeTargetsCopyLocalItems)"
-                                    Condition="$([System.String]::Copy('%(RuntimeTargetsCopyLocalItems.NuGetPackageId)').ToLowerInvariant().StartsWith('netocc.runtime.')) and !$([System.String]::Copy('%(RuntimeTargetsCopyLocalItems.NuGetPackageId)').ToLowerInvariant().Equals('netocc.runtime.win-x64'))" />
+                                    Condition="$([System.String]::Copy('%(RuntimeTargetsCopyLocalItems.NuGetPackageId)').ToLowerInvariant().StartsWith('netocc.runtime.')) and !$([System.String]::Copy('%(RuntimeTargetsCopyLocalItems.NuGetPackageId)').ToLowerInvariant().Equals('$(_MeshsmithNetOccRuntimePackage)'))" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Ensure cross-RID publishes (e.g. -r linux-x64 or -r osx-arm64 run on a Windows host) never leak
+       a Windows .exe quad remesher forwarded from a RID-agnostic Meshsmith.Core project reference, and
+       bundle the target RID's native quad remesher binary whenever present on disk. -->
+  <Target Name="_MeshsmithSelectQuadRemeshForPublish" AfterTargets="ComputeFilesToPublish" Condition="'$(_MeshsmithTargetRid)' != ''">
+    <ItemGroup Condition="!$(_MeshsmithTargetRid.StartsWith('win-'))">
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+                             Condition="$([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').Replace('\','/').EndsWith('meshsmith-quadremesh.exe'))" />
+    </ItemGroup>
+    <ItemGroup Condition="!$(_MeshsmithTargetRid.StartsWith('win-')) and Exists('$(MSBuildThisFileDirectory)native\quadremesh\$(_MeshsmithTargetRid)\meshsmith-quadremesh')">
+      <_MeshsmithPosixQuadRemeshAlreadyIncluded Include="@(ResolvedFileToPublish)"
+                                                Condition="$([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').Replace('\','/').Equals('quadremesh/meshsmith-quadremesh'))" />
+      <ResolvedFileToPublish Include="$(MSBuildThisFileDirectory)native\quadremesh\$(_MeshsmithTargetRid)\meshsmith-quadremesh"
+                             Condition="'@(_MeshsmithPosixQuadRemeshAlreadyIncluded)' == ''">
+        <RelativePath>quadremesh/meshsmith-quadremesh</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
     </ItemGroup>
   </Target>
 </Project>

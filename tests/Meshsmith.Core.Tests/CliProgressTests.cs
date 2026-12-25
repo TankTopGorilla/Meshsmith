@@ -20,8 +20,7 @@ public class CliProgressTests
     [Fact]
     public void Progress_lines_are_printed_before_the_result_lines()
     {
-        string exe = Path.Combine(CliOutputDirectory(), "Meshsmith.Cli.exe");
-        Assert.True(File.Exists(exe), $"no CLI at {exe} - build the solution first");
+        string exe = CliTestLocator.CliExe();
         string stl = Path.Combine(RepoRoot(), "fixtures", "cube_10.stl");
         string work = Path.Combine(Path.GetTempPath(), $"meshsmith-progress-{Guid.NewGuid():N}");
         Directory.CreateDirectory(work);
@@ -78,8 +77,7 @@ public class CliProgressTests
     {
         // 2,048 triangles / 102,484 bytes: StlReader reports every 256 triangles, so this fixture
         // produces nine distinct deciles of its own rather than one report at each end.
-        string exe = Path.Combine(CliOutputDirectory(), "Meshsmith.Cli.exe");
-        Assert.True(File.Exists(exe), $"no CLI at {exe} - build the solution first");
+        string exe = CliTestLocator.CliExe();
         string stl = Path.Combine(RepoRoot(), "fixtures", "washer_r30_r10_h10.stl");
         string work = Path.Combine(Path.GetTempPath(), $"meshsmith-bytes-{Guid.NewGuid():N}");
         Directory.CreateDirectory(work);
@@ -114,8 +112,7 @@ public class CliProgressTests
     [Fact]
     public void Quiet_suppresses_progress_and_keeps_every_parsed_line()
     {
-        string exe = Path.Combine(CliOutputDirectory(), "Meshsmith.Cli.exe");
-        Assert.True(File.Exists(exe), $"no CLI at {exe} - build the solution first");
+        string exe = CliTestLocator.CliExe();
         string stl = Path.Combine(RepoRoot(), "fixtures", "cube_10.stl");
         string work = Path.Combine(Path.GetTempPath(), $"meshsmith-quiet-{Guid.NewGuid():N}");
         Directory.CreateDirectory(work);
@@ -178,25 +175,7 @@ public class CliProgressTests
         return new CliRun(process.ExitCode, stdout, stderr.GetAwaiter().GetResult());
     }
 
-    /// <summary>The CLI's own output directory, found above the test binary by the solution marker.</summary>
-    private static string CliOutputDirectory()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Meshsmith.slnx")))
-            directory = directory.Parent;
-        if (directory is null) throw new InvalidOperationException("Meshsmith.slnx not found above " + AppContext.BaseDirectory);
+    private static string CliOutputDirectory() => CliTestLocator.CliOutputDirectory();
 
-        var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
-        return Path.Combine(directory.FullName, "src", "Meshsmith.Cli", "bin", configuration,
-                            "net8.0-windows7.0");
-    }
-
-    private static string RepoRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Meshsmith.slnx")))
-            directory = directory.Parent;
-        if (directory is null) throw new InvalidOperationException("Meshsmith.slnx not found above " + AppContext.BaseDirectory);
-        return directory.FullName;
-    }
+    private static string RepoRoot() => CliTestLocator.RepoRoot();
 }

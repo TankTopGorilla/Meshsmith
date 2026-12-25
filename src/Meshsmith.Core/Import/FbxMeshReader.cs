@@ -18,6 +18,8 @@ namespace Meshsmith.Core.Import;
 /// recoverable by the user, so it is never silent.</para></summary>
 public sealed class FbxMeshReader : IMeshReader
 {
+    private static readonly object AssimpLoadGate = new();
+
     public string Format => "FBX";
 
     public bool CanRead(string path, ReadOnlySpan<byte> head)
@@ -35,7 +37,23 @@ public sealed class FbxMeshReader : IMeshReader
         byteProgress?.Report(0.0);
 
         string name = Path.GetFileName(path);
-        Meshsmith.Core.NativeLoader.RequireAssimp();
+        string assimpPath = Meshsmith.Core.NativeLoader.RequireAssimp();
+
+        try
+        {
+            lock (AssimpLoadGate)
+            {
+                var lib = Assimp.Unmanaged.AssimpLibrary.Instance;
+                if (!lib.IsLibraryLoaded)
+                    lib.LoadLibrary(assimpPath);
+            }
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or AssimpException)
+        {
+            string libName = Meshsmith.Core.NativeLoader.AssimpLibraryFileName;
+            throw new MeshFormatException(
+                $"FBX support is not installed ({libName} could not be loaded: {ex.Message})", $"{libName} missing");
+        }
 
         Scene scene;
         try
@@ -47,8 +65,9 @@ public sealed class FbxMeshReader : IMeshReader
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
         {
+            string libName = Meshsmith.Core.NativeLoader.AssimpLibraryFileName;
             throw new MeshFormatException(
-                $"FBX support is not installed (assimp.dll could not be loaded: {ex.Message})", "assimp.dll missing");
+                $"FBX support is not installed ({libName} could not be loaded: {ex.Message})", $"{libName} missing");
         }
         catch (AssimpException ex)
         {

@@ -3,13 +3,12 @@
        The recognition path touches no OCCT type, so this runs in parallel - all 1,707 parts in
        32 seconds on 16 cores. Build/run:
          dotnet build -c Release tools/sweep/RecognitionSweep.csproj
-         tools/sweep/bin/Release/net8.0-windows7.0/RecognitionSweep.exe <corpus-dir> <out.tsv>
+         tools/sweep/bin/Release/net8.0/RecognitionSweep[.exe] <corpus-dir> <out.tsv>
        No PackageReference to Occt.NET: it is genuinely not needed, and adding it would make the
        sweep single-threaded for no reason. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0-windows7.0</TargetFramework>
-    <PlatformTarget>x64</PlatformTarget>
+    <TargetFramework>net8.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>

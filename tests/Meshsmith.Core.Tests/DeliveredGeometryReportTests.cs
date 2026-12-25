@@ -72,8 +72,7 @@ public class DeliveredGeometryReportTests
     [Fact]
     public void The_cli_summary_line_reports_delivered_coverage_and_face_size()
     {
-        string exe = Path.Combine(CliOutputDirectory(), "Meshsmith.Cli.exe");
-        Assert.True(File.Exists(exe), $"no CLI at {exe} - build the solution first");
+        string exe = CliTestLocator.CliExe();
 
         string work = Path.Combine(Path.GetTempPath(), $"meshsmith-delivered-{Guid.NewGuid():N}");
         Directory.CreateDirectory(work);
@@ -217,16 +216,5 @@ public class DeliveredGeometryReportTests
         return stdout + stderr;
     }
 
-    /// <summary>The CLI's own output directory, found above the test binary by the solution marker.</summary>
-    private static string CliOutputDirectory()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Meshsmith.slnx")))
-            directory = directory.Parent;
-        if (directory is null) throw new InvalidOperationException("Meshsmith.slnx not found above " + AppContext.BaseDirectory);
-
-        var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
-        return Path.Combine(directory.FullName, "src", "Meshsmith.Cli", "bin", configuration,
-                            "net8.0-windows7.0");
-    }
+    private static string CliOutputDirectory() => CliTestLocator.CliOutputDirectory();
 }

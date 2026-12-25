@@ -64,24 +64,7 @@ public sealed class CliOpenShellTests
         return new CliRun(p.ExitCode, stdout, stderr.GetAwaiter().GetResult());
     }
 
-    private static string CliExe()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Meshsmith.slnx")))
-            dir = dir.Parent;
-        if (dir is null) throw new InvalidOperationException("Meshsmith.slnx not found");
-        var config = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
-        string exe = Path.Combine(dir.FullName, "src", "Meshsmith.Cli", "bin", config,
-                                  "net8.0-windows7.0", "Meshsmith.Cli.exe");
-        Assert.True(File.Exists(exe), $"no CLI at {exe}");
-        return exe;
-    }
+    private static string CliExe() => CliTestLocator.CliExe();
 
-    private static string RepoRoot()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Meshsmith.slnx")))
-            dir = dir.Parent;
-        return dir?.FullName ?? throw new InvalidOperationException("Meshsmith.slnx not found");
-    }
+    private static string RepoRoot() => CliTestLocator.RepoRoot();
 }

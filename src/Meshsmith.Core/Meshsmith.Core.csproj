@@ -1,7 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net8.0-windows7.0</TargetFramework>
-    <PlatformTarget>x64</PlatformTarget>
+    <TargetFramework>net8.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
@@ -12,14 +11,20 @@
     <!-- glTF/GLB import. net8 asset, no transitive System.Text.Json on net8 (that dependency is in
          the netstandard groups only), MIT. -->
     <PackageReference Include="SharpGLTF.Core" Version="1.0.7" />
-    <!-- FBX import. Managed wrapper + assimp.dll under runtimes/win-x64/native (MIT wrapper, Apache-2.0
+    <!-- FBX import. Managed wrapper + native assimp library (MIT wrapper, BSD-3-Clause/Apache-2.0
          assimp). Assimp is FBX-only here: the same build reads 0 meshes from a glTF 2.0 file. -->
     <PackageReference Include="AssimpNet" Version="4.1.0" />
   </ItemGroup>
   <ItemGroup>
-    <!-- Headless offline Instant Meshes quad remesher (BSD-3-Clause, static MSVC x64, zero GUI/DLL deps). -->
-    <Content Include="..\..\native\quadremesh\win-x64\meshsmith-quadremesh.exe"
+    <!-- Headless offline Instant Meshes quad remesher (BSD-3-Clause, native static binary, zero GUI deps). -->
+    <Content Include="..\..\native\quadremesh\$(_MeshsmithTargetRid)\meshsmith-quadremesh.exe"
+             Condition="$(_MeshsmithTargetRid.StartsWith('win-')) and Exists('..\..\native\quadremesh\$(_MeshsmithTargetRid)\meshsmith-quadremesh.exe')"
              Link="quadremesh\meshsmith-quadremesh.exe"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\native\quadremesh\$(_MeshsmithTargetRid)\meshsmith-quadremesh"
+             Condition="!$(_MeshsmithTargetRid.StartsWith('win-')) and Exists('..\..\native\quadremesh\$(_MeshsmithTargetRid)\meshsmith-quadremesh')"
+             Link="quadremesh\meshsmith-quadremesh"
              CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\..\native\quadremesh\LICENSE-InstantMeshes.txt"

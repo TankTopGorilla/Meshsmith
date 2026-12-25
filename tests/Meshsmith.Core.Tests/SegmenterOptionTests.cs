@@ -63,8 +63,7 @@ public class SegmenterOptionTests
         Assert.Equal(8_576, drum.TriangleCount);
         string stl = WriteStl(drum);
 
-        string exe = Path.Combine(CliOutputDirectory(), "Meshsmith.Cli.exe");
-        Assert.True(File.Exists(exe), $"no CLI at {exe} - build the solution first");
+        string exe = CliTestLocator.CliExe();
 
         string work = Path.Combine(Path.GetTempPath(), $"meshsmith-seg-{Guid.NewGuid():N}");
         Directory.CreateDirectory(work);
@@ -117,8 +116,7 @@ public class SegmenterOptionTests
     [Fact]
     public void An_unknown_segmenter_value_fails_loudly()
     {
-        string exe = Path.Combine(CliOutputDirectory(), "Meshsmith.Cli.exe");
-        Assert.True(File.Exists(exe), $"no CLI at {exe} - build the solution first");
+        string exe = CliTestLocator.CliExe();
 
         // The input has to exist, or the run would fail for the wrong reason. A tiny STL is enough:
         // the flag is parsed before the pipeline is entered.
@@ -226,18 +224,7 @@ public class SegmenterOptionTests
         return new CliRun(process.ExitCode, faces, coverage, raw);
     }
 
-    /// <summary>The CLI's own output directory, found above the test binary by the solution marker.</summary>
-    private static string CliOutputDirectory()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Meshsmith.slnx")))
-            directory = directory.Parent;
-        if (directory is null) throw new InvalidOperationException("Meshsmith.slnx not found above " + AppContext.BaseDirectory);
-
-        var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
-        return Path.Combine(directory.FullName, "src", "Meshsmith.Cli", "bin", configuration,
-                            "net8.0-windows7.0");
-    }
+    private static string CliOutputDirectory() => CliTestLocator.CliOutputDirectory();
 
     private static string WriteStl(MeshData mesh)
     {

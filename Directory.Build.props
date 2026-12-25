@@ -3,5 +3,18 @@
     <NoWarn>$(NoWarn);SYSLIB0044;CA1416</NoWarn>
     <Deterministic>true</Deterministic>
     <NetOccModules>FoundationClasses;ModelingData;ModelingAlgorithms;DataExchange</NetOccModules>
+
+    <!-- Normalize RuntimeIdentifier (or host OS when RID-agnostic) to a NetOcc runtime RID:
+         win-x64, win-x86, linux-x64, or osx-arm64. -->
+    <_MeshsmithRawRid>$([System.String]::Copy('$(RuntimeIdentifier)').ToLowerInvariant())</_MeshsmithRawRid>
+    <_MeshsmithTargetRid Condition="'$(_MeshsmithRawRid)' == '' and $([MSBuild]::IsOSPlatform('Windows'))">win-x64</_MeshsmithTargetRid>
+    <_MeshsmithTargetRid Condition="'$(_MeshsmithRawRid)' == '' and $([MSBuild]::IsOSPlatform('Linux'))">linux-x64</_MeshsmithTargetRid>
+    <_MeshsmithTargetRid Condition="'$(_MeshsmithRawRid)' == '' and $([MSBuild]::IsOSPlatform('OSX'))">osx-arm64</_MeshsmithTargetRid>
+    <_MeshsmithTargetRid Condition="'$(_MeshsmithTargetRid)' == '' and $(_MeshsmithRawRid.StartsWith('win')) and $(_MeshsmithRawRid.EndsWith('-x86'))">win-x86</_MeshsmithTargetRid>
+    <_MeshsmithTargetRid Condition="'$(_MeshsmithTargetRid)' == '' and $(_MeshsmithRawRid.StartsWith('win'))">win-x64</_MeshsmithTargetRid>
+    <_MeshsmithTargetRid Condition="'$(_MeshsmithTargetRid)' == '' and ($(_MeshsmithRawRid.StartsWith('linux')) or $(_MeshsmithRawRid.StartsWith('ubuntu')) or $(_MeshsmithRawRid.StartsWith('debian')) or $(_MeshsmithRawRid.StartsWith('fedora')) or $(_MeshsmithRawRid.StartsWith('rhel')) or $(_MeshsmithRawRid.StartsWith('centos')) or $(_MeshsmithRawRid.StartsWith('alpine')))">linux-x64</_MeshsmithTargetRid>
+    <_MeshsmithTargetRid Condition="'$(_MeshsmithTargetRid)' == '' and $(_MeshsmithRawRid.StartsWith('osx')) and $(_MeshsmithRawRid.EndsWith('-arm64'))">osx-arm64</_MeshsmithTargetRid>
+    <_MeshsmithTargetRid Condition="'$(_MeshsmithTargetRid)' == '' and '$(_MeshsmithRawRid)' != ''">$(_MeshsmithRawRid)</_MeshsmithTargetRid>
+    <_MeshsmithNetOccRuntimePackage>netocc.runtime.$(_MeshsmithTargetRid)</_MeshsmithNetOccRuntimePackage>
   </PropertyGroup>
 </Project>
