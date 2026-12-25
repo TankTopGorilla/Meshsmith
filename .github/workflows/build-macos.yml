@@ -1,0 +1,161 @@
+name: Build & Verify macOS (osx-arm64)
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-macos-arm64:
+    name: macOS Apple Silicon (osx-arm64)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Verify Apple Silicon runner environment
+        run: |
+          set -euo pipefail
+          uname -a
+          test "$(uname -m)" = "arm64"
+          cmake --version
+          clang++ --version
+          dotnet --info
+
+      - name: Build native meshsmith-quadremesh (Instant Meshes arm64)
+        run: bash scripts/macos/build-quadremesh.sh
+
+      - name: Build native libassimp.dylib (Assimp v4.1.0 FBX-only arm64)
+        run: bash scripts/macos/build-assimp.sh
+
+      - name: Build headless CAD suite & tests (no WPF)
+        run: |
+          set -euo pipefail
+          CREATED_REF_PLACEHOLDER=0
+          if [[ ! -f fixtures/reference_sample.step ]]; then
+            : > fixtures/reference_sample.step
+            CREATED_REF_PLACEHOLDER=1
+          fi
+          dotnet build src/Meshsmith.Core/Meshsmith.Core.csproj -c Release --nologo
+          dotnet build src/Meshsmith.Cli/Meshsmith.Cli.csproj -c Release --nologo
+          dotnet build src/Meshsmith.Worker/Meshsmith.Worker.csproj -c Release --nologo
+          dotnet build tests/Meshsmith.Core.Tests/Meshsmith.Core.Tests.csproj -c Release --nologo
+          if [[ "$CREATED_REF_PLACEHOLDER" -eq 1 ]]; then
+            rm -f fixtures/reference_sample.step tests/Meshsmith.Core.Tests/bin/Release/net8.0/fixtures/reference_sample.step
+          fi
+
+      - name: Stage native libassimp.dylib for macOS test runs
+        run: |
+          set -euo pipefail
+          cp native/assimp/osx-arm64/libassimp.dylib tests/Meshsmith.Core.Tests/bin/Release/net8.0/libassimp.dylib
+          cp native/assimp/osx-arm64/libassimp.dylib src/Meshsmith.Cli/bin/Release/net8.0/libassimp.dylib
+
+      - name: Run Meshsmith.Core.Tests
+        run: |
+          set -euo pipefail
+          dotnet test tests/Meshsmith.Core.Tests/Meshsmith.Core.Tests.csproj -c Release --no-build --logger "console;verbosity=normal"
+
+      - name: Package unified osx-arm64 release bundle
+        run: bash scripts/macos/package.sh
+
+      - name: Audit Mach-O arm64, otool -L, managed PE headers & zero System.Net
+        run: |
+          set -euo pipefail
+          BUNDLE="dist/Meshsmith-osx-arm64"
+
+          # Verify executables and optional native binaries are Mach-O 64-bit arm64.
+          for bin in \
+            "$BUNDLE/Meshsmith.Cli" \
+            "$BUNDLE/Meshsmith.Worker" \
+            "$BUNDLE/quadremesh/meshsmith-quadremesh" \
+            "$BUNDLE/libassimp.dylib"; do
+            test -f "$bin"
+            desc="$(file "$bin")"
+            echo "$desc"
+            [[ "$desc" == *"Mach-O 64-bit"* && "$desc" == *"arm64"* ]]
+          done
+
+          # Verify every .dylib is Mach-O 64-bit arm64 and has zero Homebrew/local path leaks.
+          dylib_count=0
+          while IFS= read -r -d '' dylib; do
+            dylib_count=$((dylib_count + 1))
+            desc="$(file "$dylib")"
+            [[ "$desc" == *"Mach-O 64-bit"* && "$desc" == *"arm64"* ]]
+            deps="$(otool -L "$dylib")"
+            if echo "$deps" | grep -Eq '(/opt/homebrew/|/usr/local/)'; then
+              echo "error: non-portable dylib dependency in $dylib:" >&2
+              echo "$deps" >&2
+              exit 1
+            fi
+          done < <(find "$BUNDLE" -type f -name '*.dylib' -print0)
+          echo "Verified $dylib_count Mach-O arm64 dylibs via file + otool -L."
+          test "$dylib_count" -ge 60
+
+          # Verify zero Windows/Linux/debug/TxLib leaks.
+          test -z "$(find "$BUNDLE" -iname '*.exe' -o -iname '*.so' -o -iname '*.pdb' -o -iname '*TxLib*')"
+
+          # Verify zero System.Net string/metadata references in shipped Meshsmith assemblies.
+          python3 - "$BUNDLE" <<'PY'
+          import pathlib, struct, sys
+
+          bundle = pathlib.Path(sys.argv[1])
+          for dll in sorted(bundle.rglob("*.dll")):
+              data = dll.read_bytes()
+              pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+              opt_magic = struct.unpack_from("<H", data, pe_off + 24)[0]
+              clr_dir_off = pe_off + 24 + (208 if opt_magic == 0x10B else 224)
+              clr_rva, clr_sz = struct.unpack_from("<II", data, clr_dir_off)
+              if clr_rva == 0 or clr_sz < 72:
+                  sys.exit(f"error: native Windows DLL in macOS bundle: {dll}")
+          for name in ("Meshsmith.Core.dll", "Meshsmith.Cli.dll", "Meshsmith.Worker.dll"):
+              raw = (bundle / name).read_bytes()
+              if b"System.Net" in raw:
+                  sys.exit(f"error: unexpected System.Net reference in {name}")
+          print("Managed CLR & zero-System.Net checks passed.")
+          PY
+
+      - name: Run live macOS arm64 CLI smoke tests
+        run: |
+          set -euo pipefail
+          CLI="./dist/Meshsmith-osx-arm64/Meshsmith.Cli"
+
+          # 1. Prismatic cylinder conversion + STEP probe verification
+          CYL_OUT="$("$CLI" convert fixtures/cylinder_r20_h30.stl -o /tmp/smoke-cyl.step)"
+          echo "$CYL_OUT"
+          echo "$CYL_OUT" | grep -q "valid=True"
+          echo "$CYL_OUT" | grep -q "accepted=True"
+
+          PROBE_OUT="$("$CLI" probe /tmp/smoke-cyl.step)"
+          echo "$PROBE_OUT"
+          echo "$PROBE_OUT" | grep -q "cylinder=1"
+          echo "$PROBE_OUT" | grep -q "plane=2"
+          echo "$PROBE_OUT" | grep -q "valid=True"
+
+          # 2. Complex prismatic fixture conversion
+          "$CLI" convert fixtures/clamp_body0.stl -o /tmp/smoke-clamp.step
+
+          # 3. Native arm64 Assimp FBX import smoke test
+          "$CLI" convert fixtures/import/cube_10.fbx --no-iges -o /tmp/smoke-fbx.step
+
+          # 4. Native arm64 quadremesh executable check
+          ./dist/Meshsmith-osx-arm64/quadremesh/meshsmith-quadremesh --help >/dev/null
+
+      - name: Upload macOS osx-arm64 release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: Meshsmith-osx-arm64
+          path: |
+            dist/Meshsmith-osx-arm64.tar.gz
+            dist/Meshsmith-osx-arm64.tar.gz.sha256
+          if-no-files-found: error
