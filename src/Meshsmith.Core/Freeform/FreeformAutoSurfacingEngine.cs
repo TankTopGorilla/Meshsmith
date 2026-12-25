@@ -177,9 +177,9 @@ public sealed class FreeformAutoSurfacingEngine
         {
             try
             {
-                Meshsmith.Core.Export.PreviewMeshWriter.WriteFromShape(assembled.Shape, previewPath, cleaned.Diagonal);
+                Meshsmith.Core.Export.PreviewMeshWriter.WriteFromShape(assembled.Shape, previewPath, cleaned.Diagonal, cancellationToken);
             }
-            catch
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 // Preview generation is best-effort and must never fail a completed conversion.
             }
@@ -964,7 +964,8 @@ public sealed class FreeformAutoSurfacingEngine
             if (cancellationToken.CanBeCanceled)
             {
                 using var prog = new OcctProgressBridge(cancellationToken);
-                sewer.Perform(prog.Start());
+                using var range = prog.Start();
+                sewer.Perform(range);
                 cancellationToken.ThrowIfCancellationRequested();
             }
             else
@@ -982,7 +983,8 @@ public sealed class FreeformAutoSurfacingEngine
                 if (cancellationToken.CanBeCanceled)
                 {
                     using var prog2 = new OcctProgressBridge(cancellationToken);
-                    loose.Perform(prog2.Start());
+                    using var range2 = prog2.Start();
+                    loose.Perform(range2);
                     cancellationToken.ThrowIfCancellationRequested();
                 }
                 else
@@ -1006,7 +1008,8 @@ public sealed class FreeformAutoSurfacingEngine
             if (cancellationToken.CanBeCanceled)
             {
                 using var progAa = new OcctProgressBridge(cancellationToken);
-                aa.Perform(progAa.Start());
+                using var rangeAa = progAa.Start();
+                aa.Perform(rangeAa);
                 cancellationToken.ThrowIfCancellationRequested();
             }
             else

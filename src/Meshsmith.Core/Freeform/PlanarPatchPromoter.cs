@@ -85,7 +85,8 @@ public static class PlanarPatchPromoter
             if (cancellationToken.CanBeCanceled)
             {
                 using var prog = new OcctProgressBridge(cancellationToken);
-                sewer.Perform(prog.Start());
+                using var range = prog.Start();
+                sewer.Perform(range);
                 cancellationToken.ThrowIfCancellationRequested();
             }
             else

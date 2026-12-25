@@ -49,7 +49,8 @@ public static class OcctCompat
         if (cancellationToken.CanBeCanceled || onProgress is not null)
         {
             using var progress = new OcctProgressBridge(cancellationToken, onProgress);
-            mesher.Perform(progress.Start());
+            using var range = progress.Start();
+            mesher.Perform(range);
             cancellationToken.ThrowIfCancellationRequested();
         }
         else
@@ -63,6 +64,13 @@ public static class OcctCompat
 /// Bridges a .NET <see cref="CancellationToken"/> (and optional progress callback) to OCCT's
 /// <see cref="Message_ProgressIndicator"/> so long native operations (sewing, meshing, BOP checks)
 /// can report progress and abort cooperatively mid-call.
+/// <para>
+/// Callers MUST dispose the <see cref="Message_ProgressRange"/> returned by
+/// <see cref="Message_ProgressIndicator.Start()"/> BEFORE disposing the indicator itself
+/// (<c>using var prog = new OcctProgressBridge(...); using var range = prog.Start();</c>):
+/// if the native operation throws before consuming the range, a range finalised after the
+/// indicator is destroyed dereferences a dangling native parent pointer.
+/// </para>
 /// </summary>
 public sealed class OcctProgressBridge : Message_ProgressIndicator
 {

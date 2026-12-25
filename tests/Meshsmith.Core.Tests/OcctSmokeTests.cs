@@ -77,4 +77,24 @@ public class OcctSmokeTests
         Assert.Throws<OperationCanceledException>(() =>
             SolidBuilder.Sew(faces, tolerance: 1e-3, cancellationToken: sewCts.Token));
     }
+
+    [Fact]
+    public void OcctProgressBridge_disposes_range_before_indicator_when_native_call_throws()
+    {
+        // Regression test: if OCCT throws before closing Message_ProgressRange (e.g. negative
+        // linear deflection -> Standard_NumericError), disposing the indicator before the range
+        // causes a native UAF AccessViolationException when GC later finalises the range.
+        var box = new BRepPrimAPI_MakeBox(10, 20, 30).Shape();
+        using var cts = new CancellationTokenSource();
+
+        for (int i = 0; i < 16; i++)
+        {
+            Assert.ThrowsAny<Exception>(() =>
+                OcctCompat.MeshShape(box, linearDeflection: -1.0, cancellationToken: cts.Token));
+        }
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+    }
 }

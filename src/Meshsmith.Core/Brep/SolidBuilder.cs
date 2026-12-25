@@ -45,7 +45,8 @@ public static class SolidBuilder
         if (cancellationToken.CanBeCanceled)
         {
             using var prog = new OcctProgressBridge(cancellationToken);
-            sewing.Perform(prog.Start());
+            using var range = prog.Start();
+            sewing.Perform(range);
             cancellationToken.ThrowIfCancellationRequested();
         }
         else

@@ -713,7 +713,7 @@ public static class ConversionPipeline
         {
             PreviewMeshWriter.WriteFromShape(sewed.Shape, previewPath, diag, cancellationToken);
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             previewPath = null;
         }
