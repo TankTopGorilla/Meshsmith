@@ -318,8 +318,8 @@ public sealed class SpatialQuadGrid
         if (nq != _boxes.Length)
             throw new ArgumentException("Grid item count must match quad mesh count.", nameof(mesh));
 
-        var fBoxes = new (Vector3 Min, Vector3 Max)[nq];
-        var shrunkTris = new (Vector3 A, Vector3 B, Vector3 C)[nq * 2];
+        var fBoxes = new FloatAabb[nq];
+        var shrunkTris = new Tri3f[nq * 2];
 
         for (int qi = 0; qi < nq; qi++)
         {
@@ -330,9 +330,7 @@ public sealed class SpatialQuadGrid
             var p3 = ToV3(mesh.Vertices[q[3]]);
             shrunkTris[2 * qi] = ShrinkTri(p0, p1, p2, 0.99f);
             shrunkTris[2 * qi + 1] = ShrinkTri(p0, p2, p3, 0.99f);
-            fBoxes[qi] = (
-                Vector3.Min(Vector3.Min(p0, p1), Vector3.Min(p2, p3)),
-                Vector3.Max(Vector3.Max(p0, p1), Vector3.Max(p2, p3)));
+            fBoxes[qi] = FloatAabb.FromPoints(p0, p1, p2, p3);
         }
 
         var hits = new List<(int QuadA, int QuadB)>();
@@ -340,11 +338,7 @@ public sealed class SpatialQuadGrid
 
         ForEachOverlappingPair((i, j) =>
         {
-            var bi = fBoxes[i];
-            var bj = fBoxes[j];
-            if (bi.Max.X < bj.Min.X || bj.Max.X < bi.Min.X ||
-                bi.Max.Y < bj.Min.Y || bj.Max.Y < bi.Min.Y ||
-                bi.Max.Z < bj.Min.Z || bj.Max.Z < bi.Min.Z)
+            if (!FloatAabb.Overlap(in fBoxes[i], in fBoxes[j]))
                 return;
 
             if (QuadsShareVertex(quads[i], quads[j]))
@@ -552,9 +546,43 @@ public sealed class SpatialQuadGrid
 
     private static Vector3 ToV3(Vec3 v) => new((float)v.X, (float)v.Y, (float)v.Z);
 
-    private static (Vector3 A, Vector3 B, Vector3 C) ShrinkTri(Vector3 a, Vector3 b, Vector3 c, float s)
+    private static Tri3f ShrinkTri(Vector3 a, Vector3 b, Vector3 c, float s)
     {
         var center = (a + b + c) * (1f / 3f);
-        return (center + (a - center) * s, center + (b - center) * s, center + (c - center) * s);
+        return new Tri3f(center + (a - center) * s, center + (b - center) * s, center + (c - center) * s);
+    }
+
+    // Plain scalar AABB struct avoids ValueTuple<Vector3, Vector3> locals live across loops,
+    // which triggers a .NET 8 Linux x64 RyuJIT On-Stack Replacement (OSR) stack-copy bug.
+    internal readonly struct FloatAabb(float minX, float minY, float minZ, float maxX, float maxY, float maxZ)
+    {
+        public readonly float MinX = minX;
+        public readonly float MinY = minY;
+        public readonly float MinZ = minZ;
+        public readonly float MaxX = maxX;
+        public readonly float MaxY = maxY;
+        public readonly float MaxZ = maxZ;
+
+        public static FloatAabb FromMinMax(Vector3 min, Vector3 max) =>
+            new(min.X, min.Y, min.Z, max.X, max.Y, max.Z);
+
+        public static FloatAabb FromPoints(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3)
+        {
+            var min = Vector3.Min(Vector3.Min(p0, p1), Vector3.Min(p2, p3));
+            var max = Vector3.Max(Vector3.Max(p0, p1), Vector3.Max(p2, p3));
+            return new(min.X, min.Y, min.Z, max.X, max.Y, max.Z);
+        }
+
+        public static bool Overlap(in FloatAabb a, in FloatAabb b) =>
+            a.MaxX >= b.MinX && b.MaxX >= a.MinX &&
+            a.MaxY >= b.MinY && b.MaxY >= a.MinY &&
+            a.MaxZ >= b.MinZ && b.MaxZ >= a.MinZ;
+    }
+
+    internal readonly struct Tri3f(Vector3 a, Vector3 b, Vector3 c)
+    {
+        public readonly Vector3 A = a;
+        public readonly Vector3 B = b;
+        public readonly Vector3 C = c;
     }
 }

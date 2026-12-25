@@ -338,6 +338,14 @@ public sealed class NextGenFreeformTests(ITestOutputHelper output)
         int nq = qm.Quads.Length;
         Assert.True(nq > 2500);
 
+        // Cold pass verifies exact parity even under Tier-0 / OSR JIT compilation and warms both paths
+        // before timing so one-time JIT latency does not skew the speedup assertion.
+        var coldBruteHits = BruteForceNonAdjIntersections(qm);
+        var coldGrid = new SpatialQuadGrid(qm, maxDimCells: 64);
+        var coldGridHits = coldGrid.FindNonAdjacentQuadIntersections(qm);
+        Assert.True(coldBruteHits.Count >= 10, $"Expected injected flaps and giant quad to produce >= 10 hits, got {coldBruteHits.Count}");
+        Assert.Equal(coldBruteHits, coldGridHits); // Exact element-for-element & order parity on cold pass!
+
         var swBrute = Stopwatch.StartNew();
         var bruteHits = BruteForceNonAdjIntersections(qm);
         swBrute.Stop();
@@ -897,11 +905,16 @@ public sealed class NextGenFreeformTests(ITestOutputHelper output)
         return new QuadMesh(verts.ToArray(), quads.ToArray());
     }
 
+    private readonly record struct RefFloatAabb(float MinX, float MinY, float MinZ, float MaxX, float MaxY, float MaxZ);
+    private readonly record struct RefTri3f(Vector3 A, Vector3 B, Vector3 C);
+
     private static List<(int QuadA, int QuadB)> BruteForceNonAdjIntersections(QuadMesh qm)
     {
         int nq = qm.Quads.Length;
-        var boxes = new (Vector3 Min, Vector3 Max)[nq];
-        var tris = new (Vector3 A, Vector3 B, Vector3 C)[nq * 2];
+        // Plain scalar AABB struct avoids ValueTuple<Vector3, Vector3> live across OSR loops,
+        // which hits a .NET 8 Linux x64 RyuJIT OSR stack-copy bug.
+        var boxes = new RefFloatAabb[nq];
+        var tris = new RefTri3f[nq * 2];
         for (int qi = 0; qi < nq; qi++)
         {
             var q = qm.Quads[qi];
@@ -911,9 +924,9 @@ public sealed class NextGenFreeformTests(ITestOutputHelper output)
             var p3 = ToV3(qm.Vertices[q[3]]);
             tris[2 * qi] = ShrinkTri(p0, p1, p2, 0.99f);
             tris[2 * qi + 1] = ShrinkTri(p0, p2, p3, 0.99f);
-            boxes[qi] = (
-                Vector3.Min(Vector3.Min(p0, p1), Vector3.Min(p2, p3)),
-                Vector3.Max(Vector3.Max(p0, p1), Vector3.Max(p2, p3)));
+            var min = Vector3.Min(Vector3.Min(p0, p1), Vector3.Min(p2, p3));
+            var max = Vector3.Max(Vector3.Max(p0, p1), Vector3.Max(p2, p3));
+            boxes[qi] = new RefFloatAabb(min.X, min.Y, min.Z, max.X, max.Y, max.Z);
         }
 
         var hits = new List<(int, int)>();
@@ -923,9 +936,9 @@ public sealed class NextGenFreeformTests(ITestOutputHelper output)
             for (int j = i + 1; j < nq; j++)
             {
                 var bj = boxes[j];
-                if (bi.Max.X < bj.Min.X || bj.Max.X < bi.Min.X ||
-                    bi.Max.Y < bj.Min.Y || bj.Max.Y < bi.Min.Y ||
-                    bi.Max.Z < bj.Min.Z || bj.Max.Z < bi.Min.Z)
+                if (bi.MaxX < bj.MinX || bj.MaxX < bi.MinX ||
+                    bi.MaxY < bj.MinY || bj.MaxY < bi.MinY ||
+                    bi.MaxZ < bj.MinZ || bj.MaxZ < bi.MinZ)
                     continue;
                 if (SharesAnyVertex(qm.Quads[i], qm.Quads[j])) continue;
                 bool hit = false;
@@ -974,10 +987,10 @@ public sealed class NextGenFreeformTests(ITestOutputHelper output)
 
     private static Vector3 ToV3(Vec3 v) => new((float)v.X, (float)v.Y, (float)v.Z);
 
-    private static (Vector3 A, Vector3 B, Vector3 C) ShrinkTri(Vector3 a, Vector3 b, Vector3 c, float s)
+    private static RefTri3f ShrinkTri(Vector3 a, Vector3 b, Vector3 c, float s)
     {
         var cen = (a + b + c) * (1f / 3f);
-        return (cen + (a - cen) * s, cen + (b - cen) * s, cen + (c - cen) * s);
+        return new RefTri3f(cen + (a - cen) * s, cen + (b - cen) * s, cen + (c - cen) * s);
     }
 
     private static bool SegTriIntersectRef(Vector3 p0, Vector3 p1, Vector3 v0, Vector3 v1, Vector3 v2)

@@ -493,8 +493,8 @@ internal static class QuadMeshQuality
         int nq = qm.Quads.Length;
         if (nq < 2) return [];
         var boxes = new (Vec3 Min, Vec3 Max)[nq];
-        var fBoxes = new (Vector3 Min, Vector3 Max)[nq];
-        var tris = new (Vector3 A, Vector3 B, Vector3 C)[nq][];
+        var fBoxes = new SpatialQuadGrid.FloatAabb[nq];
+        var tris = new SpatialQuadGrid.Tri3f[nq][];
 
         for (int qi = 0; qi < nq; qi++)
         {
@@ -510,15 +510,15 @@ internal static class QuadMeshQuality
                 minB = Vector3.Min(minB, pv);
                 maxB = Vector3.Max(maxB, pv);
             }
-            fBoxes[qi] = (minB, maxB);
+            fBoxes[qi] = SpatialQuadGrid.FloatAabb.FromMinMax(minB, maxB);
             boxes[qi] = (new Vec3(minB.X, minB.Y, minB.Z), new Vec3(maxB.X, maxB.Y, maxB.Z));
-            var tl = new (Vector3, Vector3, Vector3)[gridSub * gridSub * 2];
+            var tl = new SpatialQuadGrid.Tri3f[gridSub * gridSub * 2];
             int idx = 0;
             for (int iu = 0; iu < gridSub; iu++)
             for (int iv = 0; iv < gridSub; iv++)
             {
-                tl[idx++] = (pts[iu, iv], pts[iu + 1, iv], pts[iu + 1, iv + 1]);
-                tl[idx++] = (pts[iu, iv], pts[iu + 1, iv + 1], pts[iu, iv + 1]);
+                tl[idx++] = new SpatialQuadGrid.Tri3f(pts[iu, iv], pts[iu + 1, iv], pts[iu + 1, iv + 1]);
+                tl[idx++] = new SpatialQuadGrid.Tri3f(pts[iu, iv], pts[iu + 1, iv + 1], pts[iu, iv + 1]);
             }
             tris[qi] = tl;
         }
@@ -529,11 +529,7 @@ internal static class QuadMeshQuality
 
         grid.ForEachOverlappingPair((lo, hi) =>
         {
-            var bi = fBoxes[lo];
-            var bj = fBoxes[hi];
-            if (bi.Max.X < bj.Min.X || bj.Max.X < bi.Min.X ||
-                bi.Max.Y < bj.Min.Y || bj.Max.Y < bi.Min.Y ||
-                bi.Max.Z < bj.Min.Z || bj.Max.Z < bi.Min.Z)
+            if (!SpatialQuadGrid.FloatAabb.Overlap(in fBoxes[lo], in fBoxes[hi]))
                 return;
 
             bool adj = SpatialQuadGrid.QuadsShareVertex(quads[lo], quads[hi]);
@@ -569,25 +565,25 @@ internal static class QuadMeshQuality
     }
 
     private static bool TriListsIntersect(
-        (Vector3 A, Vector3 B, Vector3 C)[] t1,
-        (Vector3 A, Vector3 B, Vector3 C)[] t2,
+        SpatialQuadGrid.Tri3f[] t1,
+        SpatialQuadGrid.Tri3f[] t2,
         float shrink)
     {
         for (int a = 0; a < t1.Length; a++)
         {
-            var (a0, a1, a2) = ShrinkTri(t1[a], shrink);
-            var amin = Vector3.Min(a0, Vector3.Min(a1, a2));
-            var amax = Vector3.Max(a0, Vector3.Max(a1, a2));
+            var ta = ShrinkTri(t1[a], shrink);
+            var amin = Vector3.Min(ta.A, Vector3.Min(ta.B, ta.C));
+            var amax = Vector3.Max(ta.A, Vector3.Max(ta.B, ta.C));
             for (int b = 0; b < t2.Length; b++)
             {
-                var (b0, b1, b2) = ShrinkTri(t2[b], shrink);
-                var bmin = Vector3.Min(b0, Vector3.Min(b1, b2));
-                var bmax = Vector3.Max(b0, Vector3.Max(b1, b2));
+                var tb = ShrinkTri(t2[b], shrink);
+                var bmin = Vector3.Min(tb.A, Vector3.Min(tb.B, tb.C));
+                var bmax = Vector3.Max(tb.A, Vector3.Max(tb.B, tb.C));
                 if (amax.X < bmin.X || bmax.X < amin.X ||
                     amax.Y < bmin.Y || bmax.Y < amin.Y ||
                     amax.Z < bmin.Z || bmax.Z < amin.Z)
                     continue;
-                if (TriTriIntersect(a0, a1, a2, b0, b1, b2))
+                if (TriTriIntersect(ta.A, ta.B, ta.C, tb.A, tb.B, tb.C))
                     return true;
             }
         }
@@ -596,10 +592,10 @@ internal static class QuadMeshQuality
 
     private static Vector3 ToV3(Vec3 v) => new((float)v.X, (float)v.Y, (float)v.Z);
 
-    private static (Vector3 A, Vector3 B, Vector3 C) ShrinkTri((Vector3 A, Vector3 B, Vector3 C) t, float s)
+    private static SpatialQuadGrid.Tri3f ShrinkTri(in SpatialQuadGrid.Tri3f t, float s)
     {
         var c = (t.A + t.B + t.C) * (1f / 3f);
-        return (c + (t.A - c) * s, c + (t.B - c) * s, c + (t.C - c) * s);
+        return new SpatialQuadGrid.Tri3f(c + (t.A - c) * s, c + (t.B - c) * s, c + (t.C - c) * s);
     }
 
     private static bool SegTriIntersect(Vector3 p0, Vector3 p1, Vector3 v0, Vector3 v1, Vector3 v2)
