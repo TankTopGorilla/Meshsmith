@@ -1,0 +1,151 @@
+name: Build & Verify Linux (linux-x64)
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux-x64:
+    name: Linux x64 (Headless CAD Suite)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Install native C++ build toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            file \
+            binutils
+
+      - name: Build native meshsmith-quadremesh (Instant Meshes headless CLI)
+        run: ./scripts/linux/build-quadremesh.sh
+
+      - name: Build self-contained assimp v4.1.0 (FBX-only, zero libminizip)
+        run: ./scripts/linux/build-assimp.sh
+
+      - name: Build headless .NET projects (Release)
+        run: |
+          set -euo pipefail
+          CREATED_REF_PLACEHOLDER=0
+          if [[ ! -f fixtures/reference_sample.step ]]; then
+            # fixtures/reference_sample.step is gitignored/optional in GoldenStepTests,
+            # but Meshsmith.Core.Tests.csproj unconditionally copies it on build.
+            touch fixtures/reference_sample.step
+            CREATED_REF_PLACEHOLDER=1
+          fi
+          dotnet build src/Meshsmith.Core/Meshsmith.Core.csproj -c Release
+          dotnet build src/Meshsmith.Cli/Meshsmith.Cli.csproj -c Release
+          dotnet build src/Meshsmith.Worker/Meshsmith.Worker.csproj -c Release
+          dotnet build tests/Meshsmith.Core.Tests/Meshsmith.Core.Tests.csproj -c Release
+          if [[ "${CREATED_REF_PLACEHOLDER}" -eq 1 ]]; then
+            rm -f fixtures/reference_sample.step \
+                  tests/Meshsmith.Core.Tests/bin/Release/net8.0/fixtures/reference_sample.step
+          fi
+
+      - name: Stage self-contained libassimp.so for Core tests
+        run: |
+          install -m 0755 native/assimp/linux-x64/libassimp.so \
+            tests/Meshsmith.Core.Tests/bin/Release/net8.0/libassimp.so
+
+      - name: Run Meshsmith.Core.Tests (Release)
+        run: |
+          dotnet test tests/Meshsmith.Core.Tests/Meshsmith.Core.Tests.csproj \
+            -c Release \
+            --no-build \
+            --verbosity normal
+
+      - name: Package unified linux-x64 bundle and tarball
+        run: ./scripts/linux/package.sh
+
+      - name: Audit packaged bundle (ELF, ldd, CLR metadata, zero System.Net/TxLib/minizip)
+        run: |
+          set -euo pipefail
+          BUNDLE="${PWD}/dist/Meshsmith-linux-x64"
+
+          echo "==> Checking ELF x86-64 and zero missing ldd deps across all .so and executables"
+          while IFS= read -r -d '' bin; do
+            info="$(file "${bin}")"
+            if [[ "${info}" != *"ELF 64-bit"* ]] || [[ "${info}" != *"x86-64"* ]]; then
+              echo "error: non-x86-64 ELF binary: ${bin} (${info})" >&2
+              exit 1
+            fi
+            ldd_out="$(ldd "${bin}")"
+            if grep -q "not found" <<<"${ldd_out}"; then
+              echo "error: missing shared library in ${bin}:" >&2
+              echo "${ldd_out}" >&2
+              exit 1
+            fi
+          done < <(find "${BUNDLE}" -type f \( -name '*.so' -o -name '*.so.*' -o -name 'Meshsmith.Cli' -o -name 'Meshsmith.Worker' -o -name 'meshsmith-quadremesh' \) -print0)
+
+          echo "==> Checking libassimp.so has zero libminizip dependency"
+          if readelf -d "${BUNDLE}/libassimp.so" | grep -qi "minizip"; then
+            echo "error: packaged libassimp.so still references libminizip" >&2
+            exit 1
+          fi
+
+          echo "==> Running CLR metadata & zero System.Net audit against packaged bundle"
+          MESHSMITH_LINUX_BUNDLE_DIR="${BUNDLE}" \
+            dotnet test tests/Meshsmith.Core.Tests/Meshsmith.Core.Tests.csproj \
+              -c Release \
+              --no-build \
+              --filter "FullyQualifiedName~LinuxPackagingTests"
+
+          echo "==> Verifying SHA-256 checksum"
+          (cd dist && sha256sum -c Meshsmith-linux-x64.tar.gz.sha256)
+
+      - name: Run live Linux CLI & Worker smoke tests
+        run: |
+          set -euo pipefail
+          CLI="./dist/Meshsmith-linux-x64/Meshsmith.Cli"
+          WORKER="./dist/Meshsmith-linux-x64/Meshsmith.Worker"
+          QUAD="./dist/Meshsmith-linux-x64/quadremesh/meshsmith-quadremesh"
+
+          "${CLI}" convert fixtures/cylinder_r20_h30.stl -o /tmp/smoke-cyl.step | tee /tmp/smoke-cyl.log
+          grep -q "valid=True" /tmp/smoke-cyl.log
+          grep -q "accepted=True" /tmp/smoke-cyl.log
+
+          "${CLI}" probe /tmp/smoke-cyl.step | tee /tmp/smoke-cyl-probe.log
+          grep -q "cylinder=1" /tmp/smoke-cyl-probe.log
+          grep -q "plane=2" /tmp/smoke-cyl-probe.log
+          grep -q "valid=True" /tmp/smoke-cyl-probe.log
+
+          "${CLI}" convert fixtures/cube_10.stl -o /tmp/smoke-cube.step
+          "${CLI}" convert fixtures/washer_r30_r10_h10.stl -o /tmp/smoke-washer.step
+          "${CLI}" convert fixtures/clamp_body0.stl -o /tmp/smoke-clamp.step
+          "${CLI}" convert fixtures/import/cube_10.glb -o /tmp/smoke-glb.step
+          "${CLI}" convert fixtures/import/cube_10.fbx -o /tmp/smoke-fbx.step
+
+          "${QUAD}" --help >/dev/null
+
+          set +e
+          "${WORKER}"
+          worker_rc=$?
+          set -e
+          if [[ "${worker_rc}" -ne 4 ]]; then
+            echo "error: expected Meshsmith.Worker exit code 4 on missing args, got ${worker_rc}" >&2
+            exit 1
+          fi
+
+      - name: Upload Linux x64 release archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Meshsmith-linux-x64
+          path: |
+            dist/Meshsmith-linux-x64.tar.gz
+            dist/Meshsmith-linux-x64.tar.gz.sha256
+          if-no-files-found: error
