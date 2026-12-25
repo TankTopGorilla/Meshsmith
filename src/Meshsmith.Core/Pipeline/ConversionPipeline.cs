@@ -181,8 +181,12 @@ public static class ConversionPipeline
                 : PrimitiveClassifier.Classify(mesh, new PrimitiveClassifier.Options(tol, 12, 3),
                                                cancellationToken);
         }
-        Mark("recognising");
         if (regions.Count == 0) throw new InvalidOperationException("no regions recognised");
+
+        // Globally align near-parallel/orthogonal directions and snap near-coplanar/coaxial
+        // primitives before B-Rep face construction (strictly monotone: every region stays <= tol).
+        (regions, _) = GlobalConstraintAligner.Align(mesh, regions, tol);
+        Mark("recognising");
         var recon = RecognitionStats.Compute(mesh, regions);
 
         // Moved up from the face-building block below: the RAG pass reads it. MeshTopology.Build is a

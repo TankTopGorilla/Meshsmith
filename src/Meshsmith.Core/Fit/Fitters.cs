@@ -46,6 +46,45 @@ public static class Fitters
     {
         if (pts.Count < 6) return null;
 
+        CylinderPrimitive? algebraic = TryFitCylinderAlgebraic(pts, normals, tol, diag);
+        if (algebraic is not null && algebraic.FitMax <= tol * 0.1)
+            return algebraic;
+
+        // Geometric 5-DOF tangent-plane GN polish or fallback when normal-based algebraic fit
+        // fails (e.g. partial arcs / skewed boundary normals) or leaves high residual.
+        var refined = NonlinearFitters.FitCylinder5Dof(pts, normals, tol, diag, algebraic, enforceTolerance: true);
+        if (refined is not null && NormalsConsistentWithCylinder(pts, normals, refined))
+        {
+            if (algebraic is null || refined.FitMax < algebraic.FitMax)
+                return refined;
+        }
+
+        return algebraic;
+    }
+
+    private static bool NormalsConsistentWithCylinder(
+        IReadOnlyList<Vec3> pts, IReadOnlyList<Vec3> normals, CylinderPrimitive cyl)
+    {
+        if (normals.Count != pts.Count || pts.Count == 0) return true;
+        double sumAxisDotSq = 0;
+        double sumRadialAlign = 0;
+        for (int i = 0; i < pts.Count; i++)
+        {
+            double da = Vec3.Dot(normals[i], cyl.Axis);
+            sumAxisDotSq += da * da;
+            sumRadialAlign += Math.Abs(Vec3.Dot(normals[i], cyl.NormalAt(pts[i])));
+        }
+        double axisRms = Math.Sqrt(sumAxisDotSq / pts.Count);
+        double meanRadial = sumRadialAlign / pts.Count;
+        // True cylinder (full, partial arc, or coarse) has normals perpendicular to axis (rms <= 3e-3)
+        // and aligned radially; rejects noisy 0.25*tol clouds and doubly-curved grooves masquerading as
+        // huge grazing cylinders.
+        return axisRms <= 3e-3 && meanRadial >= 0.98;
+    }
+
+    private static CylinderPrimitive? TryFitCylinderAlgebraic(
+        IReadOnlyList<Vec3> pts, IReadOnlyList<Vec3> normals, double tol, double diag)
+    {
         // 1) Axis: solve N.A = 0 (least squares, try all three fixed components).
         if (!TryNullDirection(normals, out var axis, out double axisResidual)) return null;
         if (axisResidual > 2e-3) return null;
@@ -104,7 +143,7 @@ public static class Fitters
         var q = new (double X, double Y)[pts.Count];
         for (int i = 0; i < pts.Count; i++)
             q[i] = (Vec3.Dot(pts[i], e1), Vec3.Dot(pts[i], e2));
-        if (!TryCircle(q, out double kcx, out double kcy, out double kRadius)) return cyl;
+        if (!NonlinearFitters.TryFitCircle2d(q, out double kcx, out double kcy, out double kRadius)) return cyl;
         if (kRadius < 1e-6 || kRadius > 10 * diag) return cyl;
 
         var kCentre = e1 * kcx + e2 * kcy;
@@ -128,6 +167,62 @@ public static class Fitters
     {
         if (pts.Count < 8) return null;
 
+        ConePrimitive? algebraic = TryFitConeAlgebraic(pts, normals, tol, diag);
+        if (algebraic is not null && algebraic.FitMax <= tol * 0.5)
+            return algebraic;
+
+        // Apex-free 6-DOF damped GN refinement/fallback: handles shallow draft cones,
+        // 1-strip chamfers, and conical barbs where apex linear solve blows up or normals skew.
+        var apexFree = NonlinearFitters.FitConeApexFree(
+            pts, normals, tol, diag,
+            enforceTolerance: true,
+            useOrthogonalForTolerance: false,
+            minHalfAngleRad: 1e-3);
+        var refined = apexFree?.ToConePrimitive(minHalfAngleRad: 1e-3);
+        if (refined is not null && NormalsConsistentWithCone(pts, normals, refined))
+        {
+            // Verify strict ConePrimitive.DistanceTo <= tol across all vertices.
+            double max = 0, sum = 0;
+            bool ok = true;
+            for (int i = 0; i < pts.Count; i++)
+            {
+                double err = refined.DistanceTo(pts[i]);
+                if (err > max) max = err;
+                sum += err;
+                if (max > tol) { ok = false; break; }
+            }
+            if (ok)
+            {
+                refined = refined with { FitMax = max, FitMean = sum / pts.Count };
+                if (algebraic is null || refined.FitMax < algebraic.FitMax)
+                    return refined;
+            }
+        }
+
+        return algebraic;
+    }
+
+    private static bool NormalsConsistentWithCone(
+        IReadOnlyList<Vec3> pts, IReadOnlyList<Vec3> normals, ConePrimitive cone)
+    {
+        if (normals.Count != pts.Count || pts.Count == 0) return true;
+        double sinPhi = Math.Sin(cone.HalfAngle);
+        double sumAxisDiffSq = 0;
+        double sumAlign = 0;
+        for (int i = 0; i < pts.Count; i++)
+        {
+            double diff = Math.Abs(Vec3.Dot(normals[i], cone.Axis)) - sinPhi;
+            sumAxisDiffSq += diff * diff;
+            sumAlign += Math.Abs(Vec3.Dot(normals[i], cone.NormalAt(pts[i])));
+        }
+        double axisRms = Math.Sqrt(sumAxisDiffSq / pts.Count);
+        double meanAlign = sumAlign / pts.Count;
+        return axisRms <= 0.012 && meanAlign >= 0.995;
+    }
+
+    private static ConePrimitive? TryFitConeAlgebraic(
+        IReadOnlyList<Vec3> pts, IReadOnlyList<Vec3> normals, double tol, double diag)
+    {
         // normals satisfy N.A = c  (c = -sin(halfAngle) for an outward normal)
         if (!TryOffsetDirection(normals, out var axis, out double c, out double rms)) return null;
         if (rms > 5e-3) return null;
@@ -152,6 +247,10 @@ public static class Fitters
         if (!Solve(m, new[] { b1, b2, b3 }, out var x)) return null;
         var apex = new Vec3(x[0], x[1], x[2]);
 
+        // Orient axis consistently into the cone (away from apex toward the sampled points).
+        var meanPt = Vec3.Mean(pts);
+        if (Vec3.Dot(meanPt - apex, axis) < 0) axis = -axis;
+
         double max = 0, sum = 0;
         foreach (var p in pts)
         {
@@ -162,7 +261,7 @@ public static class Fitters
             max = Math.Max(max, err); sum += err;
             if (max > tol) return null;
         }
-        if ((apex - Vec3.Mean(pts)).Length > 4 * diag) return null;
+        if ((apex - meanPt).Length > 4 * diag) return null;
 
         return new ConePrimitive
         {
@@ -184,7 +283,30 @@ public static class Fitters
     /// Kasa circle fit in the plane perpendicular to A gives the centre and R.
     /// </summary>
     public static TorusPrimitive? FitTorus(IReadOnlyList<Vec3> pts, IReadOnlyList<Vec3> normals,
-                                           double tol, double diag)
+                                           double tol, double diag) =>
+        FitTorus(pts, normals, tol, diag, allowPartial: false);
+
+    public static TorusPrimitive? FitTorus(IReadOnlyList<Vec3> pts, IReadOnlyList<Vec3> normals,
+                                           double tol, double diag, bool allowPartial)
+    {
+        // Whole-tube fast path (existing algebraic solver) + 7-DOF geometric polish.
+        TorusPrimitive? algebraic = TryFitTorusAlgebraic(pts, normals, tol, diag);
+        if (algebraic is not null && algebraic.FitMax <= tol * 0.1)
+            return algebraic;
+
+        var refined = NonlinearFitters.FitTorusNonlinear(
+            pts, normals, tol, diag, allowPartial, algebraic, enforceTolerance: true);
+        if (refined is not null)
+        {
+            if (algebraic is null || refined.FitMax < algebraic.FitMax)
+                return refined;
+        }
+
+        return algebraic;
+    }
+
+    private static TorusPrimitive? TryFitTorusAlgebraic(
+        IReadOnlyList<Vec3> pts, IReadOnlyList<Vec3> normals, double tol, double diag)
     {
         // A torus needs the whole tube: measured, a 48x24 torus patch never fills one (30 vertices is
         // the point where the Kasa circle below becomes determined, 16 is not).
@@ -213,7 +335,7 @@ public static class Fitters
         if (major < 1e-6 || major > 10 * diag) return null;
         // r >= R is a spindle/horn torus: its tube crosses the axis, so it is not the surface this
         // primitive describes. Measured: every (R=10, r>=9) and (R=0.9, r=1) body is refused here.
-        if (r >= major) return null;
+        if (r >= 0.88 * major) return null;
 
         var centre = e1 * cx + e2 * cy + axis * d;
 
@@ -236,50 +358,17 @@ public static class Fitters
     }
 
     /// <summary>
-    /// Sphere: algebraic least squares. |p - c|^2 = R^2 expands to x^2+y^2+z^2 = 2 c.p + (R^2 - |c|^2),
-    /// which is linear in (cx, cy, cz, k), so one 4x4 solve gives the centre and R.
+    /// Sphere: centroid-shifted Coope 4x4 algebraic start + Levenberg-Marquardt geometric polish.
     ///
     /// This fit has NO discriminating power of its own: two concentric circles are exactly a sphere
     /// (measured: a 2-ring cylinder -> residual 3.6e-15; a cone -> 7.1e-15), and so is a torus band.
-    /// Callers MUST apply the latitude guard (PrimitiveClassifier.FitRegion does); the residual test
-    /// below only rejects a body that is not co-radial at all.
+    /// Callers MUST apply the orientation-independent latitude guard (PrimitiveClassifier.FitRegion does);
+    /// the residual test below only rejects a body that is not co-radial at all.
     /// </summary>
     public static SpherePrimitive? FitSphere(IReadOnlyList<Vec3> pts, double tol, double diag)
     {
         if (pts.Count < 8) return null;
-
-        double a11 = 0, a12 = 0, a13 = 0, a14 = 0, a22 = 0, a23 = 0, a24 = 0, a33 = 0, a34 = 0, a44 = 0;
-        double b1 = 0, b2 = 0, b3 = 0, b4 = 0;
-        foreach (var p in pts)
-        {
-            double r0 = 2 * p.X, r1 = 2 * p.Y, r2 = 2 * p.Z, r3 = 1;
-            double rhs = p.X * p.X + p.Y * p.Y + p.Z * p.Z;
-            a11 += r0 * r0; a12 += r0 * r1; a13 += r0 * r2; a14 += r0 * r3;
-            a22 += r1 * r1; a23 += r1 * r2; a24 += r1 * r3;
-            a33 += r2 * r2; a34 += r2 * r3;
-            a44 += r3 * r3;
-            b1 += r0 * rhs; b2 += r1 * rhs; b3 += r2 * rhs; b4 += r3 * rhs;
-        }
-        double[,] m = { { a11, a12, a13, a14 }, { a12, a22, a23, a24 }, { a13, a23, a33, a34 }, { a14, a24, a34, a44 } };
-        if (!Solve(m, new[] { b1, b2, b3, b4 }, out var x)) return null;
-
-        var centre = new Vec3(x[0], x[1], x[2]);
-        double radiusSq = x[3] + Vec3.Dot(centre, centre);
-        if (radiusSq <= 0) return null;
-        double radius = Math.Sqrt(radiusSq);
-        if (radius < 1e-6 || radius > 10 * diag) return null;
-
-        double max = 0, sum = 0;
-        foreach (var p in pts)
-        {
-            double err = Math.Abs((p - centre).Length - radius);
-            max = Math.Max(max, err); sum += err;
-            if (max > tol) return null;
-        }
-        return new SpherePrimitive
-        {
-            Center = centre, Radius = radius, FitMax = max, FitMean = sum / pts.Count
-        };
+        return NonlinearFitters.FitSphereLm(pts, tol, diag, enforceTolerance: true);
     }
 
     /// <summary>

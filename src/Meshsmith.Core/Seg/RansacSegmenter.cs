@@ -176,7 +176,7 @@ public static class RansacSegmenter
             // The same tail the classifier uses, so both segmenters produce one shape of region: a
             // coplanar merge for the crumb planes, then one connected patch per face.
             var merged = PrimitiveClassifier.MergeSameSurface(_mesh, _regions, _o.Tolerance);
-            return PrimitiveClassifier.SplitByConnectivity(_mesh, _topo, merged);
+            return PrimitiveClassifier.SplitByConnectivity(_mesh, _topo, merged, _o.Tolerance);
         }
 
         // ---- Tier 1: today's loop, unchanged --------------------------------------------------

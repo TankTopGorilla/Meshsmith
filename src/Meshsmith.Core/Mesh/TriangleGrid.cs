@@ -4,91 +4,220 @@ namespace Meshsmith.Core.Mesh;
 
 public sealed class TriangleGrid
 {
-    private MeshData _mesh;
-    private (Vec3 Min, Vec3 Max) _bounds;
-    private double _cell;
-    private int _nx, _ny, _nz;
-    private List<int>?[] _cells;
+    private readonly MeshData _mesh;
+    private readonly (Vec3 Min, Vec3 Max) _bounds;
+    private readonly double _cell;
+    private readonly int _nx, _ny, _nz;
+    private readonly List<int>?[] _cells;
 
-    public TriangleGrid(MeshData mesh) => Build(mesh);
-
-    /// <summary>The same acceleration structure restricted to one region's triangles, so
-    /// "distance to this region" is a real question instead of a probe of the whole part.</summary>
-    public TriangleGrid(MeshData mesh, IReadOnlyList<int> triangles)
+    public TriangleGrid(MeshData mesh)
+        : this(mesh, BuildState(mesh))
     {
-        var subset = new MeshData
-        {
-            Vertices = mesh.Vertices,
-            Indices = triangles.SelectMany(t => new[] { mesh.Indices[t * 3], mesh.Indices[t * 3 + 1], mesh.Indices[t * 3 + 2] })
-                               .ToArray()
-        };
-        Build(subset);
     }
 
-    /// <summary>
-    /// The grid construction itself, shared by both constructors. The fields are not `readonly` for
-    /// exactly this reason: C# forbids assigning a readonly field from an instance method (CS0191),
-    /// even one only reachable from a constructor. Nothing outside a constructor ever calls this.
-    /// </summary>
-    private void Build(MeshData mesh)
+    /// <summary>The same acceleration structure restricted to one region's triangles, so
+    /// "distance to this region" is a real question instead of a probe of the whole part.
+    /// Bounds are computed strictly from the subset triangles, not the full mesh.</summary>
+    public TriangleGrid(MeshData mesh, IReadOnlyList<int> triangles)
+        : this(BuildSubsetMesh(mesh, triangles))
+    {
+    }
+
+    private TriangleGrid(MeshData mesh, GridState state)
     {
         _mesh = mesh;
-        _bounds = mesh.Bounds();
-        var size = _bounds.Max - _bounds.Min;
+        _bounds = state.Bounds;
+        _cell = state.Cell;
+        _nx = state.Nx;
+        _ny = state.Ny;
+        _nz = state.Nz;
+        _cells = state.Cells;
+    }
+
+    /// <summary>Tight bounding box of the indexed triangles stored in this grid.</summary>
+    public (Vec3 Min, Vec3 Max) Bounds => _bounds;
+
+    /// <summary>Cell edge size used by this grid.</summary>
+    public double CellSize => _cell;
+
+    private readonly record struct GridState(
+        (Vec3 Min, Vec3 Max) Bounds,
+        double Cell,
+        int Nx,
+        int Ny,
+        int Nz,
+        List<int>?[] Cells);
+
+    private static MeshData BuildSubsetMesh(MeshData mesh, IReadOnlyList<int> triangles)
+    {
+        var indices = new int[triangles.Count * 3];
+        for (int i = 0; i < triangles.Count; i++)
+        {
+            int src = triangles[i] * 3;
+            int dst = i * 3;
+            indices[dst] = mesh.Indices[src];
+            indices[dst + 1] = mesh.Indices[src + 1];
+            indices[dst + 2] = mesh.Indices[src + 2];
+        }
+        return new MeshData { Vertices = mesh.Vertices, Indices = indices };
+    }
+
+    private static (Vec3 Min, Vec3 Max) ComputeIndexedTriangleBounds(MeshData mesh)
+    {
+        if (mesh.Indices.Length == 0) return (Vec3.Zero, Vec3.Zero);
+
+        double minX = double.MaxValue, minY = double.MaxValue, minZ = double.MaxValue;
+        double maxX = double.MinValue, maxY = double.MinValue, maxZ = double.MinValue;
+        var verts = mesh.Vertices;
+        var indices = mesh.Indices;
+        for (int i = 0; i < indices.Length; i++)
+        {
+            var v = verts[indices[i]];
+            if (v.X < minX) minX = v.X;
+            if (v.Y < minY) minY = v.Y;
+            if (v.Z < minZ) minZ = v.Z;
+            if (v.X > maxX) maxX = v.X;
+            if (v.Y > maxY) maxY = v.Y;
+            if (v.Z > maxZ) maxZ = v.Z;
+        }
+        return (new Vec3(minX, minY, minZ), new Vec3(maxX, maxY, maxZ));
+    }
+
+    private static GridState BuildState(MeshData mesh)
+    {
+        var bounds = ComputeIndexedTriangleBounds(mesh);
+        var size = bounds.Max - bounds.Min;
         double maxDim = Math.Max(size.X, Math.Max(size.Y, size.Z));
-        _cell = Math.Max(maxDim / 32.0, 1e-9);
-        _nx = Math.Max(1, (int)Math.Ceiling(size.X / _cell));
-        _ny = Math.Max(1, (int)Math.Ceiling(size.Y / _cell));
-        _nz = Math.Max(1, (int)Math.Ceiling(size.Z / _cell));
-        _cells = new List<int>?[_nx * _ny * _nz];
+        double cell = Math.Max(maxDim / 32.0, 1e-9);
+        int nx = Math.Max(1, (int)Math.Ceiling(size.X / cell));
+        int ny = Math.Max(1, (int)Math.Ceiling(size.Y / cell));
+        int nz = Math.Max(1, (int)Math.Ceiling(size.Z / cell));
+        var cells = new List<int>?[nx * ny * nz];
 
         for (int t = 0; t < mesh.TriangleCount; t++)
         {
             var (a, b, c) = mesh.Tri(t);
             var lo = Min(Min(a, b), c);
             var hi = Max(Max(a, b), c);
-            var i0 = Index(lo); var i1 = Index(hi);
+            var i0 = IndexOf(lo, bounds.Min, cell, nx, ny, nz);
+            var i1 = IndexOf(hi, bounds.Min, cell, nx, ny, nz);
             for (int z = i0.z; z <= i1.z; z++)
             for (int y = i0.y; y <= i1.y; y++)
             for (int x = i0.x; x <= i1.x; x++)
             {
-                int k = (z * _ny + y) * _nx + x;
-                (_cells[k] ??= new List<int>()).Add(t);
+                int k = (z * ny + y) * nx + x;
+                (cells[k] ??= new List<int>()).Add(t);
             }
         }
+
+        return new GridState(bounds, cell, nx, ny, nz, cells);
     }
 
     public double DistanceToSurface(Vec3 p)
     {
+        if (_mesh.TriangleCount == 0) return double.MaxValue;
+
         double best = double.MaxValue;
         var start = Index(p);
-        int maxRing = Math.Max(_nx, Math.Max(_ny, _nz));
+        int maxRing = Math.Max(
+            Math.Max(start.x, _nx - 1 - start.x),
+            Math.Max(Math.Max(start.y, _ny - 1 - start.y),
+                     Math.Max(start.z, _nz - 1 - start.z)));
 
-        for (int ring = 0; ring <= maxRing; ring++)
+        void ScanCell(int x, int y, int z)
         {
-            for (int z = start.z - ring; z <= start.z + ring; z++)
-            for (int y = start.y - ring; y <= start.y + ring; y++)
-            for (int x = start.x - ring; x <= start.x + ring; x++)
+            var cell = _cells[(z * _ny + y) * _nx + x];
+            if (cell is null) return;
+            for (int i = 0; i < cell.Count; i++)
             {
-                if (x < 0 || y < 0 || z < 0 || x >= _nx || y >= _ny || z >= _nz) continue;
-                var cell = _cells[(z * _ny + y) * _nx + x];
-                if (cell == null) continue;
-                foreach (var t in cell)
+                var (a, b, c) = _mesh.Tri(cell[i]);
+                double d = PointTriangleDistance(p, a, b, c);
+                if (d < best) best = d;
+            }
+        }
+
+        // Ring 0: the starting cell itself.
+        ScanCell(start.x, start.y, start.z);
+        if (best == 0.0) return 0.0;
+
+        // Expanding hollow Chebyshev shells: visit only cells with
+        // |dx| == ring || |dy| == ring || |dz| == ring (O(ring^2) per ring, O(ring^3) total).
+        for (int ring = 1; ring <= maxRing; ring++)
+        {
+            int x0 = Math.Max(0, start.x - ring);
+            int x1 = Math.Min(_nx - 1, start.x + ring);
+            int y0 = Math.Max(0, start.y - ring);
+            int y1 = Math.Min(_ny - 1, start.y + ring);
+            int z0 = Math.Max(0, start.z - ring);
+            int z1 = Math.Min(_nz - 1, start.z + ring);
+
+            bool hasZLo = start.z - ring >= 0;
+            bool hasZHi = start.z + ring < _nz;
+            bool hasYLo = start.y - ring >= 0;
+            bool hasYHi = start.y + ring < _ny;
+            bool hasXLo = start.x - ring >= 0;
+            bool hasXHi = start.x + ring < _nx;
+
+            if (!hasZLo && !hasZHi && !hasYLo && !hasYHi && !hasXLo && !hasXHi)
+                break;
+
+            // Z-faces (full x, y slab on z = z0 and z = z1)
+            if (hasZLo)
+                for (int y = y0; y <= y1; y++)
+                    for (int x = x0; x <= x1; x++)
+                        ScanCell(x, y, z0);
+
+            if (hasZHi && z1 != z0)
+                for (int y = y0; y <= y1; y++)
+                    for (int x = x0; x <= x1; x++)
+                        ScanCell(x, y, z1);
+
+            int zInner0 = hasZLo ? z0 + 1 : z0;
+            int zInner1 = hasZHi ? z1 - 1 : z1;
+
+            // Y-faces (excluding already-scanned Z-faces)
+            if (zInner0 <= zInner1)
+            {
+                if (hasYLo)
+                    for (int z = zInner0; z <= zInner1; z++)
+                        for (int x = x0; x <= x1; x++)
+                            ScanCell(x, y0, z);
+
+                if (hasYHi && y1 != y0)
+                    for (int z = zInner0; z <= zInner1; z++)
+                        for (int x = x0; x <= x1; x++)
+                            ScanCell(x, y1, z);
+
+                int yInner0 = hasYLo ? y0 + 1 : y0;
+                int yInner1 = hasYHi ? y1 - 1 : y1;
+
+                // X-faces (excluding already-scanned Z-faces and Y-faces)
+                if (yInner0 <= yInner1)
                 {
-                    var (a, b, c) = _mesh.Tri(t);
-                    best = Math.Min(best, PointTriangleDistance(p, a, b, c));
+                    if (hasXLo)
+                        for (int z = zInner0; z <= zInner1; z++)
+                            for (int y = yInner0; y <= yInner1; y++)
+                                ScanCell(x0, y, z);
+
+                    if (hasXHi && x1 != x0)
+                        for (int z = zInner0; z <= zInner1; z++)
+                            for (int y = yInner0; y <= yInner1; y++)
+                                ScanCell(x1, y, z);
                 }
             }
-            // a found distance is only valid if no unvisited ring could be closer
-            if (best < ring * _cell) return best;
+
+            // No unvisited cell in ring + 1 or beyond can be closer than ring * _cell.
+            if (best <= ring * _cell) return best;
         }
         return best;
     }
 
-    private (int x, int y, int z) Index(Vec3 p)
+    private (int x, int y, int z) Index(Vec3 p) => IndexOf(p, _bounds.Min, _cell, _nx, _ny, _nz);
+
+    private static (int x, int y, int z) IndexOf(Vec3 p, Vec3 min, double cell, int nx, int ny, int nz)
     {
-        var d = p - _bounds.Min;
-        return (Clamp((int)(d.X / _cell), _nx), Clamp((int)(d.Y / _cell), _ny), Clamp((int)(d.Z / _cell), _nz));
+        var d = p - min;
+        return (Clamp((int)(d.X / cell), nx), Clamp((int)(d.Y / cell), ny), Clamp((int)(d.Z / cell), nz));
     }
 
     private static int Clamp(int v, int n) => Math.Clamp(v, 0, n - 1);
