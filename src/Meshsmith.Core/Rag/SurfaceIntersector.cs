@@ -1,6 +1,8 @@
 using Meshsmith.Core.Brep;
 using Meshsmith.Core.Fit;
-using Occt;
+using OCC.Core.Geom;
+using OCC.Core.GeomAPI;
+using OCC.Core.gp;
 
 namespace Meshsmith.Core.Rag;
 
@@ -44,17 +46,17 @@ public static class SurfaceIntersector
         if (SameSurface(a, b)) return new List<IntersectionPiece>();
 
         var intss = new GeomAPI_IntSS(sa, sb, Tolerance);
-        if (!intss.IsDone || intss.NbLines == 0) return new List<IntersectionPiece>();
+        if (!intss.IsDone() || intss.NbLines() == 0) return new List<IntersectionPiece>();
 
-        var pieces = new List<IntersectionPiece>(intss.NbLines);
-        for (int i = 1; i <= intss.NbLines; i++)          // 1-based
+        var pieces = new List<IntersectionPiece>(intss.NbLines());
+        for (int i = 1; i <= intss.NbLines(); i++)          // 1-based
         {
             Geom_Curve? curve;
             try { curve = intss.Line(i); }
             catch (Exception) { continue; }                // a degenerate piece is skippable, a crash is not
 
             if (curve is null) continue;
-            double t0 = curve.FirstParameter, t1 = curve.LastParameter;
+            double t0 = curve.FirstParameter(), t1 = curve.LastParameter();
             if (!(t1 > t0)) continue;
 
             var piece = new IntersectionPiece(curve, t0, t1, SafeIsClosed(curve, t0, t1));
@@ -80,7 +82,7 @@ public static class SurfaceIntersector
         {
             var p0 = c.Value(t0);
             var p1 = c.Value(t1);
-            double dx = p0.X - p1.X, dy = p0.Y - p1.Y, dz = p0.Z - p1.Z;
+            double dx = p0.X() - p1.X(), dy = p0.Y() - p1.Y(), dz = p0.Z() - p1.Z();
             return dx * dx + dy * dy + dz * dz <= ClosedDistance * ClosedDistance;
         }
         catch (Exception) { return false; }                // an unevaluable curve is not closed
@@ -143,7 +145,7 @@ public static class SurfaceIntersector
                 double tb = b.T0 + (b.T1 - b.T0) * j / DedupeDense;
                 gp_Pnt pb;
                 try { pb = b.Curve.Value(tb); } catch (Exception) { return false; }
-                double dx = pa.X - pb.X, dy = pa.Y - pb.Y, dz = pa.Z - pb.Z;
+                double dx = pa.X() - pb.X(), dy = pa.Y() - pb.Y(), dz = pa.Z() - pb.Z();
                 if (dx * dx + dy * dy + dz * dz <= DedupeDistance * DedupeDistance) { hit = true; break; }
             }
             if (!hit) return false;

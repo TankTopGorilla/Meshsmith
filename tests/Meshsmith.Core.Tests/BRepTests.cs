@@ -4,7 +4,12 @@ using Meshsmith.Core.Geometry;
 using Meshsmith.Core.Mesh;
 using Meshsmith.Core.Pipeline;
 using Meshsmith.Core.Seg;
-using Occt;
+using OCC.Core.BRepPrimAPI;
+using OCC.Core.Geom;
+using OCC.Core.TopAbs;
+using OCC.Core.TopExp;
+using OCC.Core.TopoDS;
+using OCC.Core.gp;
 using Xunit;
 
 namespace Meshsmith.Core.Tests;
@@ -43,18 +48,16 @@ public class BRepTests
         var face = Assert.Single(FaceBuilder.Build(surface, plane, new[] { loop }, uvTol: 1e-6,
                                      samplePoint: new Vec3(5, 5, 0), sampleNormal: new Vec3(0, 0, 1)));
 
-        // NOTE: the Occt.NET wrapper's BRepGProp.SurfaceProperties returns the PERIMETER
-        // (it binds to LinearProperties), so area must be read from TopoDS_Shape.Area.
-        Assert.Equal(100.0, face.Area, 6);
+        Assert.Equal(100.0, face.Area(), 6);
     }
 
     [Fact]
     public void Sews_box_faces_into_one_valid_solid()
     {
-        var box = new BRepPrimAPI_MakeBox(10, 10, 10).Solid;
+        var box = new BRepPrimAPI_MakeBox(10, 10, 10).Solid();
         var faces = new List<TopoDS_Face>();
         var ex = new TopExp_Explorer(box, TopAbs_ShapeEnum.TopAbs_FACE);
-        while (ex.More) { faces.Add((TopoDS_Face)ex.Current); ex.Next(); }
+        while (ex.More()) { faces.Add(TopoDS.Face(ex.Current())); ex.Next(); }
 
         var result = SolidBuilder.Sew(faces, 1e-6);
         Assert.Equal(1, result.Shells);

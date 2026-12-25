@@ -2,7 +2,8 @@ using Meshsmith.Core.Brep;
 using Meshsmith.Core.Fit;
 using Meshsmith.Core.Geometry;
 using Meshsmith.Core.Mesh;
-using Occt;
+using OCC.Core.Geom;
+using OCC.Core.TopoDS;
 
 namespace Meshsmith.Core.Rag;
 
@@ -89,7 +90,7 @@ public static class RagFaceAssembler
 
         var sampleTri = region.Triangles.OrderByDescending(mesh.Area).First();
         var uvTol = UvProjector.UvTolerance(region.Primitive, tol, MeanRadius(mesh, region));
-        bool split = surface.IsUPeriodic && loops.Any(l => SpansFullPeriod(l, surface));
+        bool split = surface.IsUPeriodic() && loops.Any(l => SpansFullPeriod(l, surface));
 
         try
         {
@@ -180,10 +181,10 @@ public static class RagFaceAssembler
         // their ends meet only across the seam, which no end-to-end walk can see. FaceBuilder's own
         // recipe for that shape is BuildPeriodicBand, and that method trims from the uv BOX (uMin,
         // +1 UPeriod, vMin, vMax) rather than from the wire - so the box is the loop it needs.
-        if (loops.Count == 0 && surface.IsUPeriodic && segments.Count > 0)
+        if (loops.Count == 0 && surface.IsUPeriodic() && segments.Count > 0)
         {
             double span = segments.Max(s => s.Max(p => p.U)) - segments.Min(s => s.Min(p => p.U));
-            if (span >= 0.75 * surface.UPeriod) loops.Add(BandBox(segments, surface.UPeriod));
+            if (span >= 0.75 * surface.UPeriod()) loops.Add(BandBox(segments, surface.UPeriod()));
         }
 
         return (loops, used);
@@ -201,7 +202,7 @@ public static class RagFaceAssembler
     }
 
     private static bool SpansFullPeriod((double U, double V)[] loop, Geom_Surface surface) =>
-        loop.Max(p => p.U) - loop.Min(p => p.U) >= 0.75 * surface.UPeriod;
+        loop.Max(p => p.U) - loop.Min(p => p.U) >= 0.75 * surface.UPeriod();
 
     /// <summary>
     /// <see cref="UvProjector.Project"/> closes the polyline it is handed by appending a point,

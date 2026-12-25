@@ -2,9 +2,17 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Media3D;
 using Meshsmith.App.Services;
+using Meshsmith.Core.Brep;
 using Meshsmith.Core.Import;
 using Meshsmith.Core.Report;
-using Occt;
+using OCC.Core.BRep;
+using OCC.Core.BRepAdaptor;
+using OCC.Core.GeomAbs;
+using OCC.Core.STEPControl;
+using OCC.Core.TopAbs;
+using OCC.Core.TopExp;
+using OCC.Core.TopLoc;
+using OCC.Core.TopoDS;
 
 namespace Meshsmith.App;
 
@@ -103,32 +111,36 @@ public static class MeshPreview
 
         double diag = EstimateDiagonal(shape);
         double deflection = Math.Clamp(diag > 1e-6 ? diag * 0.001 : 0.2, 0.02, 1.5);
-        _ = new BRepMesh_IncrementalMesh(shape, deflection, false, 0.35);
+        OcctCompat.MeshShape(shape, deflection, isRelative: false, angularDeflection: 0.35);
         var group = new Model3DGroup();
 
         var explorer = new TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_FACE);
-        while (explorer.More)
+        while (explorer.More())
         {
-            var face = (TopoDS_Face)explorer.Current;
-            var triangulation = BRep_Tool.Triangulation(face, out var loc);
-            if (triangulation != null && triangulation.NbNodes > 0 && triangulation.NbTriangles > 0)
+            var face = TopoDS.Face(explorer.Current());
+            var loc = new TopLoc_Location();
+            var triangulation = BRep_Tool.Triangulation(face, loc);
+            if (triangulation != null && triangulation.NbNodes() > 0 && triangulation.NbTriangles() > 0)
             {
-                var trsf = loc.Transformation;
-                bool reversed = face.Orientation == TopAbs_Orientation.TopAbs_REVERSED;
-                var positions = new float[triangulation.NbNodes * 3];
-                for (int i = 1; i <= triangulation.NbNodes; i++)
+                var trsf = loc.Transformation();
+                bool reversed = face.Orientation() == TopAbs_Orientation.TopAbs_REVERSED;
+                int nbNodes = triangulation.NbNodes();
+                var positions = new float[nbNodes * 3];
+                for (int i = 1; i <= nbNodes; i++)
                 {
                     var point = triangulation.Node(i).Transformed(trsf);
                     int o = (i - 1) * 3;
-                    positions[o] = (float)point.X;
-                    positions[o + 1] = (float)point.Y;
-                    positions[o + 2] = (float)point.Z;
+                    positions[o] = (float)point.X();
+                    positions[o + 1] = (float)point.Y();
+                    positions[o + 2] = (float)point.Z();
                 }
-                var indices = new int[triangulation.NbTriangles * 3];
-                for (int i = 1; i <= triangulation.NbTriangles; i++)
+                int nbTriangles = triangulation.NbTriangles();
+                var indices = new int[nbTriangles * 3];
+                for (int i = 1; i <= nbTriangles; i++)
                 {
                     var triangle = triangulation.Triangle(i);
-                    triangle.Get(out int i1, out int i2, out int i3);
+                    int i1 = 0, i2 = 0, i3 = 0;
+                    triangle.Get(ref i1, ref i2, ref i3);
                     int o = (i - 1) * 3;
                     if (reversed)
                     {
@@ -145,7 +157,7 @@ public static class MeshPreview
                 }
                 var geometry = BuildGeometry(positions, indices);
 
-                var kind = new BRepAdaptor_Surface(face).Type;
+                var kind = new BRepAdaptor_Surface(face).GetType();
                 var colour = kind switch
                 {
                     GeomAbs_SurfaceType.GeomAbs_Plane => Plane,
@@ -179,12 +191,13 @@ public static class MeshPreview
         bool any = false;
 
         var vex = new TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_VERTEX);
-        while (vex.More)
+        while (vex.More())
         {
-            var p = BRep_Tool.Pnt((TopoDS_Vertex)vex.Current);
-            if (p.X < minX) minX = p.X; if (p.X > maxX) maxX = p.X;
-            if (p.Y < minY) minY = p.Y; if (p.Y > maxY) maxY = p.Y;
-            if (p.Z < minZ) minZ = p.Z; if (p.Z > maxZ) maxZ = p.Z;
+            var p = BRep_Tool.Pnt(TopoDS.Vertex(vex.Current()));
+            double x = p.X(), y = p.Y(), z = p.Z();
+            if (x < minX) minX = x; if (x > maxX) maxX = x;
+            if (y < minY) minY = y; if (y > maxY) maxY = y;
+            if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
             any = true;
             vex.Next();
         }

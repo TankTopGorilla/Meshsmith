@@ -1,7 +1,6 @@
 using Meshsmith.Core.Brep;
 using Meshsmith.Core.Fit;
 using Meshsmith.Core.Geometry;
-using Occt;
 using Xunit;
 
 namespace Meshsmith.Core.Tests;
@@ -32,7 +31,7 @@ public class FaceBuilderArcTests
                                       sampleNormal: new Vec3(1, 0, 0));
 
         var face = Assert.Single(faces);
-        Assert.True(face.Area > 0);
+        Assert.True(face.Area() > 0);
     }
 
     /// <summary>Closed uv loop: two straight sides at v=0 and v=height, two half-ellipse ends about

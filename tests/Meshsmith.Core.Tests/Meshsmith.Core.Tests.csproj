@@ -9,7 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Occt.NET" Version="7.9.0" />
+    <PackageReference Include="NetOcc" Version="8.0.1.1" />
     <ProjectReference Include="../../src/Meshsmith.Core/Meshsmith.Core.csproj" />
   </ItemGroup>
 

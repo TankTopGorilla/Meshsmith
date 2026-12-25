@@ -1,6 +1,7 @@
 using System.Globalization;
 using Meshsmith.Core.Rag;
-using Occt;
+using OCC.Core.Geom;
+using OCC.Core.gp;
 using Xunit;
 
 namespace Meshsmith.Core.Tests;

@@ -1,6 +1,17 @@
 using Meshsmith.Core.Fit;
 using Meshsmith.Core.Geometry;
-using Occt;
+using OCC.Core.BRep;
+using OCC.Core.BRepBuilderAPI;
+using OCC.Core.BRepCheck;
+using OCC.Core.BRepLib;
+using OCC.Core.BRepTools;
+using OCC.Core.Geom;
+using OCC.Core.Geom2d;
+using OCC.Core.GeomAPI;
+using OCC.Core.TopAbs;
+using OCC.Core.TopLoc;
+using OCC.Core.TopoDS;
+using OCC.Core.gp;
 
 namespace Meshsmith.Core.Brep;
 
@@ -15,7 +26,7 @@ public static class FaceBuilder
 
         // A face that wraps a full revolution (cylinder/cone band) is split into half-period
         // patches: a single natural-bounds patch has an unpaired seam edge and will not sew.
-        if (surface.IsUPeriodic && uvLoops.Any(l => SpansFullPeriod(l, surface)))
+        if (surface.IsUPeriodic() && uvLoops.Any(l => SpansFullPeriod(l, surface)))
             return BuildPeriodicBand(prim, uvLoops, samplePoint, sampleNormal);
 
         var wires = new List<TopoDS_Wire>(uvLoops.Count);
@@ -42,8 +53,8 @@ public static class FaceBuilder
         if (holes.Count == 0)
         {
             var maker0 = new BRepBuilderAPI_MakeFace(surface, outer);
-            if (!maker0.IsDone) throw new InvalidOperationException($"face build failed: {maker0.Error}");
-            face = maker0.Face;
+            if (!maker0.IsDone()) throw new InvalidOperationException($"face build failed: {maker0.Error()}");
+            face = maker0.Face();
         }
         else
         {
@@ -54,13 +65,13 @@ public static class FaceBuilder
             foreach (var flip in new[] { false, true })
             {
                 var maker = new BRepBuilderAPI_MakeFace(surface, outer);
-                foreach (var h in holes) maker.Add(flip ? (TopoDS_Wire)h.Reversed : h);
-                if (!maker.IsDone) continue;
-                var candidate = maker.Face;
+                foreach (var h in holes) maker.Add(flip ? TopoDS.Wire(h.Reversed()) : h);
+                if (!maker.IsDone()) continue;
+                var candidate = maker.Face();
                 bool valid = new BRepCheck_Analyzer(candidate).IsValid();
                 if (face is null
                     || (valid && !bestValid)
-                    || (valid == bestValid && candidate.Area < face.Area))
+                    || (valid == bestValid && candidate.Area() < face.Area()))
                 {
                     face = candidate;
                     bestValid = valid;
@@ -79,15 +90,16 @@ public static class FaceBuilder
     private static Vec3 SurfaceNormal(Geom_Surface surface, Primitive prim, Vec3 p)
     {
         var proj = new GeomAPI_ProjectPointOnSurf(p.ToPnt(), surface);
-        if (!proj.IsDone || proj.NbPoints < 1) return prim.NormalAt(p);
-        proj.Parameters(1, out double u, out double v);
+        if (!proj.IsDone() || proj.NbPoints() < 1) return prim.NormalAt(p);
+        double u = 0, v = 0;
+        proj.Parameters(1, ref u, ref v);
         return prim.NormalAt(Vec3.From(surface.Value(u, v)));
     }
 
     private static bool SpansFullPeriod((double U, double V)[] loop, Geom_Surface surface)
     {
         double min = loop.Min(p => p.U), max = loop.Max(p => p.U);
-        return (max - min) >= 0.75 * surface.UPeriod;
+        return (max - min) >= 0.75 * surface.UPeriod();
     }
 
     private static List<TopoDS_Face> BuildPeriodicBand(Primitive prim, IReadOnlyList<(double U, double V)[]> loops,
@@ -95,9 +107,10 @@ public static class FaceBuilder
     {
         // All loops of a band must share ONE period window; each loop is unwrapped from its
         // own arbitrary projection angle, so taking a global min/max would span several periods.
-        var spanLoop = loops.First(l => SpansFullPeriod(l, SurfaceFactory.Create(prim)));
+        var sharedSurface = SurfaceFactory.Create(prim);   // one handle: UnifySameDomain needs IsSame
+        var spanLoop = loops.First(l => SpansFullPeriod(l, sharedSurface));
         double uMin = spanLoop.Min(p => p.U);
-        double uMax = uMin + SurfaceFactory.Create(prim).UPeriod;
+        double uMax = uMin + sharedSurface.UPeriod();
         double vMin = loops.Min(l => l.Min(p => p.V));
         double vMax = loops.Max(l => l.Max(p => p.V));
 
@@ -105,7 +118,6 @@ public static class FaceBuilder
         // neighbouring patch (a full 2*PI patch leaves its seam edge unpaired).
         int pieces = Math.Max(1, (int)Math.Ceiling((uMax - uMin) / Math.PI));
         double step = (uMax - uMin) / pieces;
-        var sharedSurface = SurfaceFactory.Create(prim);   // one handle: UnifySameDomain needs IsSame
 
         var result = new List<TopoDS_Face>(pieces);
         for (int i = 0; i < pieces; i++)
@@ -116,8 +128,8 @@ public static class FaceBuilder
             var maker = new BRepBuilderAPI_MakeFace();
             maker.Init(sharedSurface, u0, u1, Math.Min(vMin, vMax), Math.Max(vMin, vMax), 1e-7);
 
-            if (!maker.IsDone) throw new InvalidOperationException($"periodic face build failed: {maker.Error}");
-            var face = maker.Face;
+            if (!maker.IsDone()) throw new InvalidOperationException($"periodic face build failed: {maker.Error()}");
+            var face = maker.Face();
             if (Vec3.Dot(SurfaceNormal(sharedSurface, prim, samplePoint), sampleNormal) < 0)
                 face.Reverse();
             result.Add(face);
@@ -136,7 +148,7 @@ public static class FaceBuilder
         for (int i = 0; i < segments.Count; i++)
         {
             var s = segments[i];
-            vertices[i] = new BRepBuilderAPI_MakeVertex(surface.Value(s.Start.U, s.Start.V)).Vertex;
+            vertices[i] = new BRepBuilderAPI_MakeVertex(surface.Value(s.Start.U, s.Start.V)).Vertex();
         }
 
         var maker = new BRepBuilderAPI_MakeWire();
@@ -174,29 +186,29 @@ public static class FaceBuilder
                 ? new BRepBuilderAPI_MakeEdge(bounded, surface, v1, v2, s.First, s.Last)
                 : new BRepBuilderAPI_MakeEdge(bounded, surface, v2, v1, s.First, s.Last);
 
-            if (!maker6.IsDone) throw new InvalidOperationException(
-                $"edge build failed: {maker6.Error} (seg {i}/{segments.Count} {s.Curve.GetType().Name} " +
+            if (!maker6.IsDone()) throw new InvalidOperationException(
+                $"edge build failed: {maker6.Error()} (seg {i}/{segments.Count} {s.Curve.GetType().Name} " +
                 $"({s.Start.U:F3},{s.Start.V:F3})->({s.End.U:F3},{s.End.V:F3}) p=({s.First:F3},{s.Last:F3})" +
-                $" atFirst=({atFirst.X:F3},{atFirst.Y:F3}) d1={d1:F2e2} d2={d2:F2e2})");
-            maker.Add(maker6.Edge);
+                $" atFirst=({atFirst.X():F3},{atFirst.Y():F3}) d1={d1:F2e2} d2={d2:F2e2})");
+            maker.Add(maker6.Edge());
         }
 
-        if (!maker.IsDone) throw new InvalidOperationException($"wire build failed: {maker.Error}");
-        var wire = maker.Wire;
+        if (!maker.IsDone()) throw new InvalidOperationException($"wire build failed: {maker.Error()}");
+        var wire = maker.Wire();
         BRepLib.BuildCurves3d(wire);
         return wire;
     }
 
     private static double Dist2(gp_Pnt2d a, (double U, double V) b)
     {
-        double du = a.X - b.U, dv = a.Y - b.V;
+        double du = a.X() - b.U, dv = a.Y() - b.V;
         return du * du + dv * dv;
     }
 
     private static TopoDS_Wire Orient(TopoDS_Wire wire, double signedArea, bool ccw)
     {
         bool isCcw = signedArea > 0;
-        return isCcw == ccw ? wire : (TopoDS_Wire)wire.Reversed;
+        return isCcw == ccw ? wire : TopoDS.Wire(wire.Reversed());
     }
 
     private static double Wire2dArea(TopoDS_Wire wire, Geom_Surface surface)
@@ -204,13 +216,14 @@ public static class FaceBuilder
         var pts = new List<gp_Pnt2d>();
         var loc = new TopLoc_Location();
         var wex = new BRepTools_WireExplorer(wire);
-        while (wex.More)
+        while (wex.More())
         {
-            var edge = wex.Current;
-            var pc = BRep_Tool.CurveOnSurface(edge, surface, loc, out double first, out double last);
+            var edge = wex.Current();
+            double first = 0, last = 0;
+            var pc = BRep_Tool.CurveOnSurface(edge, surface, loc, ref first, ref last);
             if (pc is not null)
             {
-                bool rev = edge.Orientation == TopAbs_Orientation.TopAbs_REVERSED;
+                bool rev = edge.Orientation() == TopAbs_Orientation.TopAbs_REVERSED;
                 const int Samples = 8;
                 for (int k = 0; k < Samples; k++)
                 {
@@ -228,7 +241,7 @@ public static class FaceBuilder
         {
             var p = pts[i];
             var q = pts[(i + 1) % pts.Count];
-            area += p.X * q.Y - q.X * p.Y;
+            area += p.X() * q.Y() - q.X() * p.Y();
         }
         return area / 2.0;
     }

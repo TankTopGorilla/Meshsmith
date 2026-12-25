@@ -1,5 +1,18 @@
+using Meshsmith.Core.Brep;
 using Meshsmith.Core.Report;
-using Occt;
+using OCC.Core.BRep;
+using OCC.Core.BRepAdaptor;
+using OCC.Core.BRepTopAdaptor;
+using OCC.Core.Geom;
+using OCC.Core.GeomAbs;
+using OCC.Core.GeomLProp;
+using OCC.Core.Poly;
+using OCC.Core.TopAbs;
+using OCC.Core.TopExp;
+using OCC.Core.TopLoc;
+using OCC.Core.TopTools;
+using OCC.Core.TopoDS;
+using OCC.Core.gp;
 
 namespace Meshsmith.Core.Export;
 
@@ -21,12 +34,13 @@ public static class PreviewMeshWriter
     public static double AdaptiveDeflection(double diagonalMm) =>
         Math.Clamp(diagonalMm > 1e-6 ? diagonalMm * 0.001 : 0.2, 0.02, 1.5);
 
-    public static PreviewMeshData BuildFromShape(TopoDS_Shape shape, double diagonalMm)
+    public static PreviewMeshData BuildFromShape(TopoDS_Shape shape, double diagonalMm, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(shape);
 
         double deflection = AdaptiveDeflection(diagonalMm);
-        _ = new BRepMesh_IncrementalMesh(shape, deflection, false, 0.35);
+        OcctCompat.MeshShape(shape, deflection, isRelative: false, angularDeflection: 0.35,
+                             cancellationToken: cancellationToken);
 
         const int kindCount = 7;
         var posByKind = new List<float>[kindCount];
@@ -42,11 +56,13 @@ public static class PreviewMeshWriter
         }
 
         var faceExplorer = new TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_FACE);
-        while (faceExplorer.More)
+        while (faceExplorer.More())
         {
-            var face = (TopoDS_Face)faceExplorer.Current;
-            var tri = BRep_Tool.Triangulation(face, out var loc);
-            if (tri is not null && tri.NbNodes > 0 && tri.NbTriangles > 0)
+            cancellationToken.ThrowIfCancellationRequested();
+            var face = TopoDS.Face(faceExplorer.Current());
+            var loc = new TopLoc_Location();
+            var tri = BRep_Tool.Triangulation(face, loc);
+            if (tri is not null && tri.NbNodes() > 0 && tri.NbTriangles() > 0)
             {
                 BRepAdaptor_Surface? adaptor = TryCreateAdaptor(face);
                 var kind = ClassifySurface(adaptor);
@@ -56,23 +72,24 @@ public static class PreviewMeshWriter
                 var indices = idxByKind[(int)kind];
 
                 int baseVertex = positions.Count / 3;
-                var trsf = loc.Transformation;
-                int nbNodes = tri.NbNodes;
+                var trsf = loc.Transformation();
+                int nbNodes = tri.NbNodes();
                 for (int i = 1; i <= nbNodes; i++)
                 {
                     var p = tri.Node(i).Transformed(trsf);
-                    positions.Add((float)p.X);
-                    positions.Add((float)p.Y);
-                    positions.Add((float)p.Z);
+                    positions.Add((float)p.X());
+                    positions.Add((float)p.Y());
+                    positions.Add((float)p.Z());
                 }
 
-                bool reversed = face.Orientation == TopAbs_Orientation.TopAbs_REVERSED;
-                int nbTriangles = tri.NbTriangles;
+                bool reversed = face.Orientation() == TopAbs_Orientation.TopAbs_REVERSED;
+                int nbTriangles = tri.NbTriangles();
                 int baseIndexCount = indices.Count;
                 for (int i = 1; i <= nbTriangles; i++)
                 {
                     var t = tri.Triangle(i);
-                    t.Get(out int i1, out int i2, out int i3);
+                    int i1 = 0, i2 = 0, i3 = 0;
+                    t.Get(ref i1, ref i2, ref i3);
                     if (reversed)
                     {
                         indices.Add(baseVertex + i1 - 1);
@@ -88,7 +105,7 @@ public static class PreviewMeshWriter
                 }
 
                 EvaluateFaceNormalsAndCurvature(
-                    tri, adaptor, reversed, positions, baseVertex, indices, baseIndexCount,
+                    face, tri, reversed, positions, baseVertex, indices, baseIndexCount,
                     nbNodes, normals, curvatures);
             }
             faceExplorer.Next();
@@ -113,9 +130,9 @@ public static class PreviewMeshWriter
         return new PreviewMeshData(buckets, edgeSegments, isoSegments);
     }
 
-    public static void WriteFromShape(TopoDS_Shape shape, string path, double diagonalMm)
+    public static void WriteFromShape(TopoDS_Shape shape, string path, double diagonalMm, CancellationToken cancellationToken = default)
     {
-        var data = BuildFromShape(shape, diagonalMm);
+        var data = BuildFromShape(shape, diagonalMm, cancellationToken);
         PreviewMeshCodec.Write(path, data);
     }
 
@@ -136,7 +153,7 @@ public static class PreviewMeshWriter
         if (adaptor is null) return PreviewSurfaceKind.Faceted;
         try
         {
-            return adaptor.Type switch
+            return adaptor.GetType() switch
             {
                 GeomAbs_SurfaceType.GeomAbs_Plane => PreviewSurfaceKind.Plane,
                 GeomAbs_SurfaceType.GeomAbs_Cylinder => PreviewSurfaceKind.Cylinder,
@@ -155,8 +172,8 @@ public static class PreviewMeshWriter
     }
 
     private static void EvaluateFaceNormalsAndCurvature(
+        TopoDS_Face face,
         Poly_Triangulation tri,
-        BRepAdaptor_Surface? adaptor,
         bool reversed,
         List<float> positions,
         int baseVertex,
@@ -171,12 +188,15 @@ public static class PreviewMeshWriter
         var hasNormal = new bool[nbNodes];
         int validNormalCount = 0;
 
-        if (adaptor is not null && tri.HasUVNodes)
+        if (tri.HasUVNodes())
         {
-            BRepLProp_SLProps? props = null;
+            GeomLProp_SLProps? props = null;
             try
             {
-                props = new BRepLProp_SLProps(adaptor, 2, 1e-6);
+                // BRep_Tool.Surface(face) returns the surface already transformed by face.Location().
+                var surf = BRep_Tool.Surface(face);
+                if (surf is not null)
+                    props = new GeomLProp_SLProps(surf, 2, 1e-6);
             }
             catch
             {
@@ -191,16 +211,14 @@ public static class PreviewMeshWriter
                     try
                     {
                         var uv = tri.UVNode(i);
-                        props.SetParameters(uv.X, uv.Y);
+                        props.SetParameters(uv.X(), uv.Y());
 
-                        if (props.IsNormalDefined)
+                        if (props.IsNormalDefined())
                         {
-                            // BRepAdaptor_Surface already incorporates face.Location().Transformation(),
-                            // so props.Normal is in world coordinates and must not be double-transformed.
-                            var n = props.Normal;
-                            double nx = n.X;
-                            double ny = n.Y;
-                            double nz = n.Z;
+                            var n = props.Normal();
+                            double nx = n.X();
+                            double ny = n.Y();
+                            double nz = n.Z();
                             if (reversed)
                             {
                                 nx = -nx;
@@ -219,12 +237,12 @@ public static class PreviewMeshWriter
                             }
                         }
 
-                        if (props.IsCurvatureDefined)
+                        if (props.IsCurvatureDefined())
                         {
                             // OCCT LProp_SLProps uses (D2 . N) / |D1|^2, which is negative on
                             // outward-convex surfaces (e.g. -1/R on a sphere). Negate so convex > 0
                             // (warm/red) and concave < 0 (cool/blue) relative to the outward normal.
-                            double h = -props.MeanCurvature;
+                            double h = -props.MeanCurvature();
                             if (double.IsFinite(h))
                             {
                                 if (reversed) h = -h;
@@ -300,8 +318,9 @@ public static class PreviewMeshWriter
 
     private static float[] ExtractIsoSegments(TopoDS_Shape shape)
     {
-        TopExp.MapShapes(shape, TopAbs_ShapeEnum.TopAbs_FACE, out var faceMap);
-        int totalFaces = faceMap.Extent;
+        var faceMap = new TopTools_IndexedMapOfShape();
+        TopExp.MapShapes(shape, TopAbs_ShapeEnum.TopAbs_FACE, faceMap);
+        int totalFaces = faceMap.Extent();
         if (totalFaces == 0) return Array.Empty<float>();
 
         var segments = new List<float>(Math.Min(totalFaces * 120, 120_000));
@@ -310,26 +329,26 @@ public static class PreviewMeshWriter
         {
             if (segments.Count / 6 >= MaxIsoSegments) break;
 
-            var face = (TopoDS_Face)faceMap.FindKey(i);
+            var face = TopoDS.Face(faceMap.FindKey(i));
             try
             {
                 var adaptor = new BRepAdaptor_Surface(face, true);
-                var surfType = adaptor.Type;
+                var surfType = adaptor.GetType();
                 if (surfType != GeomAbs_SurfaceType.GeomAbs_BSplineSurface &&
                     surfType != GeomAbs_SurfaceType.GeomAbs_BezierSurface)
                     continue;
 
-                double u0 = adaptor.FirstUParameter;
-                double u1 = adaptor.LastUParameter;
-                double v0 = adaptor.FirstVParameter;
-                double v1 = adaptor.LastVParameter;
+                double u0 = adaptor.FirstUParameter();
+                double u1 = adaptor.LastUParameter();
+                double v0 = adaptor.FirstVParameter();
+                double v1 = adaptor.LastVParameter();
                 if (!double.IsFinite(u0) || !double.IsFinite(u1) ||
                     !double.IsFinite(v0) || !double.IsFinite(v1) ||
                     u1 - u0 <= 1e-9 || v1 - v0 <= 1e-9)
                     continue;
 
                 Geom_BSplineSurface? bspline = surfType == GeomAbs_SurfaceType.GeomAbs_BSplineSurface
-                    ? adaptor.BSpline
+                    ? adaptor.BSpline()
                     : null;
 
                 var uIsoParams = CollectInteriorIsoParams(bspline, isU: true, u0, u1, out int uSpans);
@@ -384,7 +403,7 @@ public static class PreviewMeshWriter
 
         if (bspline is not null)
         {
-            int nKnots = isU ? bspline.NbUKnots : bspline.NbVKnots;
+            int nKnots = isU ? bspline.NbUKnots() : bspline.NbVKnots();
             for (int k = 1; k <= nKnots; k++)
             {
                 double kv = isU ? bspline.UKnot(k) : bspline.VKnot(k);
@@ -479,12 +498,12 @@ public static class PreviewMeshWriter
 
             if (inside)
             {
-                segments.Add((float)prevPt.X);
-                segments.Add((float)prevPt.Y);
-                segments.Add((float)prevPt.Z);
-                segments.Add((float)curPt.X);
-                segments.Add((float)curPt.Y);
-                segments.Add((float)curPt.Z);
+                segments.Add((float)prevPt.X());
+                segments.Add((float)prevPt.Y());
+                segments.Add((float)prevPt.Z());
+                segments.Add((float)curPt.X());
+                segments.Add((float)curPt.Y());
+                segments.Add((float)curPt.Z());
             }
 
             prevParam = curParam;
@@ -494,8 +513,9 @@ public static class PreviewMeshWriter
 
     private static float[] ExtractEdgeSegments(TopoDS_Shape shape)
     {
-        TopExp.MapShapes(shape, TopAbs_ShapeEnum.TopAbs_EDGE, out var edgeMap);
-        int totalEdges = edgeMap.Extent;
+        var edgeMap = new TopTools_IndexedMapOfShape();
+        TopExp.MapShapes(shape, TopAbs_ShapeEnum.TopAbs_EDGE, edgeMap);
+        int totalEdges = edgeMap.Extent();
         if (totalEdges == 0) return Array.Empty<float>();
 
         int defaultCurveSteps = totalEdges > 8_000 ? 4 : totalEdges > 2_000 ? 8 : 14;
@@ -505,18 +525,18 @@ public static class PreviewMeshWriter
         {
             if (segments.Count / 6 >= MaxEdgeSegments) break;
 
-            var edge = (TopoDS_Edge)edgeMap.FindKey(i);
+            var edge = TopoDS.Edge(edgeMap.FindKey(i));
             if (BRep_Tool.Degenerated(edge)) continue;
 
             try
             {
                 var curve = new BRepAdaptor_Curve(edge);
-                double t0 = curve.FirstParameter;
-                double t1 = curve.LastParameter;
+                double t0 = curve.FirstParameter();
+                double t1 = curve.LastParameter();
                 if (!double.IsFinite(t0) || !double.IsFinite(t1) || Math.Abs(t1 - t0) < 1e-12)
                     continue;
 
-                int steps = curve.Type switch
+                int steps = curve.GetType() switch
                 {
                     GeomAbs_CurveType.GeomAbs_Line => 1,
                     GeomAbs_CurveType.GeomAbs_Circle or GeomAbs_CurveType.GeomAbs_Ellipse =>
@@ -529,12 +549,12 @@ public static class PreviewMeshWriter
                 {
                     double u = t0 + (t1 - t0) * s / steps;
                     var cur = curve.Value(u);
-                    segments.Add((float)prev.X);
-                    segments.Add((float)prev.Y);
-                    segments.Add((float)prev.Z);
-                    segments.Add((float)cur.X);
-                    segments.Add((float)cur.Y);
-                    segments.Add((float)cur.Z);
+                    segments.Add((float)prev.X());
+                    segments.Add((float)prev.Y());
+                    segments.Add((float)prev.Z());
+                    segments.Add((float)cur.X());
+                    segments.Add((float)cur.Y());
+                    segments.Add((float)cur.Z());
                     prev = cur;
                 }
             }

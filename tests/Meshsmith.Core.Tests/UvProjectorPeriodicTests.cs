@@ -1,7 +1,7 @@
 using Meshsmith.Core.Brep;
 using Meshsmith.Core.Fit;
 using Meshsmith.Core.Geometry;
-using Occt;
+using OCC.Core.Geom;
 using Xunit;
 
 namespace Meshsmith.Core.Tests;

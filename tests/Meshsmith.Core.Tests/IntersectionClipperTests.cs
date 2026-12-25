@@ -4,7 +4,6 @@ using Meshsmith.Core.Geometry;
 using Meshsmith.Core.Mesh;
 using Meshsmith.Core.Rag;
 using Meshsmith.Core.Tests.Fixtures;
-using Occt;
 using Xunit;
 
 namespace Meshsmith.Core.Tests;
@@ -101,8 +100,8 @@ public class IntersectionClipperTests
             for (int k = 0; k <= 8; k++)
             {
                 double t = arc.T0 + (arc.T1 - arc.T0) * k / 8.0;
-                Assert.True(arc.Curve.Value(t).X >= -0.5 - 1e-6,
-                            $"arc sample at x={arc.Curve.Value(t).X.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)} is outside the covered half");
+                Assert.True(arc.Curve.Value(t).X() >= -0.5 - 1e-6,
+                            $"arc sample at x={arc.Curve.Value(t).X().ToString("F3", System.Globalization.CultureInfo.InvariantCulture)} is outside the covered half");
             }
 
         // ...and the OTHER side of the same coin, which is what refinement is for: the arc must
@@ -117,7 +116,7 @@ public class IntersectionClipperTests
             for (int k = 0; k <= 32; k++)
             {
                 double t = arc.T0 + (arc.T1 - arc.T0) * k / 32.0;
-                minX = Math.Min(minX, arc.Curve.Value(t).X);
+                minX = Math.Min(minX, arc.Curve.Value(t).X());
             }
 
         Assert.True(Math.Abs(minX + 0.5) <= 1e-3,

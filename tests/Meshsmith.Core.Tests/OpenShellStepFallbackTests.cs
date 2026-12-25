@@ -5,7 +5,8 @@ using Meshsmith.Core.Fit;
 using Meshsmith.Core.Geometry;
 using Meshsmith.Core.Mesh;
 using Meshsmith.Core.Pipeline;
-using Occt;
+using OCC.Core.Geom;
+using OCC.Core.GeomAPI;
 using Xunit;
 
 namespace Meshsmith.Core.Tests;
@@ -50,7 +51,7 @@ public sealed class OpenShellStepFallbackTests
 
         Assert.True(built.Count == 1, $"expected 1 face, got {built.Count}");
         double expectedArea = 2 * Math.PI * radius * (radius - Math.Sqrt(radius * radius - patchRadius * patchRadius));
-        double builtArea = built[0].Area;
+        double builtArea = built[0].Area();
         Assert.True(Math.Abs(builtArea - expectedArea) <= 0.05 * expectedArea,
             string.Create(CultureInfo.InvariantCulture,
                 $"built cap area {builtArea:F3} differed from expected {expectedArea:F3}"));
@@ -96,8 +97,9 @@ public sealed class OpenShellStepFallbackTests
             var surf = Assert.IsType<Geom_SphericalSurface>(SurfaceFactory.Create(sphere, n));
             var samplePt = center + n * radius;
             var proj = new GeomAPI_ProjectPointOnSurf(samplePt.ToPnt(), surf);
-            Assert.True(proj.IsDone && proj.NbPoints > 0);
-            proj.Parameters(1, out _, out double v);
+            Assert.True(proj.IsDone() && proj.NbPoints() > 0);
+            double u = 0, v = 0;
+            proj.Parameters(1, ref u, ref v);
             Assert.True(Math.Abs(v) < 1e-9,
                 string.Create(CultureInfo.InvariantCulture, $"expected equatorial v~0 for normal {n}, got v={v:G6}"));
         }

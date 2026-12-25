@@ -2,5 +2,6 @@
   <PropertyGroup>
     <NoWarn>$(NoWarn);SYSLIB0044;CA1416</NoWarn>
     <Deterministic>true</Deterministic>
+    <NetOccModules>FoundationClasses;ModelingData;ModelingAlgorithms;DataExchange</NetOccModules>
   </PropertyGroup>
 </Project>

@@ -2,7 +2,17 @@ using Meshsmith.Core.Export;
 using Meshsmith.Core.Freeform;
 using Meshsmith.Core.Geometry;
 using Meshsmith.Core.Mesh;
-using Occt;
+using OCC.Core.BOPAlgo;
+using OCC.Core.BRepAdaptor;
+using OCC.Core.BRepBuilderAPI;
+using OCC.Core.BRepCheck;
+using OCC.Core.BRepGProp;
+using OCC.Core.BRepLib;
+using OCC.Core.GProp;
+using OCC.Core.GeomAbs;
+using OCC.Core.TopAbs;
+using OCC.Core.TopExp;
+using OCC.Core.TopoDS;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -277,21 +287,19 @@ public sealed class FairNurbsAndLayoutTests(ITestOutputHelper output)
 
     private static void AssertBopClean(TopoDS_Shape shape, string label)
     {
-        var aa = new BOPAlgo_ArgumentAnalyzer
-        {
-            Shape1 = shape,
-            ArgumentTypeMode = false,
-            SelfInterMode = false,
-            SmallEdgeMode = true,
-            RebuildFaceMode = false,
-            TangentMode = false,
-            MergeVertexMode = false,
-            MergeEdgeMode = false,
-            ContinuityMode = true,
-            CurveOnSurfaceMode = true
-        };
+        var aa = new BOPAlgo_ArgumentAnalyzer();
+        aa.SetShape1(shape);
+        aa.ArgumentTypeMode() = false;
+        aa.SelfInterMode() = false;
+        aa.SmallEdgeMode() = true;
+        aa.RebuildFaceMode() = false;
+        aa.TangentMode() = false;
+        aa.MergeVertexMode() = false;
+        aa.MergeEdgeMode() = false;
+        aa.ContinuityMode() = true;
+        aa.CurveOnSurfaceMode() = true;
         aa.Perform();
-        Assert.False(aa.HasFaulty, $"BOPAlgo_ArgumentAnalyzer flagged Continuity/SmallEdge/PCurve faults on {label}");
+        Assert.False(aa.HasFaulty(), $"BOPAlgo_ArgumentAnalyzer flagged Continuity/SmallEdge/PCurve faults on {label}");
     }
 
     private static TopoDS_Shape SewFaces(List<TopoDS_Face> faces, double tol, out int freeEdges)
@@ -299,7 +307,7 @@ public sealed class FairNurbsAndLayoutTests(ITestOutputHelper output)
         var sewer = new BRepBuilderAPI_Sewing(tol);
         foreach (var f in faces) sewer.Add(f);
         sewer.Perform();
-        var sewed = sewer.SewedShape;
+        var sewed = sewer.SewedShape();
         BRepLib.BuildCurves3d(sewed, 1e-7);
         freeEdges = FreeformBrepAssembler.CountFreeEdges(sewed);
         GC.KeepAlive(sewer);
@@ -548,19 +556,21 @@ public sealed class FairNurbsAndLayoutTests(ITestOutputHelper output)
         Assert.Equal(0, freeEdges);
 
         var shEx = new TopExp_Explorer(sewed, TopAbs_ShapeEnum.TopAbs_SHELL);
-        Assert.True(shEx.More);
-        var shell = (TopoDS_Shell)shEx.Current;
-        shell.Closed = true;
+        Assert.True(shEx.More());
+        var shell = TopoDS.Shell(shEx.Current());
+        shell.Closed(true);
         var solidMaker = new BRepBuilderAPI_MakeSolid(shell);
-        Assert.True(solidMaker.IsDone);
-        var solid = solidMaker.Solid;
-        BRepGProp.VolumeProperties(solid, out var vProps, true);
-        if (vProps.Mass < 0)
+        Assert.True(solidMaker.IsDone());
+        var solid = solidMaker.Solid();
+        var vProps = new GProp_GProps();
+        BRepGProp.VolumeProperties(solid, vProps, true);
+        if (vProps.Mass() < 0)
         {
-            solid = (TopoDS_Solid)solid.Reversed;
-            BRepGProp.VolumeProperties(solid, out vProps, true);
+            solid = TopoDS.Solid(solid.Reversed());
+            vProps = new GProp_GProps();
+            BRepGProp.VolumeProperties(solid, vProps, true);
         }
-        double volume = Math.Abs(vProps.Mass);
+        double volume = Math.Abs(vProps.Mass());
 
         Assert.True(new BRepCheck_Analyzer(solid).IsValid(), "Promoted hybrid solid failed BRepCheck_Analyzer");
         AssertBopClean(solid, "HybridHousing");
@@ -621,6 +631,6 @@ public sealed class FairNurbsAndLayoutTests(ITestOutputHelper output)
         // Same small patch promotes cleanly when minAreaMm2 is lowered to 50 mm²
         var (promotedFaces, promotedSmallOk) = PlanarPatchPromoter.TryPromotePlanarFaces(buildSmall.Faces, planarityTolMm: 0.08, minAreaMm2: 50.0);
         Assert.Equal(1, promotedSmallOk);
-        Assert.Equal(GeomAbs_SurfaceType.GeomAbs_Plane, new BRepAdaptor_Surface(promotedFaces[0], true).Type);
+        Assert.Equal(GeomAbs_SurfaceType.GeomAbs_Plane, new BRepAdaptor_Surface(promotedFaces[0], true).GetType());
     }
 }

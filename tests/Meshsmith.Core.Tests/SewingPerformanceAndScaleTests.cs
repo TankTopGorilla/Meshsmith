@@ -5,7 +5,7 @@ using Meshsmith.Core.Fit;
 using Meshsmith.Core.Geometry;
 using Meshsmith.Core.Mesh;
 using Meshsmith.Core.Pipeline;
-using Occt;
+using OCC.Core.TopoDS;
 using Xunit;
 using Xunit.Abstractions;
 

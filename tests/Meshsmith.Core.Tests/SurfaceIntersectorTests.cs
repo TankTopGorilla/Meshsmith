@@ -2,7 +2,6 @@ using Meshsmith.Core.Brep;
 using Meshsmith.Core.Fit;
 using Meshsmith.Core.Geometry;
 using Meshsmith.Core.Rag;
-using Occt;
 using Xunit;
 
 namespace Meshsmith.Core.Tests;
@@ -29,8 +28,8 @@ public class SurfaceIntersectorTests
         {
             double t = piece.T0 + (piece.T1 - piece.T0) * k / 32.0;
             var p = piece.Curve.Value(t);
-            Assert.Equal(20.0, Math.Sqrt(p.X * p.X + p.Y * p.Y), 6);
-            Assert.Equal(5.0, p.Z, 6);
+            Assert.Equal(20.0, Math.Sqrt(p.X() * p.X() + p.Y() * p.Y()), 6);
+            Assert.Equal(5.0, p.Z(), 6);
         }
     }
 
@@ -104,7 +103,7 @@ public class SurfaceIntersectorTests
             {
                 double u = b.T0 + (b.T1 - b.T0) * j / 64.0;
                 var pb = b.Curve.Value(u);
-                double dx = pa.X - pb.X, dy = pa.Y - pb.Y, dz = pa.Z - pb.Z;
+                double dx = pa.X() - pb.X(), dy = pa.Y() - pb.Y(), dz = pa.Z() - pb.Z();
                 best = Math.Min(best, Math.Sqrt(dx * dx + dy * dy + dz * dz));
             }
             Assert.True(best < 1e-6, $"order changed the locus by {best:E3}");
@@ -150,7 +149,7 @@ public class SurfaceIntersectorTests
             {
                 double tb = b.T0 + (b.T1 - b.T0) * j / 64.0;
                 var pb = b.Curve.Value(tb);
-                double dx = pa.X - pb.X, dy = pa.Y - pb.Y, dz = pa.Z - pb.Z;
+                double dx = pa.X() - pb.X(), dy = pa.Y() - pb.Y(), dz = pa.Z() - pb.Z();
                 if (dx * dx + dy * dy + dz * dz <= 1e-12) { hit = true; break; }
             }
             if (!hit) return false;

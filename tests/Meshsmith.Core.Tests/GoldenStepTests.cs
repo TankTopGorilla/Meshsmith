@@ -1,4 +1,10 @@
-using Occt;
+using OCC.Core.BRepAdaptor;
+using OCC.Core.GeomAbs;
+using OCC.Core.IFSelect;
+using OCC.Core.STEPControl;
+using OCC.Core.TopAbs;
+using OCC.Core.TopExp;
+using OCC.Core.TopoDS;
 using Xunit;
 
 namespace Meshsmith.Core.Tests;
@@ -19,13 +25,13 @@ public class GoldenStepTests
 
         int faces = 0, planes = 0, cylinders = 0, cones = 0;
         var ex = new TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_FACE);
-        while (ex.More)
+        while (ex.More())
         {
-            var a = new BRepAdaptor_Surface((TopoDS_Face)ex.Current);
+            var a = new BRepAdaptor_Surface(TopoDS.Face(ex.Current()));
             faces++;
-            if (a.Type == GeomAbs_SurfaceType.GeomAbs_Plane) planes++;
-            else if (a.Type == GeomAbs_SurfaceType.GeomAbs_Cylinder) cylinders++;
-            else if (a.Type == GeomAbs_SurfaceType.GeomAbs_Cone) cones++;
+            if (a.GetType() == GeomAbs_SurfaceType.GeomAbs_Plane) planes++;
+            else if (a.GetType() == GeomAbs_SurfaceType.GeomAbs_Cylinder) cylinders++;
+            else if (a.GetType() == GeomAbs_SurfaceType.GeomAbs_Cone) cones++;
             ex.Next();
         }
 

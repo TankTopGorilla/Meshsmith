@@ -1,4 +1,7 @@
-using Occt;
+using OCC.Core.BRep;
+using OCC.Core.IFSelect;
+using OCC.Core.STEPControl;
+using OCC.Core.TopoDS;
 
 namespace Meshsmith.Core.Export;
 
@@ -33,11 +36,11 @@ public static class StepExporter
     {
         var shell = new TopoDS_Shell();
         var builder = new BRep_Builder();
-        builder.MakeShell(out shell);
+        builder.MakeShell(shell);
         foreach (var face in faces) builder.Add(shell, face);
 
         var compound = new TopoDS_Compound();
-        builder.MakeCompound(out compound);
+        builder.MakeCompound(compound);
         builder.Add(compound, shell);
 
         var writer = new STEPControl_Writer();

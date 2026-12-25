@@ -1,5 +1,4 @@
 using Meshsmith.Core.Export;
-using Occt;
 using Xunit;
 
 namespace Meshsmith.Core.Tests;

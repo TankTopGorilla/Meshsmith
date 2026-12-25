@@ -1,6 +1,6 @@
 using Meshsmith.Core.Geometry;
 using Meshsmith.Core.Mesh;
-using Occt;
+using OCC.Core.Geom;
 
 namespace Meshsmith.Core.Rag;
 

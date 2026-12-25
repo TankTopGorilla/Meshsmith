@@ -10,7 +10,12 @@ using Meshsmith.Core.Mesh;
 using Meshsmith.Core.Report;
 using Meshsmith.Core.Seg;
 using Meshsmith.Core.Validation;
-using Occt;
+using OCC.Core.BRep;
+using OCC.Core.BRepCheck;
+using OCC.Core.TopAbs;
+using OCC.Core.TopExp;
+using OCC.Core.TopTools;
+using OCC.Core.TopoDS;
 
 namespace Meshsmith.Core.Pipeline;
 
@@ -337,7 +342,7 @@ public static class ConversionPipeline
                     }
                     built = FaceBuilder.Build(surface, region.Primitive, uv, uvTol, samplePoint, sampleNormal,
                                               forcedCorners);
-                    double builtArea = built.Sum(f => f.Area);
+                    double builtArea = built.Sum(f => f.Area());
                     if (!RegionAreaIsSane(builtArea, region.Area))
                         throw new InvalidOperationException(string.Create(
                             CultureInfo.InvariantCulture,
@@ -399,10 +404,10 @@ public static class ConversionPipeline
                 shapes.AddRange(FacetedBuilder.BuildShells(mesh, facetedTriBuffer));
 
             options.Progress?.Invoke("sewing", 0.85);
-            return SolidBuilder.SewRobust(shapes, sewTol, unify: !closedFaces);
+            return SolidBuilder.SewRobust(shapes, sewTol, unify: !closedFaces, cancellationToken: cancellationToken);
         }
 
-        var sewed = SolidBuilder.SewRobust(shapes, sewTol, unify: !closedFaces);
+        var sewed = SolidBuilder.SewRobust(shapes, sewTol, unify: !closedFaces, cancellationToken: cancellationToken);
 
         if (!sewed.IsValid)
         {
@@ -419,11 +424,12 @@ public static class ConversionPipeline
             {
                 foreach (var component in components)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     var componentFaces = new List<TopoDS_Face>();
                     foreach (int r in component)
                         if (regionFaces[r] is { } builtFaces) componentFaces.AddRange(builtFaces);
 
-                    bool ok = componentFaces.Count > 0 && SolidBuilder.SewRobust(componentFaces, sewTol, unify: false).IsValid;
+                    bool ok = componentFaces.Count > 0 && SolidBuilder.SewRobust(componentFaces, sewTol, unify: false, cancellationToken: cancellationToken).IsValid;
                     foreach (int r in component) keepAnalytic[r] = ok;
                     if (ok) anyKept = true; else anyDropped = true;
                 }
@@ -459,7 +465,7 @@ public static class ConversionPipeline
                     shapes.AddRange(FacetedBuilder.BuildShells(mesh, facetedTriBuffer));
 
                 options.Progress?.Invoke("sewing", 0.85);
-                sewed = SolidBuilder.SewRobust(shapes, sewTol, unify: !closedFaces);
+                sewed = SolidBuilder.SewRobust(shapes, sewTol, unify: !closedFaces, cancellationToken: cancellationToken);
                 perBodyRebuilt = true;
             }
 
@@ -493,7 +499,7 @@ public static class ConversionPipeline
                     if (salvagedTris.Count > 0)
                         salvaged.AddRange(FacetedBuilder.BuildShells(mesh, salvagedTris));
 
-                    var attempt = SolidBuilder.SewRobust(salvaged, sewTol, unify: !closedFaces);
+                    var attempt = SolidBuilder.SewRobust(salvaged, sewTol, unify: !closedFaces, cancellationToken: cancellationToken);
 
                     // The salvage is a real improvement even when it does not close: it keeps 72.6 %
                     // of Body11's surface analytic against 0 % for the all-faceted fallback. It is
@@ -653,7 +659,7 @@ public static class ConversionPipeline
         options.Progress?.Invoke("validating", 0.90);
         var regionShippedAsAnalytic = new bool[regions.Count];
         for (int r = 0; r < regions.Count; r++) regionShippedAsAnalytic[r] = regionFaces[r] is not null;
-        var deviation = DeviationChecker.Compute(mesh, regions, triangleRegion, sewed.Shape, tol, regionShippedAsAnalytic);
+        var deviation = DeviationChecker.Compute(mesh, regions, triangleRegion, sewed.Shape, tol, regionShippedAsAnalytic, cancellationToken);
 
         // The last checkpoint: validation takes seconds on a dense mesh, and a cancel that lands
         // inside it must not still hand back a finished result.
@@ -705,7 +711,7 @@ public static class ConversionPipeline
         string? previewPath = Path.Combine(work, "part-preview.bin");
         try
         {
-            PreviewMeshWriter.WriteFromShape(sewed.Shape, previewPath, diag);
+            PreviewMeshWriter.WriteFromShape(sewed.Shape, previewPath, diag, cancellationToken);
         }
         catch
         {
@@ -847,14 +853,14 @@ public static class ConversionPipeline
         var useCount = new List<int>();
         var faceEdges = new List<List<int>>();
         var fx = new TopExp_Explorer(sewed.Shape, TopAbs_ShapeEnum.TopAbs_FACE);
-        while (fx.More)
+        while (fx.More())
         {
-            var face = (TopoDS_Face)fx.Current;
+            var face = TopoDS.Face(fx.Current());
             var ids = new List<int>();
             var ea = new TopExp_Explorer(face, TopAbs_ShapeEnum.TopAbs_EDGE);
-            while (ea.More)
+            while (ea.More())
             {
-                var e = (TopoDS_Edge)ea.Current;
+                var e = TopoDS.Edge(ea.Current());
                 int at = edgeMap.Add(e) - 1;
                 if (at == edges.Count) { edges.Add(e); useCount.Add(1); }
                 else useCount[at]++;
@@ -913,7 +919,8 @@ public static class ConversionPipeline
             foreach (int i in faceEdges[f])
             {
                 if (!IsFree(i)) continue;
-                var curve = BRep_Tool.Curve(edges[i], out double t0, out double t1);
+                double t0 = 0, t1 = 0;
+                var curve = BRep_Tool.Curve(edges[i], ref t0, ref t1);
                 if (curve is null) continue;
                 foreach (var p in new[] { Vec3.From(curve.Value(t0)), Vec3.From(curve.Value(t1)) })
                 {
@@ -941,9 +948,9 @@ public static class ConversionPipeline
 
         var invalidFaces = new List<TopoDS_Face>();
         var fx = new TopExp_Explorer(sewed.Shape, TopAbs_ShapeEnum.TopAbs_FACE);
-        while (fx.More)
+        while (fx.More())
         {
-            var face = (TopoDS_Face)fx.Current;
+            var face = TopoDS.Face(fx.Current());
             if (!chk.IsValid(face)) invalidFaces.Add(face);
             fx.Next();
         }
@@ -970,12 +977,13 @@ public static class ConversionPipeline
 
         foreach (var face in invalidFaces)
         {
-            TopExp.MapShapes(face, TopAbs_ShapeEnum.TopAbs_VERTEX, out var seenVerts);
+            var seenVerts = new TopTools_IndexedMapOfShape();
+            TopExp.MapShapes(face, TopAbs_ShapeEnum.TopAbs_VERTEX, seenVerts);
             var votes = new Dictionary<int, int>();
 
-            for (int i = 1; i <= seenVerts.Extent; i++)
+            for (int i = 1; i <= seenVerts.Extent(); i++)
             {
-                var p = Vec3.From(BRep_Tool.Pnt((TopoDS_Vertex)seenVerts.FindKey(i)));
+                var p = Vec3.From(BRep_Tool.Pnt(TopoDS.Vertex(seenVerts.FindKey(i))));
                 var (cx, cy, cz) = Cell(p, cell);
                 var matched = new HashSet<int>();
                 for (long dx = -1; dx <= 1; dx++)
@@ -1085,17 +1093,15 @@ public static class ConversionPipeline
     private static IEnumerable<TopoDS_Face> FacesOf(TopoDS_Shape shape)
     {
         var explorer = new TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_FACE);
-        while (explorer.More)
+        while (explorer.More())
         {
-            yield return (TopoDS_Face)explorer.Current;
+            yield return TopoDS.Face(explorer.Current());
             explorer.Next();
         }
     }
 
     /// <summary>Surface area of a body, for the open-shell artifact check.</summary>
-    private static double SurfaceArea(TopoDS_Shape shape) => shape.Area;
-    // NOT BRepGProp.SurfaceProperties: on this binding it returns the PERIMETER (LinearProperties).
-    // Measured 4.0 on a unit quad whose area is 1.0. See BRepTests.cs:46 / ConversionPipeline.cs:645.
+    private static double SurfaceArea(TopoDS_Shape shape) => shape.Area();
 
     /// <summary>
     /// Whether a candidate body's surface area is plausible for the mesh it came from. The guard is
@@ -1377,7 +1383,7 @@ public static class ConversionPipeline
     {
         int n = 0;
         var ex = new TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_EDGE);
-        while (ex.More) { n++; ex.Next(); }
+        while (ex.More()) { n++; ex.Next(); }
         return n;
     }
 }

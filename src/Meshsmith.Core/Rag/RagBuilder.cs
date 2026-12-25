@@ -1,6 +1,6 @@
 using Meshsmith.Core.Fit;
 using Meshsmith.Core.Mesh;
-using Occt;
+using OCC.Core.TopoDS;
 
 namespace Meshsmith.Core.Rag;
 

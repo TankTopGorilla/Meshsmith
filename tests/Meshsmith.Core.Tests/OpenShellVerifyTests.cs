@@ -1,5 +1,5 @@
+using Meshsmith.Core.Brep;
 using Meshsmith.Core.Export;
-using Occt;
 using Xunit;
 
 namespace Meshsmith.Core.Tests;
@@ -24,7 +24,7 @@ public sealed class OpenShellVerifyTests
         {
             StepExporter.WriteSurfaceModel(faces, path);
 
-            double area = OpenShellFixture.Compound(faces).Area;
+            double area = OpenShellFixture.Compound(faces).Area();
             Assert.True(area > 0, "fixture has no area");
 
             var ok = ArtifactVerifier.VerifySurfaceModel(path, expectedFaces: 2, expectedArea: area);

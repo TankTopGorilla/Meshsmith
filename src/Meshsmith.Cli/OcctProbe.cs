@@ -1,4 +1,14 @@
-using Occt;
+using OCC.Core.BRepAdaptor;
+using OCC.Core.BRepCheck;
+using OCC.Core.BRepGProp;
+using OCC.Core.GProp;
+using OCC.Core.GeomAbs;
+using OCC.Core.IFSelect;
+using OCC.Core.IGESControl;
+using OCC.Core.STEPControl;
+using OCC.Core.TopAbs;
+using OCC.Core.TopExp;
+using OCC.Core.TopoDS;
 
 namespace Meshsmith.Core;
 
@@ -15,7 +25,7 @@ public static class OcctProbe
             var iges = new IGESControl_Reader();
             iges.ReadFile(path);                 // may report done on garbage
             var roots = iges.TransferRoots();
-            if (roots == 0 || iges.NbShapes == 0)
+            if (roots == 0 || iges.NbShapes() == 0)
             {
                 Console.Error.WriteLine("no IGES shapes");
                 return 4;
@@ -41,12 +51,12 @@ public static class OcctProbe
         int faces = 0, planes = 0, cylinders = 0, cones = 0, torus = 0, spheres = 0, other = 0;
 
         var ex = new TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_FACE);
-        while (ex.More)
+        while (ex.More())
         {
-            var face = (TopoDS_Face)ex.Current;
+            var face = TopoDS.Face(ex.Current());
             var adaptor = new BRepAdaptor_Surface(face);
             faces++;
-            switch (adaptor.Type)
+            switch (adaptor.GetType())
             {
                 case GeomAbs_SurfaceType.GeomAbs_Plane: planes++; break;
                 case GeomAbs_SurfaceType.GeomAbs_Cylinder: cylinders++; break;
@@ -58,10 +68,11 @@ public static class OcctProbe
             ex.Next();   // MUST be unconditional
         }
 
-        BRepGProp.VolumeProperties(shape, out var props);
+        var props = new GProp_GProps();
+        BRepGProp.VolumeProperties(shape, props);
 
         Console.WriteLine($"faces={faces} plane={planes} cylinder={cylinders} cone={cones} torus={torus} sphere={spheres} other={other}");
-        Console.WriteLine($"volume={props.Mass:F3} valid={new BRepCheck_Analyzer(shape).IsValid()}");
+        Console.WriteLine($"volume={props.Mass():F3} valid={new BRepCheck_Analyzer(shape).IsValid()}");
         return 0;
     }
 }

@@ -1,4 +1,10 @@
-using Occt;
+using OCC.Core.BRepBuilderAPI;
+using OCC.Core.BRepLib;
+using OCC.Core.Geom;
+using OCC.Core.Geom2d;
+using OCC.Core.GeomProjLib;
+using OCC.Core.TopoDS;
+using OCC.Core.gp;
 
 namespace Meshsmith.Core.Rag;
 
@@ -52,12 +58,12 @@ public static class PcurvedEdgeBuilder
         var trimmed = new Geom2d_TrimmedCurve(pcurve, t0, t1);
 
         var maker = new BRepBuilderAPI_MakeEdge(trimmed, surface, t0, t1);
-        if (!maker.IsDone)
+        if (!maker.IsDone())
             throw new InvalidOperationException(
-                $"pcurved edge failed on {surface.GetType().Name}: {maker.Error} " +
+                $"pcurved edge failed on {surface.GetType().Name}: {maker.Error()} " +
                 $"(pcurve {pcurve.GetType().Name} over [{t0:F6}, {t1:F6}])");
 
-        return maker.Edge;
+        return maker.Edge();
     }
 
     /// <summary>
@@ -75,19 +81,19 @@ public static class PcurvedEdgeBuilder
         var wire = new BRepBuilderAPI_MakeWire();
         wire.Add(bottom);
         wire.Add(right);
-        wire.Add((TopoDS_Edge)top.Reversed);
-        wire.Add((TopoDS_Edge)left.Reversed);
+        wire.Add(TopoDS.Edge(top.Reversed()));
+        wire.Add(TopoDS.Edge(left.Reversed()));
 
         // Mandatory (fact 12): a pcurve-only edge has no 3D curve, and BRep_Tool.Curve then reports
         // a [0,0] span with empty endpoints - which downstream topology walks read as degenerate.
         // The tolerance is mandatory too: the default overload approximates and is 1.475e-6 off,
         // which is looser than the sew this feature targets. See CurveTolerance.
-        BRepLib.BuildCurves3d(wire.Wire, CurveTolerance);
+        if (!wire.IsDone())
+            throw new InvalidOperationException($"band wire failed: {wire.Error()}");
 
-        if (!wire.IsDone)
-            throw new InvalidOperationException($"band wire failed: {wire.Error}");
-
-        return wire.Wire;
+        var built = wire.Wire();
+        BRepLib.BuildCurves3d(built, CurveTolerance);
+        return built;
     }
 
     private static TopoDS_Edge Horizontal(Geom_Surface s, double v, double u0, double u1)
@@ -96,8 +102,8 @@ public static class PcurvedEdgeBuilder
         var line = new Geom2d_Line(new gp_Pnt2d(u0, v), new gp_Dir2d(du >= 0 ? 1 : -1, 0));
         var maker = new BRepBuilderAPI_MakeEdge(
             new Geom2d_TrimmedCurve(line, 0, Math.Abs(du)), s, 0, Math.Abs(du));
-        if (!maker.IsDone) throw new InvalidOperationException($"horizontal edge failed: {maker.Error}");
-        return maker.Edge;
+        if (!maker.IsDone()) throw new InvalidOperationException($"horizontal edge failed: {maker.Error()}");
+        return maker.Edge();
     }
 
     private static TopoDS_Edge Vertical(Geom_Surface s, double u, double v0, double v1)
@@ -106,7 +112,7 @@ public static class PcurvedEdgeBuilder
         var line = new Geom2d_Line(new gp_Pnt2d(u, v0), new gp_Dir2d(0, dv >= 0 ? 1 : -1));
         var maker = new BRepBuilderAPI_MakeEdge(
             new Geom2d_TrimmedCurve(line, 0, Math.Abs(dv)), s, 0, Math.Abs(dv));
-        if (!maker.IsDone) throw new InvalidOperationException($"vertical edge failed: {maker.Error}");
-        return maker.Edge;
+        if (!maker.IsDone()) throw new InvalidOperationException($"vertical edge failed: {maker.Error()}");
+        return maker.Edge();
     }
 }

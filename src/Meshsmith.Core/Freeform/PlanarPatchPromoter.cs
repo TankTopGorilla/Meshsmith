@@ -1,5 +1,25 @@
+using Meshsmith.Core.Brep;
 using Meshsmith.Core.Geometry;
-using Occt;
+using OCC.Core.BRep;
+using OCC.Core.BRepAdaptor;
+using OCC.Core.BRepBuilderAPI;
+using OCC.Core.BRepCheck;
+using OCC.Core.BRepGProp;
+using OCC.Core.BRepLib;
+using OCC.Core.BRepTools;
+using OCC.Core.GProp;
+using OCC.Core.Geom;
+using OCC.Core.Geom2d;
+using OCC.Core.Geom2dAPI;
+using OCC.Core.GeomAbs;
+using OCC.Core.TColStd;
+using OCC.Core.TColgp;
+using OCC.Core.TopAbs;
+using OCC.Core.TopExp;
+using OCC.Core.TopLoc;
+using OCC.Core.TopTools;
+using OCC.Core.TopoDS;
+using OCC.Core.gp;
 
 namespace Meshsmith.Core.Freeform;
 
@@ -20,7 +40,8 @@ public static class PlanarPatchPromoter
     public static (List<TopoDS_Face> Faces, int PromotedCount) TryPromotePlanarFaces(
         IReadOnlyList<TopoDS_Face> faces,
         double planarityTolMm = 0.08,
-        double minAreaMm2 = 150.0)
+        double minAreaMm2 = 150.0,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(faces);
 
@@ -30,7 +51,7 @@ public static class PlanarPatchPromoter
 
         // 1. Pre-sew to identify faces sharing any smooth seam (< 28 deg dihedral).
         //    Never use TopoDS_Face/TopoDS_Edge as C# Dictionary keys; use TopExp maps only.
-        var hasSmoothSeam = DetectFacesWithSmoothSeams(faces);
+        var hasSmoothSeam = DetectFacesWithSmoothSeams(faces, cancellationToken);
 
         int promoted = 0;
         for (int i = 0; i < count; i++)
@@ -50,21 +71,32 @@ public static class PlanarPatchPromoter
         return (result, promoted);
     }
 
-    private static bool[] DetectFacesWithSmoothSeams(IReadOnlyList<TopoDS_Face> faces)
+    private static bool[] DetectFacesWithSmoothSeams(IReadOnlyList<TopoDS_Face> faces, CancellationToken cancellationToken)
     {
         int count = faces.Count;
         var hasSmooth = new bool[count];
         if (count <= 1) return hasSmooth;
 
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            var sewer = new BRepBuilderAPI_Sewing(1e-3);
+            using var sewer = new BRepBuilderAPI_Sewing(1e-3);
             for (int i = 0; i < count; i++) sewer.Add(faces[i]);
-            sewer.Perform();
-            var sewed = sewer.SewedShape;
+            if (cancellationToken.CanBeCanceled)
+            {
+                using var prog = new OcctProgressBridge(cancellationToken);
+                sewer.Perform(prog.Start());
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            else
+            {
+                sewer.Perform();
+            }
+            var sewed = sewer.SewedShape();
 
-            TopExp.MapShapes(sewed, TopAbs_ShapeEnum.TopAbs_FACE, out var sewnFaceMap);
-            int sewnCount = sewnFaceMap.Extent;
+            var sewnFaceMap = new TopTools_IndexedMapOfShape();
+            TopExp.MapShapes(sewed, TopAbs_ShapeEnum.TopAbs_FACE, sewnFaceMap);
+            int sewnCount = sewnFaceMap.Extent();
             var sewnToInput = new int[sewnCount + 1];
             Array.Fill(sewnToInput, -1);
 
@@ -79,17 +111,18 @@ public static class PlanarPatchPromoter
                     sewnToInput[sIdx] = i;
             }
 
-            TopExp.MapShapesAndAncestors(sewed, TopAbs_ShapeEnum.TopAbs_EDGE, TopAbs_ShapeEnum.TopAbs_FACE, out var edgeFaces);
-            for (int ei = 1; ei <= edgeFaces.Size; ei++)
+            var edgeFaces = new TopTools_IndexedDataMapOfShapeListOfShape();
+            TopExp.MapShapesAndAncestors(sewed, TopAbs_ShapeEnum.TopAbs_EDGE, TopAbs_ShapeEnum.TopAbs_FACE, edgeFaces);
+            for (int ei = 1; ei <= edgeFaces.Extent(); ei++)
             {
-                var edge = (TopoDS_Edge)edgeFaces.FindKey(ei);
+                var edge = TopoDS.Edge(edgeFaces.FindKey(ei));
                 if (BRep_Tool.Degenerated(edge)) continue;
 
                 var adj = edgeFaces.FindFromIndex(ei);
-                if (adj.Size != 2) continue;
+                if (adj.Extent() != 2) continue;
 
-                var f1 = (TopoDS_Face)adj.First;
-                var f2 = (TopoDS_Face)adj.Last;
+                var f1 = TopoDS.Face(adj.First());
+                var f2 = TopoDS.Face(adj.Last());
                 if (f1.IsSame(f2)) continue;
 
                 bool measured = FreeformQualityAuditor.TryMeasureEdgeDihedralDeg(edge, f1, f2, out _, out double minDeg);
@@ -103,6 +136,10 @@ public static class PlanarPatchPromoter
             }
 
             GC.KeepAlive(sewer);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch
         {
@@ -123,18 +160,18 @@ public static class PlanarPatchPromoter
         try
         {
             var adapt = new BRepAdaptor_Surface(face, true);
-            if (adapt.Type != GeomAbs_SurfaceType.GeomAbs_BSplineSurface)
+            if (adapt.GetType() != GeomAbs_SurfaceType.GeomAbs_BSplineSurface)
                 return false;
 
-            // Use 3-arg SurfaceProperties overload (2-arg returns perimeter in Occt.NET 7.9.0!).
-            BRepGProp.SurfaceProperties(face, out var origProps, 1e-6);
-            double origArea = Math.Abs(origProps.Mass);
+            var origProps = new GProp_GProps();
+            BRepGProp.SurfaceProperties(face, origProps, 1e-6);
+            double origArea = Math.Abs(origProps.Mass());
             if (!double.IsFinite(origArea) || origArea < minAreaMm2)
                 return false;
 
-            var bs = adapt.BSpline; // Property in Occt.NET 7.9.0
-            var trsf = adapt.Trsf;
-            int nu = bs.NbUPoles, nv = bs.NbVPoles;
+            var bs = adapt.BSpline();
+            var trsf = adapt.Trsf();
+            int nu = bs.NbUPoles(), nv = bs.NbVPoles();
             var poles = new List<Vec3>(nu * nv);
             for (int r = 1; r <= nu; r++)
             for (int c = 1; c <= nv; c++)
@@ -144,13 +181,16 @@ public static class PlanarPatchPromoter
                 return false;
 
             // Orient fitted plane normal to match the original face's outward normal.
-            double uMid = 0.5 * (adapt.FirstUParameter + adapt.LastUParameter);
-            double vMid = 0.5 * (adapt.FirstVParameter + adapt.LastVParameter);
-            adapt.D1(uMid, vMid, out _, out var du, out var dv);
-            var faceN = Vec3.Cross(new Vec3(du.X, du.Y, du.Z), new Vec3(dv.X, dv.Y, dv.Z));
+            double uMid = 0.5 * (adapt.FirstUParameter() + adapt.LastUParameter());
+            double vMid = 0.5 * (adapt.FirstVParameter() + adapt.LastVParameter());
+            var d1p = new gp_Pnt();
+            var du = new gp_Vec();
+            var dv = new gp_Vec();
+            adapt.D1(uMid, vMid, ref d1p, ref du, ref dv);
+            var faceN = Vec3.Cross(new Vec3(du.X(), du.Y(), du.Z()), new Vec3(dv.X(), dv.Y(), dv.Z()));
             if (faceN.Length < 1e-12) return false;
             faceN = faceN.Normalized();
-            if (face.Orientation == TopAbs_Orientation.TopAbs_REVERSED) faceN = -faceN;
+            if (face.Orientation() == TopAbs_Orientation.TopAbs_REVERSED) faceN = -faceN;
             if (Vec3.Dot(normal, faceN) < 0) normal = -normal;
 
             // Verify pole planarity.
@@ -160,9 +200,9 @@ public static class PlanarPatchPromoter
             // Collect wires and sample 3D boundary curves to verify <= 4e-4 mm planarity.
             var origWires = new List<TopoDS_Wire>();
             var wEx = new TopExp_Explorer(face, TopAbs_ShapeEnum.TopAbs_WIRE);
-            while (wEx.More)
+            while (wEx.More())
             {
-                origWires.Add((TopoDS_Wire)wEx.Current);
+                origWires.Add(TopoDS.Wire(wEx.Current()));
                 wEx.Next();
             }
             if (origWires.Count == 0) return false;
@@ -173,13 +213,13 @@ public static class PlanarPatchPromoter
             foreach (var wire in origWires)
             {
                 var we = new BRepTools_WireExplorer(wire, face);
-                while (we.More)
+                while (we.More())
                 {
-                    var edge = we.Current;
+                    var edge = we.Current();
                     if (!BRep_Tool.Degenerated(edge))
                     {
                         var c3d = new BRepAdaptor_Curve(edge);
-                        double t0 = c3d.FirstParameter, t1 = c3d.LastParameter;
+                        double t0 = c3d.FirstParameter(), t1 = c3d.LastParameter();
                         if (!double.IsFinite(t0) || !double.IsFinite(t1) || Math.Abs(t1 - t0) < 1e-12)
                             return false;
                         for (int s = 0; s <= 16; s++)
@@ -234,33 +274,37 @@ public static class PlanarPatchPromoter
             projectedWires.Sort((a, b) => Math.Abs(b.SignedArea).CompareTo(Math.Abs(a.SignedArea)));
             var outer = projectedWires[0].SignedArea > 0
                 ? projectedWires[0].Wire
-                : (TopoDS_Wire)projectedWires[0].Wire.Reversed;
+                : TopoDS.Wire(projectedWires[0].Wire.Reversed());
 
             var faceMaker = new BRepBuilderAPI_MakeFace(plane, outer);
             for (int w = 1; w < projectedWires.Count; w++)
             {
                 var hole = projectedWires[w].SignedArea < 0
                     ? projectedWires[w].Wire
-                    : (TopoDS_Wire)projectedWires[w].Wire.Reversed;
+                    : TopoDS.Wire(projectedWires[w].Wire.Reversed());
                 faceMaker.Add(hole);
             }
 
-            if (!faceMaker.IsDone) return false;
-            var candidate = faceMaker.Face;
+            if (!faceMaker.IsDone()) return false;
+            var candidate = faceMaker.Face();
 
             if (!new BRepCheck_Analyzer(candidate).IsValid())
                 return false;
 
-            BRepGProp.SurfaceProperties(candidate, out var newProps, 1e-6);
-            double newArea = Math.Abs(newProps.Mass);
+            var newProps = new GProp_GProps();
+            BRepGProp.SurfaceProperties(candidate, newProps, 1e-6);
+            double newArea = Math.Abs(newProps.Mass());
             if (!double.IsFinite(newArea) || Math.Abs(newArea - origArea) / origArea > MaxAreaDeltaRatio)
                 return false;
 
             // Double-check promoted face normal agrees with original outward normal.
             var candAdapt = new BRepAdaptor_Surface(candidate, true);
-            candAdapt.D1(0.0, 0.0, out _, out var cdu, out var cdv);
-            var candN = Vec3.Cross(new Vec3(cdu.X, cdu.Y, cdu.Z), new Vec3(cdv.X, cdv.Y, cdv.Z)).Normalized();
-            if (candidate.Orientation == TopAbs_Orientation.TopAbs_REVERSED) candN = -candN;
+            var cp0 = new gp_Pnt();
+            var cdu = new gp_Vec();
+            var cdv = new gp_Vec();
+            candAdapt.D1(0.0, 0.0, ref cp0, ref cdu, ref cdv);
+            var candN = Vec3.Cross(new Vec3(cdu.X(), cdu.Y(), cdu.Z()), new Vec3(cdv.X(), cdv.Y(), cdv.Z())).Normalized();
+            if (candidate.Orientation() == TopAbs_Orientation.TopAbs_REVERSED) candN = -candN;
             if (Vec3.Dot(candN, faceN) < 0.99) return false;
 
             planeFace = candidate;
@@ -285,24 +329,24 @@ public static class PlanarPatchPromoter
 
         var edgeData = new List<(TopoDS_Edge Edge, BRepAdaptor_Curve Curve, double T0, double T1, bool Reversed, (double U, double V) StartUv, (double U, double V) EndUv)>();
         var we = new BRepTools_WireExplorer(origWire, origFace);
-        while (we.More)
+        while (we.More())
         {
-            var edge = we.Current;
+            var edge = we.Current();
             if (!BRep_Tool.Degenerated(edge))
             {
                 var c3d = new BRepAdaptor_Curve(edge);
-                double t0 = c3d.FirstParameter, t1 = c3d.LastParameter;
+                double t0 = c3d.FirstParameter(), t1 = c3d.LastParameter();
                 if (!double.IsFinite(t0) || !double.IsFinite(t1) || Math.Abs(t1 - t0) < 1e-12)
                     return false;
 
                 var p0 = Vec3.From(c3d.Value(t0));
                 var p1 = Vec3.From(c3d.Value(t1));
-                var vStartPt = Vec3.From(BRep_Tool.Pnt(we.CurrentVertex));
+                var vStartPt = Vec3.From(BRep_Tool.Pnt(we.CurrentVertex()));
                 double d0 = (vStartPt - p0).Length;
                 double d1 = (vStartPt - p1).Length;
                 bool rev = (p1 - p0).Length > 1e-7
                     ? d1 < d0
-                    : we.Orientation == TopAbs_Orientation.TopAbs_REVERSED;
+                    : we.Orientation() == TopAbs_Orientation.TopAbs_REVERSED;
 
                 var pStart = rev ? p1 : p0;
                 var pEnd = rev ? p0 : p1;
@@ -326,7 +370,7 @@ public static class PlanarPatchPromoter
 
             double u = 0.5 * (prev.EndUv.U + cur.StartUv.U);
             double v = 0.5 * (prev.EndUv.V + cur.StartUv.V);
-            verts[i] = new BRepBuilderAPI_MakeVertex(plane.Value(u, v)).Vertex;
+            verts[i] = new BRepBuilderAPI_MakeVertex(plane.Value(u, v)).Vertex();
         }
 
         var wireMaker = new BRepBuilderAPI_MakeWire();
@@ -342,8 +386,8 @@ public static class PlanarPatchPromoter
             wireMaker.Add(newEdge);
         }
 
-        if (!wireMaker.IsDone) return false;
-        projectedWire = wireMaker.Wire;
+        if (!wireMaker.IsDone()) return false;
+        projectedWire = wireMaker.Wire();
         BRepLib.BuildCurves3d(projectedWire, 1e-9);
         return true;
     }
@@ -387,76 +431,76 @@ public static class PlanarPatchPromoter
                 var line2d = new Geom2d_Line(new gp_Pnt2d(uvStart.U, uvStart.V), new gp_Dir2d(dx / chord, dy / chord));
                 var trimmed = new Geom2d_TrimmedCurve(line2d, 0.0, chord);
                 var em = new BRepBuilderAPI_MakeEdge(trimmed, plane, vStart, vEnd, 0.0, chord);
-                if (!em.IsDone) return false;
-                edge = em.Edge;
+                if (!em.IsDone()) return false;
+                edge = em.Edge();
                 return true;
             }
         }
 
         // 2. Exact affine projection for 3D B-spline curves (projects poles directly to 2D).
-        if (c3d.Type == GeomAbs_CurveType.GeomAbs_BSplineCurve)
+        if (c3d.GetType() == GeomAbs_CurveType.GeomAbs_BSplineCurve)
         {
-            var bs3 = c3d.BSpline;
-            var trsf = c3d.Trsf;
-            int np = bs3.NbPoles;
+            var bs3 = c3d.BSpline();
+            var trsf = c3d.Trsf();
+            int np = bs3.NbPoles();
             var poles2d = new TColgp_Array1OfPnt2d(1, np);
             for (int k = 1; k <= np; k++)
             {
                 var pt = Vec3.From(bs3.Pole(k).Transformed(trsf));
                 var uv = Project2d(pt, origin, uAxis, vAxis);
-                poles2d[k] = new gp_Pnt2d(uv.U, uv.V);
+                poles2d.SetValue(k, new gp_Pnt2d(uv.U, uv.V));
             }
 
-            int nk = bs3.NbKnots;
+            int nk = bs3.NbKnots();
             var knots = new TColStd_Array1OfReal(1, nk);
             var mults = new TColStd_Array1OfInteger(1, nk);
             for (int k = 1; k <= nk; k++)
             {
-                knots[k] = bs3.Knot(k);
-                mults[k] = bs3.Multiplicity(k);
+                knots.SetValue(k, bs3.Knot(k));
+                mults.SetValue(k, bs3.Multiplicity(k));
             }
 
             Geom2d_BSplineCurve bs2;
-            if (bs3.IsRational)
+            if (bs3.IsRational())
             {
                 var weights = new TColStd_Array1OfReal(1, np);
-                for (int k = 1; k <= np; k++) weights[k] = bs3.Weight(k);
-                bs2 = new Geom2d_BSplineCurve(poles2d, weights, knots, mults, bs3.Degree, bs3.IsPeriodic);
+                for (int k = 1; k <= np; k++) weights.SetValue(k, bs3.Weight(k));
+                bs2 = new Geom2d_BSplineCurve(poles2d, weights, knots, mults, bs3.Degree(), bs3.IsPeriodic());
             }
             else
             {
-                bs2 = new Geom2d_BSplineCurve(poles2d, knots, mults, bs3.Degree, bs3.IsPeriodic);
+                bs2 = new Geom2d_BSplineCurve(poles2d, knots, mults, bs3.Degree(), bs3.IsPeriodic());
             }
 
             var trimmed = new Geom2d_TrimmedCurve(bs2, t0, t1);
             var vFirst = reversed ? vEnd : vStart;
             var vLast = reversed ? vStart : vEnd;
             var em = new BRepBuilderAPI_MakeEdge(trimmed, plane, vFirst, vLast, t0, t1);
-            if (!em.IsDone) return false;
-            edge = reversed ? (TopoDS_Edge)em.Edge.Reversed : em.Edge;
+            if (!em.IsDone()) return false;
+            edge = reversed ? TopoDS.Edge(em.Edge().Reversed()) : em.Edge();
             return true;
         }
 
         // 3. General curve fallback: sample 2D projected points and fit C2 2D B-spline.
         const int Samples = 17;
         var arr = new TColgp_Array1OfPnt2d(1, Samples);
-        arr[1] = new gp_Pnt2d(uvStart.U, uvStart.V);
-        arr[Samples] = new gp_Pnt2d(uvEnd.U, uvEnd.V);
+        arr.SetValue(1, new gp_Pnt2d(uvStart.U, uvStart.V));
+        arr.SetValue(Samples, new gp_Pnt2d(uvEnd.U, uvEnd.V));
         for (int s = 1; s < Samples - 1; s++)
         {
             double frac = (double)s / (Samples - 1);
             double t = reversed ? t1 - frac * (t1 - t0) : t0 + frac * (t1 - t0);
             var uv = Project2d(Vec3.From(c3d.Value(t)), origin, uAxis, vAxis);
-            arr[s + 1] = new gp_Pnt2d(uv.U, uv.V);
+            arr.SetValue(s + 1, new gp_Pnt2d(uv.U, uv.V));
         }
 
         var fitter = new Geom2dAPI_PointsToBSpline(arr, 3, 8, GeomAbs_Shape.GeomAbs_C2, 1e-6);
-        if (!fitter.IsDone) return false;
-        var curve2d = fitter.Curve;
-        double f0 = curve2d.FirstParameter, f1 = curve2d.LastParameter;
+        if (!fitter.IsDone()) return false;
+        var curve2d = fitter.Curve();
+        double f0 = curve2d.FirstParameter(), f1 = curve2d.LastParameter();
         var emGen = new BRepBuilderAPI_MakeEdge(new Geom2d_TrimmedCurve(curve2d, f0, f1), plane, vStart, vEnd, f0, f1);
-        if (!emGen.IsDone) return false;
-        edge = emGen.Edge;
+        if (!emGen.IsDone()) return false;
+        edge = emGen.Edge();
         return true;
     }
 
@@ -471,13 +515,14 @@ public static class PlanarPatchPromoter
         var pts = new List<gp_Pnt2d>();
         var loc = new TopLoc_Location();
         var wex = new BRepTools_WireExplorer(wire);
-        while (wex.More)
+        while (wex.More())
         {
-            var edge = wex.Current;
-            var pc = BRep_Tool.CurveOnSurface(edge, surface, loc, out double first, out double last);
+            var edge = wex.Current();
+            double first = 0, last = 0;
+            var pc = BRep_Tool.CurveOnSurface(edge, surface, loc, ref first, ref last);
             if (pc is not null)
             {
-                bool rev = edge.Orientation == TopAbs_Orientation.TopAbs_REVERSED;
+                bool rev = edge.Orientation() == TopAbs_Orientation.TopAbs_REVERSED;
                 const int Samples = 8;
                 for (int k = 0; k < Samples; k++)
                 {
@@ -495,7 +540,7 @@ public static class PlanarPatchPromoter
         {
             var p = pts[i];
             var q = pts[(i + 1) % pts.Count];
-            area += p.X * q.Y - q.X * p.Y;
+            area += p.X() * q.Y() - q.X() * p.Y();
         }
         return area * 0.5;
     }

@@ -31,7 +31,7 @@
 
   <ItemGroup>
     <PackageReference Include="HelixToolkit.Wpf" Version="3.1.2" />
-    <PackageReference Include="Occt.NET" Version="7.9.0" />
+    <PackageReference Include="NetOcc" Version="8.0.1.1" />
     <ProjectReference Include="../Meshsmith.Core/Meshsmith.Core.csproj" />
   </ItemGroup>
 
@@ -40,7 +40,7 @@
   </ItemGroup>
 
   <!-- The conversion worker is a separate process by design; it is copied beside the binary that
-       spawns it so the two share one occt\ folder instead of shipping the natives twice. -->
+       spawns it so the two share one native runtime folder instead of shipping the natives twice. -->
   <Target Name="CopyConversionWorker" AfterTargets="Build">
     <ItemGroup>
       <WorkerPayload Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0-windows7.0/Meshsmith.Worker.exe" />
@@ -51,20 +51,15 @@
     <Copy SourceFiles="@(WorkerPayload)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
   </Target>
 
-  <!-- Publish has its own item list: the worker payload and the OCCT natives that the build
-       target copied to $(OutDir) are not part of it, so a published folder could not convert.
-       Copy both into $(PublishDir) explicitly. -->
+  <!-- Publish has its own item list: the worker payload is not part of it automatically,
+       so copy it into $(PublishDir) explicitly (NetOcc native runtimes publish automatically). -->
   <Target Name="PublishConversionWorker" AfterTargets="Publish">
     <ItemGroup>
       <WorkerPublish Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0-windows7.0/Meshsmith.Worker.exe" />
       <WorkerPublish Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0-windows7.0/Meshsmith.Worker.dll" />
       <WorkerPublish Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0-windows7.0/Meshsmith.Worker.deps.json" />
       <WorkerPublish Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0-windows7.0/Meshsmith.Worker.runtimeconfig.json" />
-      <OcctPublish Include="$(OutDir)occt/**/*" />
     </ItemGroup>
     <Copy SourceFiles="@(WorkerPublish)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
-    <Copy SourceFiles="@(OcctPublish)"
-          DestinationFiles="@(OcctPublish->'$(PublishDir)occt\%(RecursiveDir)%(Filename)%(Extension)')"
-          SkipUnchangedFiles="true" />
   </Target>
 </Project>

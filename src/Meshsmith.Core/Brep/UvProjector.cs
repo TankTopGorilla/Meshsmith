@@ -1,6 +1,7 @@
 using Meshsmith.Core.Fit;
 using Meshsmith.Core.Geometry;
-using Occt;
+using OCC.Core.Geom;
+using OCC.Core.GeomAPI;
 
 namespace Meshsmith.Core.Brep;
 
@@ -13,16 +14,17 @@ public static class UvProjector
         for (int i = 0; i < points.Count; i++)
         {
             var proj = new GeomAPI_ProjectPointOnSurf(points[i].ToPnt(), surface);
-            if (!proj.IsDone || proj.NbPoints < 1)
+            if (!proj.IsDone() || proj.NbPoints() < 1)
                 throw new InvalidOperationException("projection onto fitted surface failed");
 
-            proj.Parameters(1, out double u, out double v);
+            double u = 0, v = 0;
+            proj.Parameters(1, ref u, ref v);
             result[i] = (u, v);
         }
 
         // Unwrap every periodic parameter, so a full revolution becomes a 2*pi span, not a jump to 0.
-        Unwrap(result, surface.IsUPeriodic ? surface.UPeriod : 0, u: true);
-        Unwrap(result, surface.IsVPeriodic ? surface.VPeriod : 0, u: false);
+        Unwrap(result, surface.IsUPeriodic() ? surface.UPeriod() : 0, u: true);
+        Unwrap(result, surface.IsVPeriodic() ? surface.VPeriod() : 0, u: false);
 
         // Close the loop explicitly. On a periodic surface the closing point must be the
         // representative of the first point NEXT TO the last one (u = 2*pi for a full band), not
@@ -31,8 +33,8 @@ public static class UvProjector
         // patch as a full band (12x its area) and sent it into BuildPeriodicBand.
         var first = result[0];
         var last = result[^1];
-        double closeU = ClosePoint(first.U, last.U, surface.IsUPeriodic ? surface.UPeriod : 0, result, u: true);
-        double closeV = ClosePoint(first.V, last.V, surface.IsVPeriodic ? surface.VPeriod : 0, result, u: false);
+        double closeU = ClosePoint(first.U, last.U, surface.IsUPeriodic() ? surface.UPeriod() : 0, result, u: true);
+        double closeV = ClosePoint(first.V, last.V, surface.IsVPeriodic() ? surface.VPeriod() : 0, result, u: false);
         return result.Append((closeU, closeV)).ToArray();
     }
 

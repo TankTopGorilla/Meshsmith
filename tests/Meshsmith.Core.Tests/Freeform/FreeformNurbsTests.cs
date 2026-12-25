@@ -3,7 +3,19 @@ using Meshsmith.Core.Export;
 using Meshsmith.Core.Freeform;
 using Meshsmith.Core.Geometry;
 using Meshsmith.Core.Mesh;
-using Occt;
+using OCC.Core.BOPAlgo;
+using OCC.Core.BRepAdaptor;
+using OCC.Core.BRepAlgoAPI;
+using OCC.Core.BRepCheck;
+using OCC.Core.BRepGProp;
+using OCC.Core.BRepPrimAPI;
+using OCC.Core.GProp;
+using OCC.Core.IFSelect;
+using OCC.Core.STEPControl;
+using OCC.Core.TopAbs;
+using OCC.Core.TopExp;
+using OCC.Core.TopoDS;
+using OCC.Core.gp;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -432,70 +444,74 @@ public sealed class FreeformNurbsTests(ITestOutputHelper output)
         Assert.Equal(IFSelect_ReturnStatus.IFSelect_RetDone, reader.ReadFile(stepPath));
         reader.TransferRoots();
         var shape = reader.OneShape();
-        Assert.False(shape.IsNull);
+        Assert.False(shape.IsNull());
         return shape;
     }
 
     private void AssertC1ContinuityAndNoSmallEdges(string stepPath, bool checkSelfInter = false)
     {
         var shape = ReadStepShape(stepPath);
-        var aa = new BOPAlgo_ArgumentAnalyzer
-        {
-            Shape1 = shape,
-            ArgumentTypeMode = false,
-            SelfInterMode = checkSelfInter,
-            SmallEdgeMode = true,
-            RebuildFaceMode = false,
-            TangentMode = false,
-            MergeVertexMode = false,
-            MergeEdgeMode = false,
-            ContinuityMode = true,
-            CurveOnSurfaceMode = true
-        };
+        var aa = new BOPAlgo_ArgumentAnalyzer();
+        aa.SetShape1(shape);
+        aa.ArgumentTypeMode() = false;
+        aa.SelfInterMode() = checkSelfInter;
+        aa.SmallEdgeMode() = true;
+        aa.RebuildFaceMode() = false;
+        aa.TangentMode() = false;
+        aa.MergeVertexMode() = false;
+        aa.MergeEdgeMode() = false;
+        aa.ContinuityMode() = true;
+        aa.CurveOnSurfaceMode() = true;
         aa.Perform();
-        if (aa.HasFaulty)
+        if (aa.HasFaulty())
         {
             var flags = new List<string>();
             void TestFlag(string name, Action<BOPAlgo_ArgumentAnalyzer> cfg)
             {
-                var sub = new BOPAlgo_ArgumentAnalyzer
-                {
-                    Shape1 = shape, ArgumentTypeMode = false, SelfInterMode = false,
-                    SmallEdgeMode = false, RebuildFaceMode = false, TangentMode = false,
-                    MergeVertexMode = false, MergeEdgeMode = false, ContinuityMode = false, CurveOnSurfaceMode = false
-                };
+                var sub = new BOPAlgo_ArgumentAnalyzer();
+                sub.SetShape1(shape);
+                sub.ArgumentTypeMode() = false;
+                sub.SelfInterMode() = false;
+                sub.SmallEdgeMode() = false;
+                sub.RebuildFaceMode() = false;
+                sub.TangentMode() = false;
+                sub.MergeVertexMode() = false;
+                sub.MergeEdgeMode() = false;
+                sub.ContinuityMode() = false;
+                sub.CurveOnSurfaceMode() = false;
                 cfg(sub);
                 sub.Perform();
-                if (sub.HasFaulty) flags.Add(name);
+                if (sub.HasFaulty()) flags.Add(name);
             }
-            TestFlag("Continuity", x => x.ContinuityMode = true);
-            TestFlag("SmallEdge", x => x.SmallEdgeMode = true);
-            TestFlag("PCurve", x => x.CurveOnSurfaceMode = true);
+            TestFlag("Continuity", x => x.ContinuityMode() = true);
+            TestFlag("SmallEdge", x => x.SmallEdgeMode() = true);
+            TestFlag("PCurve", x => x.CurveOnSurfaceMode() = true);
             if (checkSelfInter && flags.Count == 0) flags.Add("SelfInter");
 
             var details = new List<string>();
             int idx = 0;
-            foreach (var item in aa.CheckResult)
+            foreach (var item in aa.GetCheckResult())
             {
                 if (idx < 10)
                 {
                     var fList = new List<string>();
-                    foreach (var fs in item.FaultyShapes1)
+                    foreach (var fs in item.GetFaultyShapes1())
                     {
-                        if (fs.IsNull) { fList.Add("null"); continue; }
-                        if (fs.ShapeType == TopAbs_ShapeEnum.TopAbs_FACE)
+                        if (fs.IsNull()) { fList.Add("null"); continue; }
+                        if (fs.ShapeType() == TopAbs_ShapeEnum.TopAbs_FACE)
                         {
-                            var f = (TopoDS_Face)fs;
-                            BRepGProp.SurfaceProperties(f, out var sp, 1e-4);
+                            var f = TopoDS.Face(fs);
+                            var sp = new GProp_GProps();
+                            BRepGProp.SurfaceProperties(f, sp, 1e-4);
                             var ad = new BRepAdaptor_Surface(f, true);
-                            fList.Add($"Face(area={sp.Mass:F1}, u=[{ad.FirstUParameter:F0},{ad.LastUParameter:F0}], v=[{ad.FirstVParameter:F0},{ad.LastVParameter:F0}])");
+                            fList.Add($"Face(area={sp.Mass():F1}, u=[{ad.FirstUParameter():F0},{ad.LastUParameter():F0}], v=[{ad.FirstVParameter():F0},{ad.LastVParameter():F0}])");
                         }
                         else
                         {
-                            fList.Add(fs.ShapeType.ToString());
+                            fList.Add(fs.ShapeType().ToString());
                         }
                     }
-                    details.Add($"[{idx}] {item.CheckStatus}: {string.Join(" | ", fList)}");
+                    details.Add($"[{idx}] {item.GetCheckStatus()}: {string.Join(" | ", fList)}");
                 }
                 idx++;
             }
@@ -509,8 +525,9 @@ public sealed class FreeformNurbsTests(ITestOutputHelper output)
     {
         AssertC1ContinuityAndNoSmallEdges(stepPath, checkSelfInter);
         var shape = ReadStepShape(stepPath);
-        BRepGProp.VolumeProperties(shape, out var origProps, true);
-        double origVol = Math.Abs(origProps.Mass);
+        var origProps = new GProp_GProps();
+        BRepGProp.VolumeProperties(shape, origProps, true);
+        double origVol = Math.Abs(origProps.Mass());
         Assert.True(origVol > 0);
 
         // Pick the largest NURBS face midpoint so the boolean cut always intersects a real wall
@@ -518,13 +535,14 @@ public sealed class FreeformNurbsTests(ITestOutputHelper output)
         TopoDS_Face? bestFace = null;
         double bestArea = -1.0;
         var fex = new TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_FACE);
-        while (fex.More)
+        while (fex.More())
         {
-            var f = (TopoDS_Face)fex.Current;
-            BRepGProp.SurfaceProperties(f, out var sp, 1e-4);
-            if (sp.Mass > bestArea)
+            var f = TopoDS.Face(fex.Current());
+            var sp = new GProp_GProps();
+            BRepGProp.SurfaceProperties(f, sp, 1e-4);
+            if (sp.Mass() > bestArea)
             {
-                bestArea = sp.Mass;
+                bestArea = sp.Mass();
                 bestFace = f;
             }
             fex.Next();
@@ -532,21 +550,22 @@ public sealed class FreeformNurbsTests(ITestOutputHelper output)
         Assert.NotNull(bestFace);
         var adapt = new BRepAdaptor_Surface(bestFace!, true);
         var mid = adapt.Value(
-            0.5 * (adapt.FirstUParameter + adapt.LastUParameter),
-            0.5 * (adapt.FirstVParameter + adapt.LastVParameter));
+            0.5 * (adapt.FirstUParameter() + adapt.LastUParameter()),
+            0.5 * (adapt.FirstVParameter() + adapt.LastVParameter()));
         double half = Math.Clamp(Math.Sqrt(bestArea) * 0.25, 8.0, 35.0);
 
         var tool = new BRepPrimAPI_MakeBox(
-            new gp_Pnt(mid.X - half, mid.Y - half, mid.Z - half),
-            new gp_Pnt(mid.X + half, mid.Y + half, mid.Z + half)).Shape;
+            new gp_Pnt(mid.X() - half, mid.Y() - half, mid.Z() - half),
+            new gp_Pnt(mid.X() + half, mid.Y() + half, mid.Z() + half)).Shape();
         var cut = new BRepAlgoAPI_Cut(shape, tool);
-        Assert.True(cut.IsDone, $"OCCT BRepAlgoAPI_Cut failed on {Path.GetFileName(stepPath)}");
-        Assert.False(cut.HasErrors, $"OCCT BRepAlgoAPI_Cut reported errors on {Path.GetFileName(stepPath)}");
-        var cutShape = cut.Shape;
+        Assert.True(cut.IsDone(), $"OCCT BRepAlgoAPI_Cut failed on {Path.GetFileName(stepPath)}");
+        Assert.False(cut.HasErrors(), $"OCCT BRepAlgoAPI_Cut reported errors on {Path.GetFileName(stepPath)}");
+        var cutShape = cut.Shape();
         Assert.True(new BRepCheck_Analyzer(cutShape).IsValid(), $"Boolean cut result failed BRepCheck_Analyzer on {Path.GetFileName(stepPath)}");
 
-        BRepGProp.VolumeProperties(cutShape, out var cutProps, true);
-        double cutVol = Math.Abs(cutProps.Mass);
+        var cutProps = new GProp_GProps();
+        BRepGProp.VolumeProperties(cutShape, cutProps, true);
+        double cutVol = Math.Abs(cutProps.Mass());
         Assert.True(cutVol > 0 && cutVol < origVol * 0.9999,
             $"Expected boolean cut to remove material cleanly (orig={origVol:F1}, cut={cutVol:F1} mm^3)");
         output.WriteLine($"  CAD Boolean Cut OK ({Path.GetFileName(stepPath)}): {origVol:F0} -> {cutVol:F0} mm^3 (-{origVol - cutVol:F0} mm^3)");

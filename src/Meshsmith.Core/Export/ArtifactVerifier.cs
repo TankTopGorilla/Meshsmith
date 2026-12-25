@@ -1,5 +1,14 @@
 using System.Globalization;
-using Occt;
+using Meshsmith.Core.Brep;
+using OCC.Core.BRepCheck;
+using OCC.Core.BRepGProp;
+using OCC.Core.GProp;
+using OCC.Core.IFSelect;
+using OCC.Core.IGESControl;
+using OCC.Core.STEPControl;
+using OCC.Core.TopAbs;
+using OCC.Core.TopExp;
+using OCC.Core.TopoDS;
 
 namespace Meshsmith.Core.Export;
 
@@ -30,8 +39,9 @@ public static class ArtifactVerifier
 
         int faces = Count(shape, TopAbs_ShapeEnum.TopAbs_FACE);
         int solids = Count(shape, TopAbs_ShapeEnum.TopAbs_SOLID);
-        BRepGProp.VolumeProperties(shape, out GProp_GProps props);
-        double volume = props.Mass;
+        var props = new GProp_GProps();
+        BRepGProp.VolumeProperties(shape, props);
+        double volume = props.Mass();
         bool valid = new BRepCheck_Analyzer(shape).IsValid();
 
         double delta = expectedVolume > 1e-9
@@ -66,10 +76,8 @@ public static class ArtifactVerifier
     /// a round trip (measured on the salvaged Body11 body: +10015.24 in memory, -11575.65 read back),
     /// so a volume comparison rejects every open shell. Area survives the same trip.</para>
     ///
-    /// <para>The area is read from <see cref="TopoDS_Shape.Area"/>, not from
-    /// <c>BRepGProp.SurfaceProperties</c>: on this binding (Occt.NET 7.9.0) SurfaceProperties returns
-    /// the PERIMETER - it agrees with LinearProperties to the digit, measured at 4.0 against an area of
-    /// 1.0 on a unit quad. BRepTests.cs:46 and ConversionPipeline.cs:645 record the same trap.</para>
+    /// <para>The area is read via <see cref="OcctCompat.Area"/> (<c>BRepGProp.SurfaceProperties</c>),
+    /// which returns exact surface area on NetOcc / OCCT 8.0.1.</para>
     ///
     /// <para>The solid check is deliberately not part of the verdict: an open shell is expected to fail
     /// it, and that is what the caller opted into by choosing this method.</para>
@@ -91,7 +99,7 @@ public static class ArtifactVerifier
 
         int faces = Count(shape, TopAbs_ShapeEnum.TopAbs_FACE);
         int solids = Count(shape, TopAbs_ShapeEnum.TopAbs_SOLID);
-        double area = shape.Area;
+        double area = shape.Area();
         bool valid = new BRepCheck_Analyzer(shape).IsValid();
 
         double delta = expectedArea > 1e-9
@@ -124,7 +132,7 @@ public static class ArtifactVerifier
         {
             var iges = new IGESControl_Reader();
             iges.ReadFile(path);
-            if (iges.TransferRoots() == 0 || iges.NbShapes == 0)
+            if (iges.TransferRoots() == 0 || iges.NbShapes() == 0)
             {
                 shape = default!;
                 return false;
@@ -152,7 +160,7 @@ public static class ArtifactVerifier
     {
         int count = 0;
         var explorer = new TopExp_Explorer(shape, kind);
-        while (explorer.More)
+        while (explorer.More())
         {
             count++;
             explorer.Next();

@@ -1,4 +1,17 @@
-using Occt;
+using Meshsmith.Core.Brep;
+using OCC.Core.BRepBuilderAPI;
+using OCC.Core.BRepCheck;
+using OCC.Core.BRepGProp;
+using OCC.Core.BRepLib;
+using OCC.Core.GProp;
+using OCC.Core.Geom;
+using OCC.Core.Geom2d;
+using OCC.Core.GeomAPI;
+using OCC.Core.GeomProjLib;
+using OCC.Core.TopAbs;
+using OCC.Core.TopExp;
+using OCC.Core.TopoDS;
+using OCC.Core.gp;
 
 namespace Meshsmith.Core.Rag;
 
@@ -56,9 +69,9 @@ public static class RagBody
         if (cylinder is null || bottom is null || top is null) return null;
 
         var circ = new GeomAPI_IntSS(cylinder, bottom, SurfaceIntersector.Tolerance);
-        if (!circ.IsDone || circ.NbLines < 1) return null;
+        if (!circ.IsDone() || circ.NbLines() < 1) return null;
         var ell = new GeomAPI_IntSS(cylinder, top, SurfaceIntersector.Tolerance);
-        if (!ell.IsDone || ell.NbLines < 1) return null;
+        if (!ell.IsDone() || ell.NbLines() < 1) return null;
 
         var circle = circ.Line(1);
         var ellipse = ell.Line(1);
@@ -106,7 +119,7 @@ public static class RagBody
                                  uStart, uEnd);
             if (face is null) return null;
 
-            bandArea += face.Area;
+            bandArea += face.Area();
             faces.Add(face);
         }
 
@@ -124,25 +137,24 @@ public static class RagBody
         sew.Perform();
 
         var shells = new List<TopoDS_Shell>();
-        for (var ex = new TopExp_Explorer(sew.SewedShape, TopAbs_ShapeEnum.TopAbs_SHELL); ex.More; ex.Next())
-            shells.Add((TopoDS_Shell)ex.Current);
+        for (var ex = new TopExp_Explorer(sew.SewedShape(), TopAbs_ShapeEnum.TopAbs_SHELL); ex.More(); ex.Next())
+            shells.Add(TopoDS.Shell(ex.Current()));
 
-        int freeEdges = sew.NbFreeEdges;
+        int freeEdges = sew.NbFreeEdges();
         if (shells.Count != 1)
             return new RagBodyResult(shells.Count, freeEdges, false, 0, bandArea, faces);
 
         var maker = new BRepBuilderAPI_MakeSolid(shells[0]);
-        if (!maker.IsDone)
+        if (!maker.IsDone())
             return new RagBodyResult(1, freeEdges, false, 0, bandArea, faces);
 
-        var solid = maker.Solid;
+        var solid = maker.Solid();
         bool valid = new BRepCheck_Analyzer(solid).IsValid();
 
-        // BRepGProp, not TopoDS_Shape.Volume: the wrapper's surface/volume helpers are not reliable
-        // in this binding (BRepTests records SurfaceProperties returning the PERIMETER).
-        BRepGProp.VolumeProperties(solid, out var props);
+        var props = new GProp_GProps();
+        BRepGProp.VolumeProperties(solid, props);
 
-        return new RagBodyResult(1, freeEdges, valid, Math.Abs(props.Mass), bandArea, faces);
+        return new RagBodyResult(1, freeEdges, valid, Math.Abs(props.Mass()), bandArea, faces);
     }
 
     /// <summary>
@@ -171,7 +183,7 @@ public static class RagBody
         var wire = new BRepBuilderAPI_MakeWire();
         wire.Add(bottom);
         wire.Add(endSeam);
-        wire.Add((TopoDS_Edge)top.Reversed);
+        wire.Add(TopoDS.Edge(top.Reversed()));
         wire.Add(startSeam);
 
         // Mandatory (fact 12): a pcurve-only edge has no 3D curve, and BRep_Tool.Curve then reports a
@@ -183,16 +195,17 @@ public static class RagBody
         // times looser than the tolerance the body must close at. The arcs then miss their cap
         // counterparts by that amount and the sew reports every one of them free (measured: free=8 at
         // 1e-7, free=0 at 1e-6 - the missing decade is entirely this). At 1e-9 the error is 3.9e-10.
-        BRepLib.BuildCurves3d(wire.Wire, CurveTolerance);
-        if (!wire.IsDone) return null;
+        if (!wire.IsDone()) return null;
+        var builtWire = wire.Wire();
+        BRepLib.BuildCurves3d(builtWire, CurveTolerance);
 
-        var maker = new BRepBuilderAPI_MakeFace(surface, wire.Wire);
-        if (!maker.IsDone) return null;
+        var maker = new BRepBuilderAPI_MakeFace(surface, builtWire);
+        if (!maker.IsDone()) return null;
 
         // A wire edge without a pcurve on THIS surface yields area 0 with IsDone=True and no
         // exception (fact 11), so the area is the only witness that the trim actually happened.
-        var face = maker.Face;
-        return face.Area > 1e-6 ? face : null;
+        var face = maker.Face();
+        return face.Area() > 1e-6 ? face : null;
     }
 
     /// <summary>A generator line at constant u from <paramref name="vFrom"/> to
@@ -213,8 +226,8 @@ public static class RagBody
         var maker = new BRepBuilderAPI_MakeEdge(
             new Geom2d_TrimmedCurve(line, 0, length), surface, 0, length);
 
-        if (!maker.IsDone) return null;
-        return maker.Edge;
+        if (!maker.IsDone()) return null;
+        return maker.Edge();
     }
 
     /// <summary>
@@ -250,19 +263,20 @@ public static class RagBody
         var wire = new BRepBuilderAPI_MakeWire();
         wire.Add(first);
         wire.Add(second);
-        if (!wire.IsDone) return null;
-        BRepLib.BuildCurves3d(wire.Wire, CurveTolerance);
+        if (!wire.IsDone()) return null;
+        var builtWire = wire.Wire();
+        BRepLib.BuildCurves3d(builtWire, CurveTolerance);
 
-        var maker = new BRepBuilderAPI_MakeFace(plane, wire.Wire);
-        if (!maker.IsDone) return null;
+        var maker = new BRepBuilderAPI_MakeFace(plane, builtWire);
+        if (!maker.IsDone()) return null;
 
-        var face = maker.Face;
-        return face.Area > 1e-6 ? face : null;
+        var face = maker.Face();
+        return face.Area() > 1e-6 ? face : null;
     }
 
     private static double Period(Geom_Surface surface)
     {
-        try { if (surface.IsUPeriodic && surface.UPeriod > 0) return surface.UPeriod; }
+        try { if (surface.IsUPeriodic() && surface.UPeriod() > 0) return surface.UPeriod(); }
         catch (Exception) { /* not every surface answers */ }
         return TwoPi;
     }
@@ -298,7 +312,7 @@ public static class RagBody
 
         public static UvCurve? Project(Geom_Surface surface, Geom_Curve curve)
         {
-            double t0 = curve.FirstParameter, t1 = curve.LastParameter;
+            double t0 = curve.FirstParameter(), t1 = curve.LastParameter();
             if (!(t1 > t0)) return null;
 
             Geom2d_Curve? pcurve;
@@ -317,7 +331,7 @@ public static class RagBody
                 // Value(t) on a Curve2d from Curve2d() shares its parameter domain with the 3D
                 // curve (fact 9), so this is the same t the edge will be trimmed at.
                 double raw;
-                try { raw = pcurve.Value(t[i]).X; }
+                try { raw = pcurve.Value(t[i]).X(); }
                 catch (Exception) { return null; }
 
                 u[i] = raw;
@@ -379,11 +393,11 @@ public static class RagBody
         /// it to the nearest representative is what keeps the bisection monotone ACROSS that seam.</summary>
         private double OnBranch(double t, double reference)
         {
-            double raw = Pcurve.Value(t).X;
+            double raw = Pcurve.Value(t).X();
             return raw + _period * Math.Round((reference - raw) / _period);
         }
 
         /// <summary>The v of the pcurve at <paramref name="t"/> - the height up the cylinder.</summary>
-        public double VAt(double t) => Pcurve.Value(t).Y;
+        public double VAt(double t) => Pcurve.Value(t).Y();
     }
 }

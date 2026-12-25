@@ -1,4 +1,4 @@
-using Occt;
+using OCC.Core.gp;
 
 namespace Meshsmith.Core.Geometry;
 
@@ -22,7 +22,7 @@ public readonly record struct Vec3(double X, double Y, double Z)
     public bool IsFinite => double.IsFinite(X) && double.IsFinite(Y) && double.IsFinite(Z);
 
     public gp_Pnt ToPnt() => new(X, Y, Z);
-    public static Vec3 From(gp_Pnt p) => new(p.X, p.Y, p.Z);
+    public static Vec3 From(gp_Pnt p) => new(p.X(), p.Y(), p.Z());
 
     public static Vec3 Mean(IEnumerable<Vec3> pts)
     {

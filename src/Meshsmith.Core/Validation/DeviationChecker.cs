@@ -1,7 +1,12 @@
+using Meshsmith.Core.Brep;
 using Meshsmith.Core.Fit;
 using Meshsmith.Core.Geometry;
 using Meshsmith.Core.Mesh;
-using Occt;
+using OCC.Core.BRep;
+using OCC.Core.TopAbs;
+using OCC.Core.TopExp;
+using OCC.Core.TopLoc;
+using OCC.Core.TopoDS;
 
 namespace Meshsmith.Core.Validation;
 
@@ -10,7 +15,8 @@ public static class DeviationChecker
     /// <summary>Farthest sampled distance mesh->model and model->mesh, in model units.</summary>
     public static double Compute(MeshData mesh, IReadOnlyList<ClassifiedRegion> regions,
                                  int[] triangleRegion, TopoDS_Shape shape, double tol,
-                                 bool[]? regionShippedAsAnalytic = null)
+                                 bool[]? regionShippedAsAnalytic = null,
+                                 CancellationToken cancellationToken = default)
     {
         double worst = 0;
 
@@ -30,18 +36,22 @@ public static class DeviationChecker
         // model -> mesh: tessellate the ACTUAL faces (points inside the trims) and measure
         // every node against the mesh. Projecting a bounding box onto the primitive samples
         // the far side of a cylinder and reports a huge fake deviation.
-        _ = new BRepMesh_IncrementalMesh(shape, Math.Max(tol * 0.25, 1e-4), false, 0.3);
+        OcctCompat.MeshShape(shape, Math.Max(tol * 0.25, 1e-4), isRelative: false, angularDeflection: 0.3,
+                             cancellationToken: cancellationToken);
         var grid = new TriangleGrid(mesh);
 
         var ex = new TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_FACE);
-        while (ex.More)
+        while (ex.More())
         {
-            var face = (TopoDS_Face)ex.Current;
-            var tri = BRep_Tool.Triangulation(face, out var loc);
+            cancellationToken.ThrowIfCancellationRequested();
+            var face = TopoDS.Face(ex.Current());
+            var loc = new TopLoc_Location();
+            var tri = BRep_Tool.Triangulation(face, loc);
             if (tri != null)
             {
-                var trsf = loc.Transformation;
-                for (int i = 1; i <= tri.NbNodes; i++)
+                var trsf = loc.Transformation();
+                int nbNodes = tri.NbNodes();
+                for (int i = 1; i <= nbNodes; i++)
                     worst = Math.Max(worst, grid.DistanceToSurface(Vec3.From(tri.Node(i).Transformed(trsf))));
             }
             ex.Next();   // unconditional: a continue that skips this is an infinite native loop

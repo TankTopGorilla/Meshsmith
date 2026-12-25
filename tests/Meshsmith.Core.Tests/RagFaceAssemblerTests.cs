@@ -4,7 +4,7 @@ using Meshsmith.Core.Geometry;
 using Meshsmith.Core.Mesh;
 using Meshsmith.Core.Rag;
 using Meshsmith.Core.Tests.Fixtures;
-using Occt;
+using OCC.Core.BRepCheck;
 using Xunit;
 
 namespace Meshsmith.Core.Tests;
@@ -33,7 +33,7 @@ public class RagFaceAssemblerTests
         // Assert.Equal means "to this many DECIMAL PLACES", which is a 0.05 band here and cannot
         // accommodate the fitter's own 0.00268 mm radius bias (measured fitted radius 19.997319,
         // so the exact area of the fitted band is 1256.468607 - the correct answer for this surface).
-        double area = assembled.Value.Faces.Sum(f => f.Area);
+        double area = assembled.Value.Faces.Sum(f => f.Area());
         Assert.Equal(2 * Math.PI * 20 * 10, area, 1.0);
 
         foreach (var f in assembled.Value.Faces)

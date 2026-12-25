@@ -1,7 +1,16 @@
 using Meshsmith.Core.Brep;
 using Meshsmith.Core.Geometry;
 using Meshsmith.Core.Rag;
-using Occt;
+using OCC.Core.BRep;
+using OCC.Core.BRepBuilderAPI;
+using OCC.Core.BRepLib;
+using OCC.Core.Geom;
+using OCC.Core.GeomAPI;
+using OCC.Core.GeomProjLib;
+using OCC.Core.TopAbs;
+using OCC.Core.TopExp;
+using OCC.Core.TopoDS;
+using OCC.Core.gp;
 using Xunit;
 
 namespace Meshsmith.Core.Tests;
@@ -22,10 +31,11 @@ public class PcurvedEdgeTests
         // BRep_Tool.Curve returns NULL with span [0,0] on all four edges - while the face AREA stays
         // exactly 628.3185, so the area assertion below cannot see the omission. This loop can.
         int edges = 0;
-        for (var ex = new TopExp_Explorer(wire, TopAbs_ShapeEnum.TopAbs_EDGE); ex.More; ex.Next())
+        for (var ex = new TopExp_Explorer(wire, TopAbs_ShapeEnum.TopAbs_EDGE); ex.More(); ex.Next())
         {
-            var e = (TopoDS_Edge)ex.Current;
-            var curve = BRep_Tool.Curve(e, out double f, out double l);
+            var e = TopoDS.Edge(ex.Current());
+            double f = 0, l = 0;
+            var curve = BRep_Tool.Curve(e, ref f, ref l);
             Assert.True(curve is not null && l > f,
                 $"band edge {edges} has no usable 3D curve - BuildCurves3d was skipped or failed " +
                 $"(span [{f.ToString("F6", System.Globalization.CultureInfo.InvariantCulture)}, " +
@@ -35,8 +45,8 @@ public class PcurvedEdgeTests
         Assert.Equal(4, edges);
 
         var maker = new BRepBuilderAPI_MakeFace(cyl, wire);
-        Assert.True(maker.IsDone);
-        Assert.Equal(Math.PI * 20 * 10, maker.Face.Area, 3);
+        Assert.True(maker.IsDone());
+        Assert.Equal(Math.PI * 20 * 10, maker.Face().Area(), 3);
         // 628.3185 measured; the 3-decimal equality is 1e-3, ~1.6e-6 relative.
     }
 
@@ -46,20 +56,20 @@ public class PcurvedEdgeTests
         // The trap, pinned so nobody "simplifies" BandWire into MakeEdge(pnt, pnt).
         var cyl = Cylinder();
         var a = new BRepBuilderAPI_MakeEdge(
-            new gp_Pnt(20, 0, 0), new gp_Pnt(0, 20, 0)).Edge;
+            new gp_Pnt(20, 0, 0), new gp_Pnt(0, 20, 0)).Edge();
         var b = new BRepBuilderAPI_MakeEdge(
-            new gp_Pnt(0, 20, 0), new gp_Pnt(0, 20, 10)).Edge;
+            new gp_Pnt(0, 20, 0), new gp_Pnt(0, 20, 10)).Edge();
         var c = new BRepBuilderAPI_MakeEdge(
-            new gp_Pnt(0, 20, 10), new gp_Pnt(20, 0, 10)).Edge;
+            new gp_Pnt(0, 20, 10), new gp_Pnt(20, 0, 10)).Edge();
         var d = new BRepBuilderAPI_MakeEdge(
-            new gp_Pnt(20, 0, 10), new gp_Pnt(20, 0, 0)).Edge;
+            new gp_Pnt(20, 0, 10), new gp_Pnt(20, 0, 0)).Edge();
 
         var wire = new BRepBuilderAPI_MakeWire();
         wire.Add(a); wire.Add(b); wire.Add(c); wire.Add(d);
 
-        var maker = new BRepBuilderAPI_MakeFace(cyl, wire.Wire);
-        Assert.True(maker.IsDone);                       // it claims success...
-        Assert.Equal(0.0, maker.Face.Area, 6);           // ...and produces nothing
+        var maker = new BRepBuilderAPI_MakeFace(cyl, wire.Wire());
+        Assert.True(maker.IsDone());                       // it claims success...
+        Assert.Equal(0.0, maker.Face().Area(), 6);         // ...and produces nothing
     }
 
     [Fact]
@@ -74,34 +84,36 @@ public class PcurvedEdgeTests
         // correct trim is the original 0..pi. Measured on this exact construction: 6.283185.
         var pcurve = GeomProjLib.Curve2d(curve, 0.0, Math.PI, cyl);
         Assert.NotNull(pcurve);
-        Assert.Equal(2 * Math.PI, pcurve!.LastParameter - pcurve.FirstParameter, 6);
+        Assert.Equal(2 * Math.PI, pcurve!.LastParameter() - pcurve.FirstParameter(), 6);
 
         var edge = PcurvedEdgeBuilder.EdgeOn(cyl, curve, 0, Math.PI);
 
         // Before: no 3D curve at all (measured span [0,0], null-valued endpoints).
-        var before = BRep_Tool.Curve(edge, out double f0, out double l0);
+        double f0 = 0, l0 = 0;
+        var before = BRep_Tool.Curve(edge, ref f0, ref l0);
         Assert.True(before is null || Math.Abs(l0 - f0) < 1e-12);
 
         // After BuildCurves3d on the wire that owns it, the 3D curve exists and is the arc.
         var wire = new BRepBuilderAPI_MakeWire();
         wire.Add(edge);
-        Assert.True(BRepLib.BuildCurves3d(wire.Wire));
+        Assert.True(BRepLib.BuildCurves3d(wire.Wire()));
 
-        var after = BRep_Tool.Curve(edge, out double f1, out double l1);
+        double f1 = 0, l1 = 0;
+        var after = BRep_Tool.Curve(edge, ref f1, ref l1);
         Assert.NotNull(after);
         Assert.True(l1 > f1);
         var start = after!.Value(f1);
-        Assert.Equal(20.0, Math.Sqrt(start.X * start.X + start.Y * start.Y), 6);
-        Assert.Equal(0.0, start.Z, 6);
+        Assert.Equal(20.0, Math.Sqrt(start.X() * start.X() + start.Y() * start.Y()), 6);
+        Assert.Equal(0.0, start.Z(), 6);
 
         // The HALF arc, not the whole circle the pcurve reports: span pi (a full period is 2*pi)
         // and the far end is (-20, 0, 0) instead of back at the start. Measured: 3.141593 and
         // (-20, 0, 0). An EdgeOn that takes its parameters from the pcurve fails these.
         Assert.Equal(Math.PI, l1 - f1, 6);
         var end = after.Value(l1);
-        Assert.Equal(-20.0, end.X, 6);
-        Assert.Equal(0.0, end.Y, 6);
-        Assert.Equal(0.0, end.Z, 6);
+        Assert.Equal(-20.0, end.X(), 6);
+        Assert.Equal(0.0, end.Y(), 6);
+        Assert.Equal(0.0, end.Z(), 6);
     }
 
     [Fact]
@@ -120,10 +132,11 @@ public class PcurvedEdgeTests
 
         int examined = 0;
         var ex = new TopExp_Explorer(wire, TopAbs_ShapeEnum.TopAbs_EDGE);
-        while (ex.More)
+        while (ex.More())
         {
-            var edge = (TopoDS_Edge)ex.Current;
-            var c3 = BRep_Tool.Curve(edge, out double f, out double l);
+            var edge = TopoDS.Edge(ex.Current());
+            double f = 0, l = 0;
+            var c3 = BRep_Tool.Curve(edge, ref f, ref l);
             if (c3 is not null && l > f)
             {
                 // Every point of a cylinder band edge lies ON the r=20 cylinder.
@@ -131,7 +144,7 @@ public class PcurvedEdgeTests
                 {
                     double t = f + (l - f) * k / 16.0;
                     var p = c3.Value(t);
-                    double radial = Math.Abs(Math.Sqrt(p.X * p.X + p.Y * p.Y) - 20.0);
+                    double radial = Math.Abs(Math.Sqrt(p.X() * p.X() + p.Y() * p.Y()) - 20.0);
                     Assert.True(radial <= 1e-8,
                         $"edge {examined} departs from the r=20 cylinder by {radial:E3} at sample {k} - " +
                         "looser than 1e-8, so BuildCurves3d ran without CurveTolerance " +

@@ -1,4 +1,5 @@
-using Occt;
+using OCC.Core.IGESControl;
+using OCC.Core.TopoDS;
 
 namespace Meshsmith.Core.Export;
 

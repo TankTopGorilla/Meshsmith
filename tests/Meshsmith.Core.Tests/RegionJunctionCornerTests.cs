@@ -1,7 +1,7 @@
 using Meshsmith.Core.Brep;
 using Meshsmith.Core.Geometry;
 using Meshsmith.Core.Mesh;
-using Occt;
+using OCC.Core.Geom2d;
 using Xunit;
 
 namespace Meshsmith.Core.Tests;
@@ -105,6 +105,6 @@ public sealed class RegionJunctionCornerTests
             Math.Abs(Math.Abs(s.End.V - s.Start.V) - 6.0828) < 1e-2);
         Assert.NotNull(topLine);
         var mid = topLine!.Curve.Value(0.5 * (topLine.First + topLine.Last));
-        Assert.True(Math.Abs(mid.X - (-5.2500)) < 1e-6, $"midpoint drifted to U={mid.X:F4}, expected -5.2500");
+        Assert.True(Math.Abs(mid.X() - (-5.2500)) < 1e-6, $"midpoint drifted to U={mid.X():F4}, expected -5.2500");
     }
 }

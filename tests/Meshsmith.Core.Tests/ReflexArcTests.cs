@@ -1,5 +1,10 @@
 using Meshsmith.Core.Brep;
-using Occt;
+using OCC.Core.BRepBuilderAPI;
+using OCC.Core.BRepGProp;
+using OCC.Core.GProp;
+using OCC.Core.Geom;
+using OCC.Core.Geom2d;
+using OCC.Core.gp;
 using Xunit;
 
 namespace Meshsmith.Core.Tests;
@@ -61,21 +66,22 @@ public sealed class ReflexArcTests
         var end = new gp_Pnt2d(17.744 * Math.Cos(a1), 17.744 * Math.Sin(a1));
 
         var plane = new Geom_Plane(new gp_Pnt(0, 0, 0), new gp_Dir(0, 0, 1));
-        var v1 = new BRepBuilderAPI_MakeVertex(plane.Value(start.X, start.Y)).Vertex;
-        var v2 = new BRepBuilderAPI_MakeVertex(plane.Value(end.X, end.Y)).Vertex;
+        var v1 = new BRepBuilderAPI_MakeVertex(plane.Value(start.X(), start.Y())).Vertex();
+        var v2 = new BRepBuilderAPI_MakeVertex(plane.Value(end.X(), end.Y())).Vertex();
         var bounded = new Geom2d_TrimmedCurve(circle, a0, a1);
 
         // Both endpoints sit at the SAME U (-4.735) - they differ only in V sign - which is the
         // geometry that makes the projection ambiguous and lets the builder pick the long way.
-        Assert.Equal(start.X, end.X, 3);
+        Assert.Equal(start.X(), end.X(), 3);
 
         // The reflex range measures 5.689 rad * 17.744 ~ 100.94.
         const double reflex = 5.6894 * 17.744;
         var shipped = new BRepBuilderAPI_MakeEdge(bounded, plane, v1, v2);
-        Assert.True(shipped.IsDone);
-        BRepGProp.LinearProperties(shipped.Edge, out GProp_GProps lpShipped);
-        Assert.True(Math.Abs(lpShipped.Mass - reflex) < 0.1,
-            $"the vertex form measured {lpShipped.Mass:F3}, expected the reflex arc ~{reflex:F3}. " +
+        Assert.True(shipped.IsDone());
+        var lpShipped = new GProp_GProps();
+        BRepGProp.LinearProperties(shipped.Edge(), lpShipped);
+        Assert.True(Math.Abs(lpShipped.Mass() - reflex) < 0.1,
+            $"the vertex form measured {lpShipped.Mass():F3}, expected the reflex arc ~{reflex:F3}. " +
             "If OCCT or this binding now picks the short way, Body11-1's 17.46x inflation cannot " +
             "reproduce: re-measure it and update docs/adr-open-shells-phase-abc.md.");
     }

@@ -1,5 +1,12 @@
 using Meshsmith.Core.Geometry;
-using Occt;
+using OCC.Core.BRep;
+using OCC.Core.BRepAdaptor;
+using OCC.Core.GeomAbs;
+using OCC.Core.TopAbs;
+using OCC.Core.TopExp;
+using OCC.Core.TopTools;
+using OCC.Core.TopoDS;
+using OCC.Core.gp;
 
 namespace Meshsmith.Core.Freeform;
 
@@ -34,8 +41,9 @@ public static class FreeformQualityAuditor
     {
         ArgumentNullException.ThrowIfNull(shape);
 
-        TopExp.MapShapes(shape, TopAbs_ShapeEnum.TopAbs_FACE, out var faceMap);
-        int totalFaces = faceMap.Extent;
+        var faceMap = new TopTools_IndexedMapOfShape();
+        TopExp.MapShapes(shape, TopAbs_ShapeEnum.TopAbs_FACE, faceMap);
+        int totalFaces = faceMap.Extent();
         int bsplineFaces = 0;
         int planeFaces = 0;
         int c2InternalKnots = 0;
@@ -43,25 +51,25 @@ public static class FreeformQualityAuditor
 
         for (int fi = 1; fi <= totalFaces; fi++)
         {
-            var face = (TopoDS_Face)faceMap.FindKey(fi);
+            var face = TopoDS.Face(faceMap.FindKey(fi));
             try
             {
                 var surf = new BRepAdaptor_Surface(face, true);
-                if (surf.Type == GeomAbs_SurfaceType.GeomAbs_Plane)
+                if (surf.GetType() == GeomAbs_SurfaceType.GeomAbs_Plane)
                 {
                     planeFaces++;
                 }
-                else if (surf.Type == GeomAbs_SurfaceType.GeomAbs_BSplineSurface)
+                else if (surf.GetType() == GeomAbs_SurfaceType.GeomAbs_BSplineSurface)
                 {
                     bsplineFaces++;
-                    var bs = surf.BSpline; // Property in Occt.NET 7.9.0
-                    for (int i = 2; i < bs.NbUKnots; i++)
+                    var bs = surf.BSpline();
+                    for (int i = 2; i < bs.NbUKnots(); i++)
                     {
                         int mult = bs.UMultiplicity(i);
                         if (mult == 1) c2InternalKnots++;
                         else if (mult >= 2) c1Mult2InternalKnots++;
                     }
-                    for (int j = 2; j < bs.NbVKnots; j++)
+                    for (int j = 2; j < bs.NbVKnots(); j++)
                     {
                         int mult = bs.VMultiplicity(j);
                         if (mult == 1) c2InternalKnots++;
@@ -75,19 +83,20 @@ public static class FreeformQualityAuditor
             }
         }
 
-        TopExp.MapShapesAndAncestors(shape, TopAbs_ShapeEnum.TopAbs_EDGE, TopAbs_ShapeEnum.TopAbs_FACE, out var edgeFaceMap);
+        var edgeFaceMap = new TopTools_IndexedDataMapOfShapeListOfShape();
+        TopExp.MapShapesAndAncestors(shape, TopAbs_ShapeEnum.TopAbs_EDGE, TopAbs_ShapeEnum.TopAbs_FACE, edgeFaceMap);
         var smoothSeamAngles = new List<double>();
 
-        for (int ei = 1; ei <= edgeFaceMap.Size; ei++)
+        for (int ei = 1; ei <= edgeFaceMap.Extent(); ei++)
         {
-            var edge = (TopoDS_Edge)edgeFaceMap.FindKey(ei);
+            var edge = TopoDS.Edge(edgeFaceMap.FindKey(ei));
             if (BRep_Tool.Degenerated(edge)) continue;
 
             var adj = edgeFaceMap.FindFromIndex(ei);
-            if (adj.Size != 2) continue;
+            if (adj.Extent() != 2) continue;
 
-            var f1 = (TopoDS_Face)adj.First;
-            var f2 = (TopoDS_Face)adj.Last;
+            var f1 = TopoDS.Face(adj.First());
+            var f2 = TopoDS.Face(adj.Last());
             if (f1.IsSame(f2)) continue;
 
             if (TryMeasureEdgeDihedralDeg(edge, f1, f2, out double maxDeg, out _))
@@ -145,8 +154,8 @@ public static class FreeformQualityAuditor
             var c1 = new BRepAdaptor_Curve2d(edge, f1);
             var c2 = new BRepAdaptor_Curve2d(edge, f2);
 
-            double t1First = c1.FirstParameter, t1Last = c1.LastParameter;
-            double t2First = c2.FirstParameter, t2Last = c2.LastParameter;
+            double t1First = c1.FirstParameter(), t1Last = c1.LastParameter();
+            double t2First = c2.FirstParameter(), t2Last = c2.LastParameter();
             if (!double.IsFinite(t1First) || !double.IsFinite(t1Last) || Math.Abs(t1Last - t1First) < 1e-12)
                 return false;
             if (!double.IsFinite(t2First) || !double.IsFinite(t2Last) || Math.Abs(t2Last - t2First) < 1e-12)
@@ -156,16 +165,16 @@ public static class FreeformQualityAuditor
             bool flip2 = false;
             {
                 var uv1q = c1.Value(t1First + 0.25 * (t1Last - t1First));
-                var p1 = Vec3.From(s1.Value(uv1q.X, uv1q.Y));
+                var p1 = Vec3.From(s1.Value(uv1q.X(), uv1q.Y()));
                 var uv2a = c2.Value(t2First + 0.25 * (t2Last - t2First));
                 var uv2b = c2.Value(t2First + 0.75 * (t2Last - t2First));
-                double dSame = (p1 - Vec3.From(s2.Value(uv2a.X, uv2a.Y))).Length;
-                double dFlip = (p1 - Vec3.From(s2.Value(uv2b.X, uv2b.Y))).Length;
+                double dSame = (p1 - Vec3.From(s2.Value(uv2a.X(), uv2a.Y()))).Length;
+                double dFlip = (p1 - Vec3.From(s2.Value(uv2b.X(), uv2b.Y()))).Length;
                 if (dFlip < dSame * 0.5) flip2 = true;
             }
 
-            bool rev1 = f1.Orientation == TopAbs_Orientation.TopAbs_REVERSED;
-            bool rev2 = f2.Orientation == TopAbs_Orientation.TopAbs_REVERSED;
+            bool rev1 = f1.Orientation() == TopAbs_Orientation.TopAbs_REVERSED;
+            bool rev2 = f2.Orientation() == TopAbs_Orientation.TopAbs_REVERSED;
 
             int validSamples = 0;
             for (int k = 1; k <= 5; k++)
@@ -178,14 +187,20 @@ public static class FreeformQualityAuditor
                 var uv1 = c1.Value(t1);
                 var uv2 = c2.Value(t2);
 
-                s1.D1(uv1.X, uv1.Y, out _, out var du1, out var dv1);
-                var n1 = Vec3.Cross(new Vec3(du1.X, du1.Y, du1.Z), new Vec3(dv1.X, dv1.Y, dv1.Z));
+                var pt1 = new gp_Pnt();
+                var du1 = new gp_Vec();
+                var dv1 = new gp_Vec();
+                s1.D1(uv1.X(), uv1.Y(), ref pt1, ref du1, ref dv1);
+                var n1 = Vec3.Cross(new Vec3(du1.X(), du1.Y(), du1.Z()), new Vec3(dv1.X(), dv1.Y(), dv1.Z()));
                 if (n1.Length < 1e-12) continue;
                 n1 = n1.Normalized();
                 if (rev1) n1 = -n1;
 
-                s2.D1(uv2.X, uv2.Y, out _, out var du2, out var dv2);
-                var n2 = Vec3.Cross(new Vec3(du2.X, du2.Y, du2.Z), new Vec3(dv2.X, dv2.Y, dv2.Z));
+                var pt2 = new gp_Pnt();
+                var du2 = new gp_Vec();
+                var dv2 = new gp_Vec();
+                s2.D1(uv2.X(), uv2.Y(), ref pt2, ref du2, ref dv2);
+                var n2 = Vec3.Cross(new Vec3(du2.X(), du2.Y(), du2.Z()), new Vec3(dv2.X(), dv2.Y(), dv2.Z()));
                 if (n2.Length < 1e-12) continue;
                 n2 = n2.Normalized();
                 if (rev2) n2 = -n2;

@@ -1,4 +1,8 @@
-using Occt;
+using OCC.Core.BRep;
+using OCC.Core.BRepBuilderAPI;
+using OCC.Core.BRepPrimAPI;
+using OCC.Core.TopoDS;
+using OCC.Core.gp;
 
 namespace Meshsmith.Core.Tests;
 
@@ -19,7 +23,7 @@ internal static class OpenShellFixture
     {
         var compound = new TopoDS_Compound();
         var builder = new BRep_Builder();
-        builder.MakeCompound(out compound);
+        builder.MakeCompound(compound);
         foreach (var f in faces) builder.Add(compound, f);
         return compound;
     }
@@ -29,22 +33,17 @@ internal static class OpenShellFixture
     {
         var shell = new TopoDS_Shell();
         var builder = new BRep_Builder();
-        builder.MakeShell(out shell);
+        builder.MakeShell(shell);
         foreach (var f in faces) builder.Add(shell, f);
         return shell;
     }
 
     /// <summary>A genuinely closed body: the plain writer must keep claiming a manifold solid for it.</summary>
-    public static TopoDS_Shape ClosedBox() => new BRepPrimAPI_MakeBox(10, 10, 10).Shape;
+    public static TopoDS_Shape ClosedBox() => new BRepPrimAPI_MakeBox(10, 10, 10).Shape();
 
-    // `Face` is a PROPERTY on this binding, not a method - see Brep/FacetedBuilder.cs:16 and
-    // Rag/RagBody.cs:189. The quad is built from its own wire exactly as FacetedBuilder does it:
-    // this binding's Geom_Plane has no three-point constructor (measured - the ctors are
-    // (gp_Pln), (gp_Pnt,gp_Dir), (gp_Ax3), (double,double,double,double)), so the brief's
-    // `new Geom_Plane(p[0], p[1], p[2])` and `Geom_Plane.Pln()` do not bind.
     private static TopoDS_Face Quad(gp_Pnt[] p, int[] idx)
     {
         var poly = new BRepBuilderAPI_MakePolygon(p[idx[0]], p[idx[1]], p[idx[2]], p[idx[3]], true);
-        return new BRepBuilderAPI_MakeFace(poly.Wire).Face;
+        return new BRepBuilderAPI_MakeFace(poly.Wire()).Face();
     }
 }

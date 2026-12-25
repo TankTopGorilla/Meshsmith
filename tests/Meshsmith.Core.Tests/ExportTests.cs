@@ -1,7 +1,12 @@
 using Meshsmith.Core.Report;
 using System.Text.Json;
 using Meshsmith.Core.Export;
-using Occt;
+using OCC.Core.BRepCheck;
+using OCC.Core.BRepGProp;
+using OCC.Core.BRepPrimAPI;
+using OCC.Core.GProp;
+using OCC.Core.IFSelect;
+using OCC.Core.IGESControl;
 using Xunit;
 
 namespace Meshsmith.Core.Tests;
@@ -11,18 +16,19 @@ public class ExportTests
     [Fact]
     public void Iges_roundtrips_a_solid_in_brep_mode()
     {
-        var box = new BRepPrimAPI_MakeBox(10, 20, 30).Solid;
+        var box = new BRepPrimAPI_MakeBox(10, 20, 30).Solid();
         var path = Path.Combine(Path.GetTempPath(), $"box-{Guid.NewGuid():N}.igs");
         IgesExporter.Write(box, path);
 
         var reader = new IGESControl_Reader();
         Assert.Equal(IFSelect_ReturnStatus.IFSelect_RetDone, reader.ReadFile(path));
         Assert.True(reader.TransferRoots() > 0);
-        Assert.True(reader.NbShapes > 0);          // the only trustworthy success signal
+        Assert.True(reader.NbShapes() > 0);          // the only trustworthy success signal
 
         var back = reader.OneShape();
-        BRepGProp.VolumeProperties(back, out var props);
-        Assert.Equal(6000.0, props.Mass, 3);
+        var props = new GProp_GProps();
+        BRepGProp.VolumeProperties(back, props);
+        Assert.Equal(6000.0, props.Mass(), 3);
         Assert.True(new BRepCheck_Analyzer(back).IsValid());
 
         File.Delete(path);
@@ -38,7 +44,7 @@ public class ExportTests
         reader.ReadFile(path);                      // may return RetDone - do not assert on it
         var roots = reader.TransferRoots();
 
-        Assert.True(roots == 0 || reader.NbShapes == 0);
+        Assert.True(roots == 0 || reader.NbShapes() == 0);
         File.Delete(path);
     }
 

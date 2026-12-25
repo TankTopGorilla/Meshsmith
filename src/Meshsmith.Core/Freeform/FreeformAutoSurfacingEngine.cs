@@ -1,5 +1,8 @@
+using Meshsmith.Core.Brep;
 using Meshsmith.Core.Mesh;
-using Occt;
+using OCC.Core.BOPAlgo;
+using OCC.Core.BRepBuilderAPI;
+using OCC.Core.TopoDS;
 
 namespace Meshsmith.Core.Freeform;
 
@@ -525,11 +528,12 @@ public sealed class FreeformAutoSurfacingEngine
         var componentFaces = nurbsBuild.Faces;
         if (options.PromotePlanarFaces && componentFaces.Count > 0)
         {
-            var (promotedFaces, promotedCount) = PlanarPatchPromoter.TryPromotePlanarFaces(componentFaces);
+            var (promotedFaces, promotedCount) = PlanarPatchPromoter.TryPromotePlanarFaces(
+                componentFaces, cancellationToken: cancellationToken);
             if (promotedCount > 0)
             {
-                int origFree = FreeformBrepAssembler.CountFreeEdgesAfterSew(componentFaces, 1e-3);
-                if (CanKeepPromotedPlanes(promotedFaces, expectSolid, origFree))
+                int origFree = FreeformBrepAssembler.CountFreeEdgesAfterSew(componentFaces, 1e-3, cancellationToken);
+                if (CanKeepPromotedPlanes(promotedFaces, expectSolid, origFree, cancellationToken))
                     componentFaces = promotedFaces;
             }
         }
@@ -946,41 +950,75 @@ public sealed class FreeformAutoSurfacingEngine
         return groups;
     }
 
-    private static bool CanKeepPromotedPlanes(IReadOnlyList<TopoDS_Face> promotedFaces, bool expectSolid, int expectedFreeEdges)
+    private static bool CanKeepPromotedPlanes(
+        IReadOnlyList<TopoDS_Face> promotedFaces,
+        bool expectSolid,
+        int expectedFreeEdges,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            var sewer = new BRepBuilderAPI_Sewing(1e-3);
+            using var sewer = new BRepBuilderAPI_Sewing(1e-3);
             foreach (var f in promotedFaces) sewer.Add(f);
-            sewer.Perform();
-            if (sewer.NbFreeEdges != expectedFreeEdges) return false;
-            var sewed = sewer.SewedShape;
-            if (sewed.IsNull) return false;
+            if (cancellationToken.CanBeCanceled)
+            {
+                using var prog = new OcctProgressBridge(cancellationToken);
+                sewer.Perform(prog.Start());
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            else
+            {
+                sewer.Perform();
+            }
+            if (sewer.NbFreeEdges() != expectedFreeEdges) return false;
+            var sewed = sewer.SewedShape();
+            if (sewed.IsNull()) return false;
 
             if (expectSolid && expectedFreeEdges > 0)
             {
-                var loose = new BRepBuilderAPI_Sewing(1e-2);
+                using var loose = new BRepBuilderAPI_Sewing(1e-2);
                 foreach (var f in promotedFaces) loose.Add(f);
-                loose.Perform();
-                if (loose.NbFreeEdges > expectedFreeEdges) return false;
+                if (cancellationToken.CanBeCanceled)
+                {
+                    using var prog2 = new OcctProgressBridge(cancellationToken);
+                    loose.Perform(prog2.Start());
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+                else
+                {
+                    loose.Perform();
+                }
+                if (loose.NbFreeEdges() > expectedFreeEdges) return false;
             }
 
-            var aa = new BOPAlgo_ArgumentAnalyzer
+            using var aa = new BOPAlgo_ArgumentAnalyzer();
+            aa.SetShape1(sewed);
+            aa.ArgumentTypeMode() = false;
+            aa.SelfInterMode() = false;
+            aa.SmallEdgeMode() = true;
+            aa.RebuildFaceMode() = false;
+            aa.TangentMode() = false;
+            aa.MergeVertexMode() = false;
+            aa.MergeEdgeMode() = false;
+            aa.ContinuityMode() = true;
+            aa.CurveOnSurfaceMode() = true;
+            if (cancellationToken.CanBeCanceled)
             {
-                Shape1 = sewed,
-                ArgumentTypeMode = false,
-                SelfInterMode = false,
-                SmallEdgeMode = true,
-                RebuildFaceMode = false,
-                TangentMode = false,
-                MergeVertexMode = false,
-                MergeEdgeMode = false,
-                ContinuityMode = true,
-                CurveOnSurfaceMode = true
-            };
-            aa.Perform();
+                using var progAa = new OcctProgressBridge(cancellationToken);
+                aa.Perform(progAa.Start());
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            else
+            {
+                aa.Perform();
+            }
             GC.KeepAlive(sewer);
-            return !aa.HasFaulty;
+            return !aa.HasFaulty();
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch
         {

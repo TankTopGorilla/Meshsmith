@@ -1,5 +1,11 @@
 using Meshsmith.Core.Geometry;
-using Occt;
+using OCC.Core.BRepBuilderAPI;
+using OCC.Core.BRepCheck;
+using OCC.Core.Geom;
+using OCC.Core.TColStd;
+using OCC.Core.TColgp;
+using OCC.Core.TopoDS;
+using OCC.Core.gp;
 
 namespace Meshsmith.Core.Freeform;
 
@@ -249,8 +255,8 @@ public static class FairNurbsSurfaceFitter
                             for (int vSpan = 0; vSpan < n; vSpan++)
                                 surf.InsertVKnot(vSpan + 0.5, 1, 0.0, true);
                         }
-                        int nuRef = surf.NbUPoles;
-                        int nvRef = surf.NbVPoles;
+                        int nuRef = surf.NbUPoles();
+                        int nvRef = surf.NbVPoles();
                         refitPoles = new Vec3[nuRef, nvRef];
                         for (int r = 0; r < nuRef; r++)
                         for (int c = 0; c < nvRef; c++)
@@ -271,22 +277,22 @@ public static class FairNurbsSurfaceFitter
                 builtSurfs[i] = surf;
                 var wire = SubdToNurbsBuilder.BuildSplitRectangularWire(qm, quadToPatch, patch, surf);
                 var maker = new BRepBuilderAPI_MakeFace(surf, wire);
-                if (!maker.IsDone || !new BRepCheck_Analyzer(maker.Face).IsValid())
+                if (!maker.IsDone() || !new BRepCheck_Analyzer(maker.Face()).IsValid())
                 {
                     var fallback = new BRepBuilderAPI_MakeFace();
                     fallback.Init(surf, 0.0, m, 0.0, n, 1e-6);
-                    if (fallback.IsDone && new BRepCheck_Analyzer(fallback.Face).IsValid())
+                    if (fallback.IsDone() && new BRepCheck_Analyzer(fallback.Face()).IsValid())
                     {
-                        faces.Add(fallback.Face);
-                        internalC2Knots += (surf.NbUKnots - 2) + (surf.NbVKnots - 2);
+                        faces.Add(fallback.Face());
+                        internalC2Knots += (surf.NbUKnots() - 2) + (surf.NbVKnots() - 2);
                         return;
                     }
                     failedFaces++;
                     return;
                 }
 
-                faces.Add(maker.Face);
-                internalC2Knots += (surf.NbUKnots - 2) + (surf.NbVKnots - 2);
+                faces.Add(maker.Face());
+                internalC2Knots += (surf.NbUKnots() - 2) + (surf.NbVKnots() - 2);
             }
             catch
             {
@@ -400,8 +406,11 @@ public static class FairNurbsSurfaceFitter
                         for (int c = 1; c < nv - 1; c++)
                         {
                             if (!grazingMask[r, c]) continue;
-                            cleanSurf.D1(gu[r], gv[c], out _, out var d1u, out var d1v);
-                            var nrm = Vec3.Cross(new Vec3(d1u.X, d1u.Y, d1u.Z), new Vec3(d1v.X, d1v.Y, d1v.Z));
+                            var d1p = new gp_Pnt();
+                            var d1u = new gp_Vec();
+                            var d1v = new gp_Vec();
+                            cleanSurf.D1(gu[r], gv[c], ref d1p, ref d1u, ref d1v);
+                            var nrm = Vec3.Cross(new Vec3(d1u.X(), d1u.Y(), d1u.Z()), new Vec3(d1v.X(), d1v.Y(), d1v.Z()));
                             if (nrm.Length > 1e-12) liftDirs[r, c] = nrm.Normalized();
                         }
                         ReadOnlySpan<double> liftSteps = [0.35, -0.35, 0.75, -0.75, 1.25, -1.25];
@@ -427,7 +436,7 @@ public static class FairNurbsSurfaceFitter
                 }
 
                 // Only fall back to unrefitted cleanSurf if surf was actually refitted (never overwrite with worse geometry)
-                if (cleanSurf is not null && (surf.NbUKnots != cleanSurf.NbUKnots || surf.NbVKnots != cleanSurf.NbVKnots))
+                if (cleanSurf is not null && (surf.NbUKnots() != cleanSurf.NbUKnots() || surf.NbVKnots() != cleanSurf.NbVKnots()))
                 {
                     builtSurfs[i] = cleanSurf;
                     return true;
@@ -473,21 +482,21 @@ public static class FairNurbsSurfaceFitter
                     var patch = finalPatches[i];
                     var wire = SubdToNurbsBuilder.BuildSplitRectangularWire(qm, quadToPatch, patch, surf);
                     var maker = new BRepBuilderAPI_MakeFace(surf, wire);
-                    if (!maker.IsDone || !new BRepCheck_Analyzer(maker.Face).IsValid())
+                    if (!maker.IsDone() || !new BRepCheck_Analyzer(maker.Face()).IsValid())
                     {
                         var fallback = new BRepBuilderAPI_MakeFace();
                         fallback.Init(surf, 0.0, patch.M, 0.0, patch.N, 1e-6);
-                        if (fallback.IsDone && new BRepCheck_Analyzer(fallback.Face).IsValid())
+                        if (fallback.IsDone() && new BRepCheck_Analyzer(fallback.Face()).IsValid())
                         {
-                            faces.Add(fallback.Face);
-                            internalC2Knots += (surf.NbUKnots - 2) + (surf.NbVKnots - 2);
+                            faces.Add(fallback.Face());
+                            internalC2Knots += (surf.NbUKnots() - 2) + (surf.NbVKnots() - 2);
                             continue;
                         }
                         failedFaces++;
                         continue;
                     }
-                    faces.Add(maker.Face);
-                    internalC2Knots += (surf.NbUKnots - 2) + (surf.NbVKnots - 2);
+                    faces.Add(maker.Face());
+                    internalC2Knots += (surf.NbUKnots() - 2) + (surf.NbVKnots() - 2);
                 }
             }
         }
@@ -2926,8 +2935,8 @@ public static class FairNurbsSurfaceFitter
         double actualNurbsMinClearMm = 0.0,
         SpatialSurfaceIndex? rimNurbsIndex = null)
     {
-        int nu = surf.NbUPoles;
-        int nv = surf.NbVPoles;
+        int nu = surf.NbUPoles();
+        int nv = surf.NbVPoles();
         if (nu < 5 || nv < 5) return false;
 
         // 0-based free interior pole range: r in [2 .. nu-3], c in [2 .. nv-3]
@@ -2955,8 +2964,8 @@ public static class FairNurbsSurfaceFitter
         var curPoles = (Vec3[,])initialPoles.Clone();
 
         // Precompute sample grid basis & derivative basis scaled to actual knot span count (supports half-integer C2 refinement)
-        int uKnotSpans = Math.Max(1, surf.NbUKnots - 1);
-        int vKnotSpans = Math.Max(1, surf.NbVKnots - 1);
+        int uKnotSpans = Math.Max(1, surf.NbUKnots() - 1);
+        int vKnotSpans = Math.Max(1, surf.NbVKnots() - 1);
         int perSpan = uKnotSpans * vKnotSpans > 64 ? 2 : 3;
         int suCount = uKnotSpans * perSpan;
         int svCount = vKnotSpans * perSpan;
@@ -3375,23 +3384,23 @@ public static class FairNurbsSurfaceFitter
         {
             var pt = poles[r, c];
             if (!pt.IsFinite) return null;
-            occtPoles[r + 1, c + 1] = new gp_Pnt(pt.X, pt.Y, pt.Z);
+            occtPoles.SetValue(r + 1, c + 1, new gp_Pnt(pt.X, pt.Y, pt.Z));
         }
 
         var uKnots = new TColStd_Array1OfReal(1, m + 1);
         var uMults = new TColStd_Array1OfInteger(1, m + 1);
         for (int i = 0; i <= m; i++)
         {
-            uKnots[i + 1] = i;
-            uMults[i + 1] = (i == 0 || i == m) ? 4 : 1;
+            uKnots.SetValue(i + 1, i);
+            uMults.SetValue(i + 1, (i == 0 || i == m) ? 4 : 1);
         }
 
         var vKnots = new TColStd_Array1OfReal(1, n + 1);
         var vMults = new TColStd_Array1OfInteger(1, n + 1);
         for (int j = 0; j <= n; j++)
         {
-            vKnots[j + 1] = j;
-            vMults[j + 1] = (j == 0 || j == n) ? 4 : 1;
+            vKnots.SetValue(j + 1, j);
+            vMults.SetValue(j + 1, (j == 0 || j == n) ? 4 : 1);
         }
 
         return new Geom_BSplineSurface(occtPoles, uKnots, vKnots, uMults, vMults, 3, 3);

@@ -1,0 +1,13 @@
+<Project>
+  <!-- Meshsmith ships on Windows x64 only. Keep only NetOcc.runtime.win-x64 native assets so
+       RID-agnostic builds and tests do not copy linux-x64, osx-arm64, or win-x86 native libraries
+       into output folders while preserving existing net8.0-windows* output paths. -->
+  <Target Name="_MeshsmithTrimNonWin64NetOcc" AfterTargets="ResolvePackageAssets">
+    <ItemGroup>
+      <NativeCopyLocalItems Remove="@(NativeCopyLocalItems)"
+                            Condition="$([System.String]::Copy('%(NativeCopyLocalItems.NuGetPackageId)').ToLowerInvariant().StartsWith('netocc.runtime.')) and !$([System.String]::Copy('%(NativeCopyLocalItems.NuGetPackageId)').ToLowerInvariant().Equals('netocc.runtime.win-x64'))" />
+      <RuntimeTargetsCopyLocalItems Remove="@(RuntimeTargetsCopyLocalItems)"
+                                    Condition="$([System.String]::Copy('%(RuntimeTargetsCopyLocalItems.NuGetPackageId)').ToLowerInvariant().StartsWith('netocc.runtime.')) and !$([System.String]::Copy('%(RuntimeTargetsCopyLocalItems.NuGetPackageId)').ToLowerInvariant().Equals('netocc.runtime.win-x64'))" />
+    </ItemGroup>
+  </Target>
+</Project>

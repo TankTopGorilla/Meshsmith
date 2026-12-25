@@ -1,5 +1,7 @@
 using Meshsmith.Core.Brep;
-using Occt;
+using OCC.Core.BRepBuilderAPI;
+using OCC.Core.TopoDS;
+using OCC.Core.gp;
 using Xunit;
 
 namespace Meshsmith.Core.Tests;
@@ -25,7 +27,7 @@ public class SewLadderTests
     private static TopoDS_Face Quad(gp_Pnt a, gp_Pnt b, gp_Pnt c, gp_Pnt d)
     {
         var poly = new BRepBuilderAPI_MakePolygon(a, b, c, d, true);
-        return new BRepBuilderAPI_MakeFace(poly.Wire).Face;
+        return new BRepBuilderAPI_MakeFace(poly.Wire()).Face();
     }
 
     [Fact]

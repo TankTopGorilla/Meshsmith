@@ -1,6 +1,5 @@
 using Meshsmith.Core.Export;
 using Meshsmith.Core.Pipeline;
-using Occt;
 using Xunit;
 
 namespace Meshsmith.Core.Tests;

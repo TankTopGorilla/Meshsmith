@@ -1,5 +1,9 @@
 using Meshsmith.Core.Fit;
-using Occt;
+using OCC.Core.Geom2d;
+using OCC.Core.Geom2dAPI;
+using OCC.Core.GeomAbs;
+using OCC.Core.TColgp;
+using OCC.Core.gp;
 
 namespace Meshsmith.Core.Brep;
 
@@ -83,11 +87,11 @@ public static class CurveFitter2d
             return new Segment2d(circle, a0, a1, start, end);
 
         var arr = new TColgp_Array1OfPnt2d(1, run.Count);
-        for (int i = 0; i < run.Count; i++) arr[i + 1] = new gp_Pnt2d(run[i].U, run[i].V);
+        for (int i = 0; i < run.Count; i++) arr.SetValue(i + 1, new gp_Pnt2d(run[i].U, run[i].V));
         var bs = new Geom2dAPI_PointsToBSpline(arr, 3, 8, GeomAbs_Shape.GeomAbs_C2, tol);
-        if (!bs.IsDone) throw new InvalidOperationException("2D B-spline fit failed");
-        var curve = bs.Curve;
-        return new Segment2d(curve, curve.FirstParameter, curve.LastParameter, start, end);
+        if (!bs.IsDone()) throw new InvalidOperationException("2D B-spline fit failed");
+        var curve = bs.Curve();
+        return new Segment2d(curve, curve.FirstParameter(), curve.LastParameter(), start, end);
     }
 
     private static bool TryLine(List<(double U, double V)> run, double tol,

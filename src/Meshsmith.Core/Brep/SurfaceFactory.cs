@@ -1,6 +1,7 @@
 using Meshsmith.Core.Fit;
 using Meshsmith.Core.Geometry;
-using Occt;
+using OCC.Core.Geom;
+using OCC.Core.gp;
 
 namespace Meshsmith.Core.Brep;
 

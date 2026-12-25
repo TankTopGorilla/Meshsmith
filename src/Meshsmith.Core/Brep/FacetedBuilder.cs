@@ -1,7 +1,9 @@
 using System.Runtime.InteropServices;
 using Meshsmith.Core.Geometry;
 using Meshsmith.Core.Mesh;
-using Occt;
+using OCC.Core.BRep;
+using OCC.Core.BRepBuilderAPI;
+using OCC.Core.TopoDS;
 
 namespace Meshsmith.Core.Brep;
 
@@ -14,7 +16,7 @@ public static class FacetedBuilder
         {
             var (a, b, c) = mesh.Tri(t);
             var poly = new BRepBuilderAPI_MakePolygon(a.ToPnt(), b.ToPnt(), c.ToPnt(), true);
-            var face = new BRepBuilderAPI_MakeFace(poly.Wire).Face;
+            var face = new BRepBuilderAPI_MakeFace(poly.Wire()).Face();
             faces.Add(face);
         }
         return faces;
@@ -102,21 +104,23 @@ public static class FacetedBuilder
                 var e2 = e1 is null ? null : ResolveEdge(edgeMap, verts, mesh, i2, i0);
                 if (e0 is null || e1 is null || e2 is null) continue;
 
-                builder.MakeWire(out var wire);
+                var wire = new TopoDS_Wire();
+                builder.MakeWire(wire);
                 builder.Add(wire, e0);
                 builder.Add(wire, e1);
                 builder.Add(wire, e2);
-                wire.Closed = true;
+                wire.Closed(true);
 
                 var mf = new BRepBuilderAPI_MakeFace(wire, true);
-                if (!mf.IsDone) continue;
-                builtFaces.Add(mf.Face);
+                if (!mf.IsDone()) continue;
+                builtFaces.Add(mf.Face());
             }
 
             if (builtFaces.Count == 0) continue;
             if (comp.Count >= 2 && builtFaces.Count >= 2)
             {
-                builder.MakeShell(out var shell);
+                var shell = new TopoDS_Shell();
+                builder.MakeShell(shell);
                 foreach (var f in builtFaces) builder.Add(shell, f);
                 result.Add(shell);
             }
@@ -132,7 +136,7 @@ public static class FacetedBuilder
     private static void EnsureVertex(Dictionary<int, TopoDS_Vertex> verts, MeshData mesh, int index)
     {
         if (!verts.ContainsKey(index))
-            verts[index] = new BRepBuilderAPI_MakeVertex(mesh.Vertices[index].ToPnt()).Vertex;
+            verts[index] = new BRepBuilderAPI_MakeVertex(mesh.Vertices[index].ToPnt()).Vertex();
     }
 
     private static void RecordEdge(Dictionary<(int Min, int Max), EdgeEntry> edgeMap, int a, int b, int triIdx)
@@ -165,18 +169,18 @@ public static class FacetedBuilder
             {
                 if (entry.EdgeFailed) return null;
                 var me = new BRepBuilderAPI_MakeEdge(verts[min], verts[max]);
-                if (!me.IsDone)
+                if (!me.IsDone())
                 {
                     entry.EdgeFailed = true;
                     return null;
                 }
-                entry.Edge = me.Edge;
+                entry.Edge = me.Edge();
             }
-            return a < b ? entry.Edge : (TopoDS_Edge)entry.Edge.Reversed;
+            return a < b ? entry.Edge : TopoDS.Edge(entry.Edge.Reversed());
         }
 
         var unshared = new BRepBuilderAPI_MakeEdge(mesh.Vertices[a].ToPnt(), mesh.Vertices[b].ToPnt());
-        return unshared.IsDone ? unshared.Edge : null;
+        return unshared.IsDone() ? unshared.Edge() : null;
     }
 
     private static int Find(int[] parent, int x)

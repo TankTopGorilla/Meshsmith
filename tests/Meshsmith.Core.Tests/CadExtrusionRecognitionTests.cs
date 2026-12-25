@@ -5,7 +5,9 @@ using Meshsmith.Core.Fit;
 using Meshsmith.Core.Geometry;
 using Meshsmith.Core.Mesh;
 using Meshsmith.Core.Pipeline;
-using Occt;
+using OCC.Core.BRepCheck;
+using OCC.Core.Geom2d;
+using OCC.Core.TopoDS;
 using Xunit;
 
 namespace Meshsmith.Core.Tests;
@@ -269,9 +271,9 @@ public class CadExtrusionRecognitionTests
             Assert.True(new BRepCheck_Analyzer(face).IsValid(),
                 "Plane face with mixed 1-circle and chord-split holes must pass BRepCheck_Analyzer");
             double expectedArea = Math.PI * (40 * 40 - 6 * 6 - 6 * 6);
-            Assert.True(Math.Abs(face.Area - expectedArea) < 50.0,
+            Assert.True(Math.Abs(face.Area() - expectedArea) < 50.0,
                 string.Create(CultureInfo.InvariantCulture,
-                    $"expected area ~{expectedArea:F1}, got {face.Area:F1}"));
+                    $"expected area ~{expectedArea:F1}, got {face.Area():F1}"));
         }
         finally
         {

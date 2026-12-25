@@ -1,5 +1,13 @@
 using Meshsmith.Core.Geometry;
-using Occt;
+using OCC.Core.BRepBuilderAPI;
+using OCC.Core.BRepCheck;
+using OCC.Core.BRepLib;
+using OCC.Core.Geom;
+using OCC.Core.Geom2d;
+using OCC.Core.TColStd;
+using OCC.Core.TColgp;
+using OCC.Core.TopoDS;
+using OCC.Core.gp;
 
 namespace Meshsmith.Core.Freeform;
 
@@ -79,20 +87,20 @@ public static class SubdToNurbsBuilder
 
                 var wire = BuildSplitRectangularWire(qm, quadToPatch, patch, surf);
                 var maker = new BRepBuilderAPI_MakeFace(surf, wire);
-                if (!maker.IsDone || !new BRepCheck_Analyzer(maker.Face).IsValid())
+                if (!maker.IsDone() || !new BRepCheck_Analyzer(maker.Face()).IsValid())
                 {
                     var fallback = new BRepBuilderAPI_MakeFace();
                     fallback.Init(surf, 0.0, m, 0.0, n, 1e-6);
-                    if (fallback.IsDone && new BRepCheck_Analyzer(fallback.Face).IsValid())
+                    if (fallback.IsDone() && new BRepCheck_Analyzer(fallback.Face()).IsValid())
                     {
-                        faces.Add(fallback.Face);
+                        faces.Add(fallback.Face());
                         continue;
                     }
                     failedFaces++;
                     continue;
                 }
 
-                faces.Add(maker.Face);
+                faces.Add(maker.Face());
             }
             catch
             {
@@ -125,7 +133,7 @@ public static class SubdToNurbsBuilder
         }
 
         // Split right along the first remaining C0 (multiplicity >= 3) internal knot
-        for (int i = 2; i < surf.NbUKnots; i++)
+        for (int i = 2; i < surf.NbUKnots(); i++)
         {
             if (surf.UMultiplicity(i) >= 3)
             {
@@ -139,7 +147,7 @@ public static class SubdToNurbsBuilder
             }
         }
 
-        for (int j = 2; j < surf.NbVKnots; j++)
+        for (int j = 2; j < surf.NbVKnots(); j++)
         {
             if (surf.VMultiplicity(j) >= 3)
             {
@@ -188,7 +196,7 @@ public static class SubdToNurbsBuilder
             {
                 var pt = bez[a, b];
                 if (!pt.IsFinite) return null;
-                poles[3 * iu + a + 1, 3 * iv + b + 1] = new gp_Pnt(pt.X, pt.Y, pt.Z);
+                poles.SetValue(3 * iu + a + 1, 3 * iv + b + 1, new gp_Pnt(pt.X, pt.Y, pt.Z));
             }
         }
 
@@ -196,16 +204,16 @@ public static class SubdToNurbsBuilder
         var uMults = new TColStd_Array1OfInteger(1, m + 1);
         for (int i = 0; i <= m; i++)
         {
-            uKnots[i + 1] = i;
-            uMults[i + 1] = (i == 0 || i == m) ? 4 : 3;
+            uKnots.SetValue(i + 1, i);
+            uMults.SetValue(i + 1, (i == 0 || i == m) ? 4 : 3);
         }
 
         var vKnots = new TColStd_Array1OfReal(1, n + 1);
         var vMults = new TColStd_Array1OfInteger(1, n + 1);
         for (int j = 0; j <= n; j++)
         {
-            vKnots[j + 1] = j;
-            vMults[j + 1] = (j == 0 || j == n) ? 4 : 3;
+            vKnots.SetValue(j + 1, j);
+            vMults.SetValue(j + 1, (j == 0 || j == n) ? 4 : 3);
         }
 
         var surf = new Geom_BSplineSurface(poles, uKnots, vKnots, uMults, vMults, 3, 3);
@@ -239,8 +247,8 @@ public static class SubdToNurbsBuilder
         SpatialSurfaceIndex targetIndex,
         double? maxShiftCapMm)
     {
-        int nu = surf.NbUPoles;
-        int nv = surf.NbVPoles;
+        int nu = surf.NbUPoles();
+        int nv = surf.NbVPoles();
         if (nu < 5 || nv < 5) return false;
 
         // Unconditionally lock outer C0 boundary (1, nu / 1, nv) AND outer G1/C1 cross-tangent ring
@@ -404,10 +412,13 @@ public static class SubdToNurbsBuilder
             for (int iv = 0; iv <= sv; iv++)
             {
                 double v = (double)n * iv / sv;
-                surf.D1(u, v, out _, out var du, out var dv);
+                var p = new gp_Pnt();
+                var du = new gp_Vec();
+                var dv = new gp_Vec();
+                surf.D1(u, v, ref p, ref du, ref dv);
                 var cr = du.Crossed(dv);
-                double mag = cr.Magnitude;
-                nrms[iu, iv] = mag > 1e-12 ? new Vec3(cr.X / mag, cr.Y / mag, cr.Z / mag) : Vec3.Zero;
+                double mag = cr.Magnitude();
+                nrms[iu, iv] = mag > 1e-12 ? new Vec3(cr.X() / mag, cr.Y() / mag, cr.Z() / mag) : Vec3.Zero;
             }
         }
         for (int iu = 0; iu <= su; iu++)
@@ -421,7 +432,7 @@ public static class SubdToNurbsBuilder
 
     internal static double[] BuildFlatKnots(Geom_BSplineSurface surf, bool isU)
     {
-        int nK = isU ? surf.NbUKnots : surf.NbVKnots;
+        int nK = isU ? surf.NbUKnots() : surf.NbVKnots();
         var list = new List<double>(nK + 8);
         for (int i = 1; i <= nK; i++)
         {
@@ -522,7 +533,7 @@ public static class SubdToNurbsBuilder
 
         var verts = new TopoDS_Vertex[segs.Count];
         for (int i = 0; i < segs.Count; i++)
-            verts[i] = new BRepBuilderAPI_MakeVertex(surf.Value(segs[i].Start.U, segs[i].Start.V)).Vertex;
+            verts[i] = new BRepBuilderAPI_MakeVertex(surf.Value(segs[i].Start.U, segs[i].Start.V)).Vertex();
 
         var wireMaker = new BRepBuilderAPI_MakeWire();
         for (int i = 0; i < segs.Count; i++)
@@ -535,12 +546,12 @@ public static class SubdToNurbsBuilder
             var v1 = verts[i];
             var v2 = verts[(i + 1) % segs.Count];
             var em = new BRepBuilderAPI_MakeEdge(trimmed, surf, v1, v2, 0.0, len);
-            if (!em.IsDone) throw new InvalidOperationException($"Edge build failed: {em.Error}");
-            wireMaker.Add(em.Edge);
+            if (!em.IsDone()) throw new InvalidOperationException($"Edge build failed: {em.Error()}");
+            wireMaker.Add(em.Edge());
         }
 
-        if (!wireMaker.IsDone) throw new InvalidOperationException($"Wire build failed: {wireMaker.Error}");
-        var wire = wireMaker.Wire;
+        if (!wireMaker.IsDone()) throw new InvalidOperationException($"Wire build failed: {wireMaker.Error()}");
+        var wire = wireMaker.Wire();
         BRepLib.BuildCurves3d(wire, 1e-8);
         return wire;
     }

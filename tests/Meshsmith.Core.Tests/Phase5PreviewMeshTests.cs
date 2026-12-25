@@ -3,7 +3,14 @@ using Meshsmith.Core.Freeform;
 using Meshsmith.Core.Geometry;
 using Meshsmith.Core.Pipeline;
 using Meshsmith.Core.Report;
-using Occt;
+using OCC.Core.BRepAlgoAPI;
+using OCC.Core.BRepBuilderAPI;
+using OCC.Core.BRepPrimAPI;
+using OCC.Core.Geom;
+using OCC.Core.TColStd;
+using OCC.Core.TColgp;
+using OCC.Core.TopLoc;
+using OCC.Core.gp;
 
 namespace Meshsmith.Core.Tests;
 
@@ -66,7 +73,7 @@ public class Phase5PreviewMeshTests
     public void PreviewMeshWriter_applies_location_transform_and_outward_reversed_face_winding()
     {
         NativeLoader.Configure();
-        var box = new BRepPrimAPI_MakeBox(new gp_Pnt(0, 0, 0), new gp_Pnt(10, 20, 30)).Shape;
+        var box = new BRepPrimAPI_MakeBox(new gp_Pnt(0, 0, 0), new gp_Pnt(10, 20, 30)).Shape();
         var trsf = new gp_Trsf();
         trsf.SetTranslation(new gp_Vec(100, 200, 300));
         var moved = box.Located(new TopLoc_Location(trsf));
@@ -275,7 +282,7 @@ public class Phase5PreviewMeshTests
         NativeLoader.Configure();
 
         // 1. Rotated + translated box verifies analytical normals match face.Location without double-rotation.
-        var box = new BRepPrimAPI_MakeBox(new gp_Pnt(-5, -10, -15), new gp_Pnt(5, 10, 15)).Shape;
+        var box = new BRepPrimAPI_MakeBox(new gp_Pnt(-5, -10, -15), new gp_Pnt(5, 10, 15)).Shape();
         var rotTrsf = new gp_Trsf();
         rotTrsf.SetRotation(new gp_Ax1(new gp_Pnt(0, 0, 0), new gp_Dir(0, 0, 1)), Math.PI / 2.0);
         var transTrsf = new gp_Trsf();
@@ -302,7 +309,7 @@ public class Phase5PreviewMeshTests
         }
 
         // 2. Convex sphere + hollow cylinder (outer convex vs inner concave) verify unit normals and curvature signs.
-        var sphere = new BRepPrimAPI_MakeSphere(10.0).Shape;
+        var sphere = new BRepPrimAPI_MakeSphere(10.0).Shape();
         var spherePreview = PreviewMeshWriter.BuildFromShape(sphere, diagonalMm: 20.0);
         var sphereBucket = Assert.Single(spherePreview.Buckets);
         Assert.Equal(PreviewSurfaceKind.Sphere, sphereBucket.Kind);
@@ -323,9 +330,9 @@ public class Phase5PreviewMeshTests
         Assert.True(positiveSphereCurv > sphereBucket.MeanCurvature!.Length / 2,
             $"Expected convex R=10 sphere to have positive mean curvature (~+0.1), got min={sphereBucket.MeanCurvature.Min():F4}, max={sphereBucket.MeanCurvature.Max():F4}, first={sphereBucket.MeanCurvature[0]:F4}.");
 
-        var outerCyl = new BRepPrimAPI_MakeCylinder(20.0, 20.0).Shape;
-        var innerCyl = new BRepPrimAPI_MakeCylinder(8.0, 20.0).Shape;
-        var tube = new BRepAlgoAPI_Cut(outerCyl, innerCyl).Shape;
+        var outerCyl = new BRepPrimAPI_MakeCylinder(20.0, 20.0).Shape();
+        var innerCyl = new BRepPrimAPI_MakeCylinder(8.0, 20.0).Shape();
+        var tube = new BRepAlgoAPI_Cut(outerCyl, innerCyl).Shape();
         var tubePreview = PreviewMeshWriter.BuildFromShape(tube, diagonalMm: 45.0);
         var cylBucket = Assert.Single(tubePreview.Buckets, b => b.Kind == PreviewSurfaceKind.Cylinder);
         Assert.NotNull(cylBucket.MeanCurvature);
@@ -341,7 +348,7 @@ public class Phase5PreviewMeshTests
             double x = (iu - 1) * 10.0;
             double y = (iv - 1) * 10.0;
             double z = 12.0 * Math.Sin(x * Math.PI / 90.0) * Math.Sin(y * Math.PI / 90.0);
-            poles[iu, iv] = new gp_Pnt(x, y, z);
+            poles.SetValue(iu, iv, new gp_Pnt(x, y, z));
         }
 
         const int nKnots = nPoles - 3 + 1; // 8 distinct clamped knots (0..7)
@@ -349,12 +356,12 @@ public class Phase5PreviewMeshTests
         var mults = new TColStd_Array1OfInteger(1, nKnots);
         for (int k = 1; k <= nKnots; k++)
         {
-            knots[k] = (k - 1) / (double)(nKnots - 1);
-            mults[k] = (k == 1 || k == nKnots) ? 4 : 1;
+            knots.SetValue(k, (k - 1) / (double)(nKnots - 1));
+            mults.SetValue(k, (k == 1 || k == nKnots) ? 4 : 1);
         }
 
         var bspline = new Geom_BSplineSurface(poles, knots, knots, mults, mults, 3, 3);
-        var bsplineFace = new BRepBuilderAPI_MakeFace(bspline, 1e-6).Face;
+        var bsplineFace = new BRepBuilderAPI_MakeFace(bspline, 1e-6).Face();
         var nurbsPreview = PreviewMeshWriter.BuildFromShape(bsplineFace, diagonalMm: 130.0);
 
         var nurbsBucket = Assert.Single(nurbsPreview.Buckets, b => b.Kind == PreviewSurfaceKind.Nurbs);

@@ -2,7 +2,8 @@ using Meshsmith.Core.Brep;
 using Meshsmith.Core.Fit;
 using Meshsmith.Core.Geometry;
 using Meshsmith.Core.Mesh;
-using Occt;
+using OCC.Core.Geom;
+using OCC.Core.gp;
 using Xunit;
 
 namespace Meshsmith.Core.Tests;
@@ -23,11 +24,11 @@ public class TorusFaceTests
             PointOnAxis = Vec3.Zero, Axis = new Vec3(0, 0, 1), MajorRadius = 10, MinorRadius = 3
         });
         var tor = Assert.IsType<Geom_ToroidalSurface>(surface);
-        Assert.Equal(10, tor.MajorRadius, 6);
-        Assert.Equal(3, tor.MinorRadius, 6);
-        Assert.True(tor.IsUPeriodic && tor.IsVPeriodic);
-        Assert.Equal(2 * Math.PI, tor.UPeriod, 6);
-        Assert.Equal(2 * Math.PI, tor.VPeriod, 6);
+        Assert.Equal(10, tor.MajorRadius(), 6);
+        Assert.Equal(3, tor.MinorRadius(), 6);
+        Assert.True(tor.IsUPeriodic() && tor.IsVPeriodic());
+        Assert.Equal(2 * Math.PI, tor.UPeriod(), 6);
+        Assert.Equal(2 * Math.PI, tor.VPeriod(), 6);
     }
 
     [Fact]
@@ -35,9 +36,9 @@ public class TorusFaceTests
     {
         var surface = SurfaceFactory.Create(new SpherePrimitive { Center = Vec3.Zero, Radius = 10 });
         var sph = Assert.IsType<Geom_SphericalSurface>(surface);
-        Assert.Equal(10, sph.Radius, 6);
-        Assert.True(sph.IsUPeriodic);
-        Assert.False(sph.IsVPeriodic);            // V is latitude: poles are singular, not a seam
+        Assert.Equal(10, sph.Radius(), 6);
+        Assert.True(sph.IsUPeriodic());
+        Assert.False(sph.IsVPeriodic());            // V is latitude: poles are singular, not a seam
     }
 
     /// <summary>

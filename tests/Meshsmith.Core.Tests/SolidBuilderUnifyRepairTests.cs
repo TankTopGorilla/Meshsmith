@@ -1,6 +1,7 @@
 using Meshsmith.Core.Brep;
 using Meshsmith.Core.Mesh;
-using Occt;
+using OCC.Core.BRepCheck;
+using OCC.Core.TopoDS;
 using Xunit;
 
 namespace Meshsmith.Core.Tests;
