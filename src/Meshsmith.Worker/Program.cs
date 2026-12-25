@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.IO.Pipes;
 using System.Text;
@@ -23,6 +24,8 @@ internal static class Program
     private const int ExitUsage = 4;
 
     private static readonly object OutputGate = new();
+    private static readonly object LogGate = new();
+    private static readonly string WorkerLogPath = Path.Combine(Path.GetTempPath(), "meshsmith-app.log");
 
     private static int Main(string[] args)
     {
@@ -120,10 +123,18 @@ internal static class Program
         // A beat is the difference between "slow" and "stuck" on the other end of the pipe: the
         // parent shows the child's CPU share while a stage is running and says so when the beats stop.
         var self = Process.GetCurrentProcess();
+        int selfPid = self.Id;
         var lastBeatAt = DateTime.UtcNow;
         var lastCpu = self.TotalProcessorTime;
         int lastChildPid = 0;
         TimeSpan lastChildCpu = TimeSpan.Zero;
+        string? resolvedMode = mode == ConversionMode.Auto ? null : mode.ToString();
+        string lastStage = "starting";
+        double lastFraction = 0;
+
+        LogWorker(selfPid, string.Create(CultureInfo.InvariantCulture,
+            $"start mode={mode} detail={detail} repair={repair} verify={verify} iges={writeIges} align={autoAlign} symmetry={symmetry} input={Path.GetFileName(input)}"));
+
         using var beat = new Timer(_ =>
         {
             try
@@ -161,7 +172,13 @@ internal static class Program
                 }
 
                 double percent = wall > 1 ? Math.Clamp(used / wall * 100, 0, 999) : 0;
-                Emit(writer, new WorkerMessage { Type = WorkerMessage.Beat, Cpu = Math.Round(percent) });
+                Emit(writer, new WorkerMessage
+                {
+                    Type = WorkerMessage.Beat,
+                    Cpu = Math.Round(percent),
+                    ResolvedMode = Volatile.Read(ref resolvedMode),
+                    Pid = selfPid
+                });
             }
             catch (Exception)
             {
@@ -170,11 +187,12 @@ internal static class Program
         }, null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
 
         using var cancellation = new CancellationTokenSource();
-        var control = new Thread(() => Watch(reader, cancellation, () =>
+        var control = new Thread(() => Watch(reader, cancellation, selfPid, () =>
         {
             // The parent is gone, so nobody will ever read our result: give the pipeline a moment
             // to unwind and then leave. Without this, a worker parked in an OCCT call keeps
             // burning CPU for a window that no longer exists.
+            LogWorker(selfPid, "parent pipe closed; scheduling exit");
             _ = Task.Delay(2_000).ContinueWith(_ => Environment.Exit(ExitCancelled),
                                                TaskScheduler.Default);
         }))
@@ -201,27 +219,57 @@ internal static class Program
                     AutoAlign: autoAlign,
                     Symmetry: symmetry),
                 KeepTemporaryFiles = true,
-                Progress = (stage, fraction) => Emit(writer, new WorkerMessage
+                Progress = (stage, fraction) =>
                 {
-                    Type = WorkerMessage.Progress,
-                    Stage = stage,
-                    Fraction = fraction
-                })
+                    var inferred = InferResolvedMode(mode, Volatile.Read(ref resolvedMode), stage, fraction);
+                    if (inferred is not null) Volatile.Write(ref resolvedMode, inferred);
+                    string? detailName = InferDetail(inferred, stage, fraction);
+                    lastStage = stage;
+                    lastFraction = fraction;
+
+                    Emit(writer, new WorkerMessage
+                    {
+                        Type = WorkerMessage.Progress,
+                        Stage = stage,
+                        Fraction = fraction,
+                        Detail = detailName,
+                        ResolvedMode = inferred,
+                        Pid = selfPid
+                    });
+                }
             }, cancellation.Token);
 
+            string finalResolved = string.Equals(result.Kind, "freeform", StringComparison.OrdinalIgnoreCase)
+                ? "Freeform"
+                : Volatile.Read(ref resolvedMode) ?? "Prismatic";
+            LogWorker(selfPid, string.Create(CultureInfo.InvariantCulture,
+                $"complete mode={mode} resolved={finalResolved} kind={result.Kind} faces={result.FaceCount} solids={result.SolidCount} valid={result.IsValidSolid} elapsed={result.ElapsedSeconds:0.00}s"));
+
             beat.Dispose();   // no beat may follow the result line
-            Emit(writer, new WorkerMessage { Type = WorkerMessage.Result, ResultBody = result });
+            Emit(writer, new WorkerMessage
+            {
+                Type = WorkerMessage.Result,
+                ResolvedMode = finalResolved,
+                Pid = selfPid,
+                ResultBody = result
+            });
             return ExitOk;
         }
         catch (OperationCanceledException)
         {
-            Emit(writer, new WorkerMessage { Type = WorkerMessage.Cancelled });
+            beat.Dispose();
+            LogWorker(selfPid, string.Create(CultureInfo.InvariantCulture,
+                $"cancelled mode={mode} resolved={Volatile.Read(ref resolvedMode) ?? "unknown"} last_stage={lastStage} fraction={lastFraction:0.00}"));
+            Emit(writer, new WorkerMessage { Type = WorkerMessage.Cancelled, Pid = selfPid });
             return ExitCancelled;
         }
         catch (Exception ex)
         {
+            beat.Dispose();
+            LogWorker(selfPid, string.Create(CultureInfo.InvariantCulture,
+                $"error mode={mode} resolved={Volatile.Read(ref resolvedMode) ?? "unknown"} last_stage={lastStage} fraction={lastFraction:0.00} {ex.GetType().Name}: {ex.Message}"));
             // One line, one message: the parent turns this into the error card.
-            Emit(writer, new WorkerMessage { Type = WorkerMessage.Error, Message = ex.Message });
+            Emit(writer, new WorkerMessage { Type = WorkerMessage.Error, Message = ex.Message, Pid = selfPid });
             return ExitFailed;
         }
         finally
@@ -230,6 +278,62 @@ internal static class Program
             // "pipe is broken", which would turn an orderly exit into a crash dump.
             Quiet(reader);
             Quiet(writer);
+        }
+    }
+
+    private static string? InferResolvedMode(ConversionMode requested, string? current, string stage, double fraction)
+    {
+        if (requested != ConversionMode.Auto) return requested.ToString();
+
+        if (string.Equals(stage, "recognising", StringComparison.OrdinalIgnoreCase))
+        {
+            if (Math.Abs(fraction - 0.20) > 0.001) return "Freeform";
+            return current ?? "Prismatic";
+        }
+
+        if (string.Equals(stage, "building", StringComparison.OrdinalIgnoreCase))
+        {
+            if (fraction < 0.549) return "Freeform";
+            return current ?? "Prismatic";
+        }
+
+        return current;
+    }
+
+    private static string? InferDetail(string? resolvedMode, string stage, double fraction)
+    {
+        if (string.Equals(resolvedMode, "Freeform", StringComparison.OrdinalIgnoreCase))
+        {
+            return stage switch
+            {
+                "recognising" => fraction < 0.249 ? "cleaning" : "remeshing",
+                "building" => fraction < 0.649 ? "fitting" : "surfacing",
+                "sewing" => "exporting",
+                _ => null
+            };
+        }
+
+        if (string.Equals(resolvedMode, "Prismatic", StringComparison.OrdinalIgnoreCase))
+        {
+            if (stage == "reading" && fraction >= 0.14) return "decimating";
+            if (stage == "sewing" && fraction >= 0.84) return "fallback";
+        }
+
+        return null;
+    }
+
+    private static void LogWorker(int pid, string message)
+    {
+        try
+        {
+            lock (LogGate)
+            {
+                File.AppendAllText(WorkerLogPath, $"{DateTime.Now:HH:mm:ss.fff} [worker pid={pid}] {message}\n");
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A missing log line is never worth affecting the conversion.
         }
     }
 
@@ -252,7 +356,7 @@ internal static class Program
 
     /// <summary>Reads control lines until the pipe closes. EOF means the parent is gone, so the
     /// conversion is abandoned rather than left running against a dead UI.</summary>
-    private static void Watch(StreamReader reader, CancellationTokenSource cancellation, Action parentGone)
+    private static void Watch(StreamReader reader, CancellationTokenSource cancellation, int pid, Action parentGone)
     {
         try
         {
@@ -260,6 +364,7 @@ internal static class Program
             {
                 if (line.Trim().Equals("cancel", StringComparison.OrdinalIgnoreCase))
                 {
+                    LogWorker(pid, "cancel signal received from parent");
                     cancellation.Cancel();
                     return;
                 }

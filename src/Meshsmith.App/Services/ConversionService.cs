@@ -6,7 +6,9 @@ namespace Meshsmith.App.Services;
 /// <summary>One progress report from the conversion. <paramref name="IsBeat"/> marks a heartbeat:
 /// the stage and fraction are unchanged, and only the CPU share is new.</summary>
 public readonly record struct ConversionProgress(string Stage, double Fraction,
-                                                double CpuPercent = 0, bool IsBeat = false);
+                                                double CpuPercent = 0, bool IsBeat = false,
+                                                string? Detail = null, string? ResolvedMode = null,
+                                                int? WorkerPid = null);
 
 /// <summary>What the user chose, in the app's vocabulary. Each service maps it onto
 /// <c>ConversionOptions</c>: in-process directly, out-of-process as worker flags. Core's

@@ -14,10 +14,17 @@ namespace Meshsmith.App.Services;
 /// call that never returns.</summary>
 public sealed class WorkerConversionService : IConversionService
 {
+    public static readonly TimeSpan DefaultZeroCpuStallTimeout = WorkerWatchdog.DefaultZeroCpuStallTimeout;
+    public static readonly TimeSpan DefaultSilentWorkerTimeout = WorkerWatchdog.DefaultSilentWorkerTimeout;
+
     private readonly string _workerPath;
     private readonly string _workRoot;
     private readonly TimeSpan _killAfter;
     private readonly TimeSpan _connectWithin;
+    private readonly TimeSpan _zeroCpuStallTimeout;
+    private readonly TimeSpan _silentWorkerTimeout;
+    private readonly TimeSpan _watchdogPollInterval;
+    private readonly Action<string> _log;
 
     /// <param name="workerPath">Defaults to <c>Meshsmith.Worker.exe</c> beside this app. The worker
     /// is a console build of the same Core, so it starts in ~0.3 s instead of paying WPF's startup,
@@ -26,13 +33,37 @@ public sealed class WorkerConversionService : IConversionService
     /// <param name="connectWithin">How long a freshly started worker may take to open the pipe.</param>
     /// <param name="workRoot">Where the per-run working directory is created. Defaults to the
     /// system temp directory; tests point it somewhere they can inspect.</param>
+    /// <param name="zeroCpuStallTimeout">Kill and fail if beats report 0% CPU with zero progress for this long (default 90 s).</param>
+    /// <param name="silentWorkerTimeout">Kill and fail if zero beats or progress arrive for this long (default 30 s).</param>
+    /// <param name="watchdogPollInterval">Override watchdog polling cadence (optional; defaults to a safe fraction of the shortest timeout).</param>
+    /// <param name="log">Optional sink for diagnostic log lines; defaults to <see cref="App.Log"/>.</param>
     public WorkerConversionService(string? workerPath = null, TimeSpan? killAfter = null,
-                                   TimeSpan? connectWithin = null, string? workRoot = null)
+                                   TimeSpan? connectWithin = null, string? workRoot = null,
+                                   TimeSpan? zeroCpuStallTimeout = null,
+                                   TimeSpan? silentWorkerTimeout = null,
+                                   TimeSpan? watchdogPollInterval = null,
+                                   Action<string>? log = null)
     {
         _workerPath = workerPath ?? Path.Combine(AppContext.BaseDirectory, "Meshsmith.Worker.exe");
         _workRoot = workRoot ?? Path.GetTempPath();
         _killAfter = killAfter ?? TimeSpan.FromSeconds(2);
         _connectWithin = connectWithin ?? TimeSpan.FromSeconds(30);
+        _zeroCpuStallTimeout = zeroCpuStallTimeout ?? DefaultZeroCpuStallTimeout;
+        _silentWorkerTimeout = silentWorkerTimeout ?? DefaultSilentWorkerTimeout;
+        _watchdogPollInterval = watchdogPollInterval ?? DefaultPollInterval(_zeroCpuStallTimeout, _silentWorkerTimeout);
+        _log = log ?? App.Log;
+    }
+
+    private static TimeSpan DefaultPollInterval(TimeSpan zeroCpuTimeout, TimeSpan silentTimeout)
+    {
+        TimeSpan shortest = TimeSpan.FromSeconds(4);
+        if (zeroCpuTimeout > TimeSpan.Zero && zeroCpuTimeout != Timeout.InfiniteTimeSpan && zeroCpuTimeout < shortest)
+            shortest = zeroCpuTimeout;
+        if (silentTimeout > TimeSpan.Zero && silentTimeout != Timeout.InfiniteTimeSpan && silentTimeout < shortest)
+            shortest = silentTimeout;
+
+        double ms = Math.Clamp(shortest.TotalMilliseconds / 4.0, 25.0, 1000.0);
+        return TimeSpan.FromMilliseconds(ms);
     }
 
     /// <summary>Every flag the child understands, in the order it expects them. Pure so the
@@ -129,6 +160,8 @@ public sealed class WorkerConversionService : IConversionService
 
         using var worker = Process.Start(start)
             ?? throw new InvalidOperationException("could not start the conversion worker");
+        int workerPid = worker.Id;
+        _log($"worker pid={workerPid} started mode={settings.Mode} input={Path.GetFileName(stlPath)}");
 
         var noise = new StringBuilder();
         // Drain stdout and stderr concurrently so a child writing >4 KB to stderr before stdout
@@ -160,19 +193,27 @@ public sealed class WorkerConversionService : IConversionService
 
             if (winner == exitedEarly)
             {
+                _log($"worker pid={workerPid} exited before connect (exit code {ExitCode(worker)})");
                 throw new InvalidOperationException(
                     $"The conversion worker stopped before it opened its end (exit code {ExitCode(worker)}).{Tail(noise)}");
             }
 
+            _log($"worker pid={workerPid} timed out connecting within {_connectWithin.TotalSeconds:0.0}s");
             throw new InvalidOperationException("the conversion worker did not start");
         }
+
+        _log($"worker pid={workerPid} connected");
 
         var reader = new StreamReader(pipe, new UTF8Encoding(false));
         var writer = new StreamWriter(pipe, new UTF8Encoding(false)) { AutoFlush = true };
 
+        var watchdog = new WorkerWatchdog(DateTime.UtcNow, _zeroCpuStallTimeout, _silentWorkerTimeout);
         var outcome = new TaskCompletionSource<ConversionResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var reading = Task.Run(() => PumpMessages(reader, progress, outcome));
-        using var registration = cancellationToken.Register(() => Stop(worker, writer));
+        var reading = Task.Run(() => PumpMessages(reader, progress, outcome, watchdog, workerPid));
+        using var watchdogCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var watchdogTask = RunWatchdogAsync(worker, workerPid, watchdog, noise, drain, outcome,
+                                            watchdogCts.Token, cancellationToken);
+        using var registration = cancellationToken.Register(() => Stop(worker, workerPid, writer));
 
         // A successful run keeps its directory: Save copies the STEP/IGES out of it. A cancelled or
         // failed one has nothing worth keeping, so it is removed on the way out.
@@ -182,6 +223,13 @@ public sealed class WorkerConversionService : IConversionService
         {
             await Task.WhenAny(outcome.Task, worker.WaitForExitAsync()).ConfigureAwait(false);
 
+            // If the watchdog tripped and killed the worker, wait for it to attach the TimeoutException
+            // before inspecting `outcome` so a watchdog kill is never misreported as an unexpected exit.
+            if (watchdog.IsTripped)
+                await watchdogTask.ConfigureAwait(false);
+            else
+                watchdogCts.Cancel();
+
             // The last line can still be in flight when the process exits.
             await Task.WhenAny(reading, Task.Delay(TimeSpan.FromMilliseconds(750))).ConfigureAwait(false);
 
@@ -189,16 +237,30 @@ public sealed class WorkerConversionService : IConversionService
             {
                 if (cancellationToken.IsCancellationRequested) throw new OperationCanceledException(cancellationToken);
 
+                int code = ExitCode(worker);
+                _log($"worker pid={workerPid} stopped unexpectedly (exit code {code})");
                 throw new InvalidOperationException(
-                    $"The conversion worker stopped unexpectedly (exit code {ExitCode(worker)}).{Tail(noise)}");
+                    $"The conversion worker stopped unexpectedly (exit code {code}).{Tail(noise)}");
             }
 
             var conversion = await outcome.Task.ConfigureAwait(false);
+            _log(string.Create(CultureInfo.InvariantCulture,
+                $"worker pid={workerPid} finished mode={settings.Mode} kind={conversion.Kind} faces={conversion.FaceCount} elapsed={conversion.ElapsedSeconds:0.00}s"));
             keepOutput = true;
             return conversion;
         }
         finally
         {
+            watchdogCts.Cancel();
+            try
+            {
+                await watchdogTask.ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // Watchdog task is best-effort cleanup.
+            }
+
             if (!worker.HasExited)
             {
                 try
@@ -218,6 +280,51 @@ public sealed class WorkerConversionService : IConversionService
             Quiet(writer);
 
             if (!keepOutput) TryDelete(work);
+        }
+    }
+
+    private async Task RunWatchdogAsync(Process worker, int workerPid, WorkerWatchdog watchdog,
+                                        StringBuilder noise, Task drain,
+                                        TaskCompletionSource<ConversionResult> outcome,
+                                        CancellationToken watchdogToken,
+                                        CancellationToken userCancellation)
+    {
+        while (!watchdogToken.IsCancellationRequested && !outcome.Task.IsCompleted)
+        {
+            try
+            {
+                await Task.Delay(_watchdogPollInterval, watchdogToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (userCancellation.IsCancellationRequested || outcome.Task.IsCompleted) return;
+
+            var now = DateTime.UtcNow;
+            if (watchdog.ConsumeZeroCpuWarning(now, workerPid) is { } warning)
+                _log(warning);
+
+            if (watchdog.TryTrip(now, out var trip) && trip is not null)
+            {
+                if (userCancellation.IsCancellationRequested || outcome.Task.IsCompleted) return;
+
+                try
+                {
+                    if (!worker.HasExited) worker.Kill(entireProcessTree: true);
+                }
+                catch (Exception)
+                {
+                    // Already gone.
+                }
+
+                await Task.WhenAny(drain, Task.Delay(TimeSpan.FromMilliseconds(250))).ConfigureAwait(false);
+                string message = WorkerWatchdog.FormatMessage(trip, workerPid, Tail(noise));
+                _log($"worker pid={workerPid} watchdog triggered ({trip.Kind}): {message}");
+                outcome.TrySetException(new TimeoutException(message));
+                return;
+            }
         }
     }
 
@@ -254,8 +361,9 @@ public sealed class WorkerConversionService : IConversionService
     }
 
     /// <summary>Ask politely, then insist: a worker stuck inside an OCCT call never reads the line.</summary>
-    private void Stop(Process worker, StreamWriter writer)
+    private void Stop(Process worker, int workerPid, StreamWriter writer)
     {
+        _log($"worker pid={workerPid} cancel requested");
         try
         {
             writer.WriteLine("cancel");
@@ -275,6 +383,7 @@ public sealed class WorkerConversionService : IConversionService
             {
                 try
                 {
+                    _log($"worker pid={workerPid} force-killing process tree after cancel grace");
                     worker.Kill(entireProcessTree: true);
                 }
                 catch (Exception)
@@ -290,14 +399,21 @@ public sealed class WorkerConversionService : IConversionService
     public static ConversionProgress? Translate(WorkerMessage message) => message.Type switch
     {
         WorkerMessage.Progress when message.Stage is not null =>
-            new ConversionProgress(message.Stage, message.Fraction ?? 0),
+            new ConversionProgress(message.Stage, message.Fraction ?? 0,
+                                   Detail: message.Detail,
+                                   ResolvedMode: message.ResolvedMode,
+                                   WorkerPid: message.Pid),
         WorkerMessage.Beat =>
-            new ConversionProgress("", 0, message.Cpu ?? 0, IsBeat: true),
+            new ConversionProgress("", 0, message.Cpu ?? 0, IsBeat: true,
+                                   Detail: message.Detail,
+                                   ResolvedMode: message.ResolvedMode,
+                                   WorkerPid: message.Pid),
         _ => null
     };
 
     private static void PumpMessages(StreamReader reader, IProgress<ConversionProgress> progress,
-                                     TaskCompletionSource<ConversionResult> outcome)
+                                     TaskCompletionSource<ConversionResult> outcome,
+                                     WorkerWatchdog watchdog, int workerPid)
     {
         try
         {
@@ -306,23 +422,32 @@ public sealed class WorkerConversionService : IConversionService
                 var message = WorkerLine.Read(line);
                 if (message is null) continue;   // a stray line is not a reason to fail a conversion
 
+                var now = DateTime.UtcNow;
                 switch (message.Type)
                 {
-                    case WorkerMessage.Progress or WorkerMessage.Beat
-                        when Translate(message) is { } report:
-                        progress.Report(report);
+                    case WorkerMessage.Progress when Translate(message) is { } report:
+                        watchdog.RecordProgress(report.Stage, report.Fraction, now);
+                        progress.Report(report with { WorkerPid = report.WorkerPid ?? workerPid });
+                        break;
+
+                    case WorkerMessage.Beat when Translate(message) is { } beat:
+                        watchdog.RecordBeat(beat.CpuPercent, now);
+                        progress.Report(beat with { WorkerPid = beat.WorkerPid ?? workerPid });
                         break;
 
                     case WorkerMessage.Result when message.ResultBody is { } result:
+                        watchdog.RecordActivity(now);
                         outcome.TrySetResult(result);
                         break;
 
                     case WorkerMessage.Error:
+                        watchdog.RecordActivity(now);
                         outcome.TrySetException(
                             new InvalidOperationException(message.Message ?? "the conversion failed"));
                         break;
 
                     case WorkerMessage.Cancelled:
+                        watchdog.RecordActivity(now);
                         outcome.TrySetCanceled();
                         break;
                 }

@@ -23,8 +23,22 @@ public sealed class DiagnosticService : IDiagnosticService
     {
         try
         {
-            string path = Path.Combine(Path.GetTempPath(),
-                $"meshsmith-diag-{DateTime.Now:yyyyMMdd-HHmmss}.zip");
+            string temp = Path.GetTempPath();
+            var now = DateTime.Now;
+            string path = Path.Combine(temp, $"meshsmith-diag-{now:yyyyMMdd-HHmmss}.zip");
+            if (File.Exists(path))
+            {
+                for (int i = 1; i <= 99; i++)
+                {
+                    string candidate = Path.Combine(temp, $"meshsmith-diag-{now:yyyyMMdd-HHmmss-fff}-{i}.zip");
+                    if (!File.Exists(candidate))
+                    {
+                        path = candidate;
+                        break;
+                    }
+                }
+            }
+
             DiagnosticBundle.Create(path, inputs, _logPath, _maxModelBytes,
                                     previousLogPath: _logPath + ".1");
             return path;

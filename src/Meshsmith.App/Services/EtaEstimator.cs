@@ -59,6 +59,9 @@ public sealed class EtaEstimator
     /// <summary>True for the one <see cref="Text"/> call that renders a re-baseline's reason.</summary>
     public bool IsRebaselined => _rebaselineLabel;
 
+    /// <summary>Updates the effective mode once <see cref="ConversionMode.Auto"/> resolves.</summary>
+    public void SetMode(ConversionMode mode) => _mode = mode;
+
     /// <summary>Begins a run. <paramref name="triangles"/> is the mesh size the priors scale with;
     /// zero means "not known", which falls back to the smallest measured run.</summary>
     public void Start(DateTime now, long triangles, ConversionMode mode = ConversionMode.Prismatic)

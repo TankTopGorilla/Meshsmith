@@ -34,9 +34,18 @@
                 Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}" />
       </StackPanel>
 
-      <TextBlock Text="{Binding StatusRight}" FontSize="11" HorizontalAlignment="Right"
-                 VerticalAlignment="Center" Foreground="{StaticResource TextMuted}"
-                 Typography.NumeralAlignment="Tabular" />
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+        <TextBlock Text="{Binding StatusRight}" FontSize="11" MaxWidth="620"
+                   TextTrimming="CharacterEllipsis" ToolTip="{Binding StatusRight}"
+                   VerticalAlignment="Center" Foreground="{StaticResource TextMuted}"
+                   Typography.NumeralAlignment="Tabular" />
+        <Border Width="1" Height="12" Background="{StaticResource Line}" Margin="10,0" />
+        <Button Content="Export Diagnostics" Style="{StaticResource GhostButton}" Height="20"
+                Padding="8,0" FontSize="10" VerticalAlignment="Center"
+                Command="{Binding ExportDiagnosticsCommand}"
+                AutomationProperties.Name="Export diagnostics"
+                ToolTip="Export diagnostic bundle (log, report, settings, and active model) to %TEMP% and copy path (Ctrl+Shift+D)" />
+      </StackPanel>
     </Grid>
   </Border>
 </UserControl>

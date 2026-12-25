@@ -6,7 +6,7 @@ using System.Text;
 
 namespace Meshsmith.App.Services;
 
-/// <summary>Everything a bundle needs, gathered at the moment of failure.</summary>
+/// <summary>Everything a bundle needs, gathered at the moment of failure, stall, or manual export.</summary>
 public sealed record DiagnosticInputs(
     string? SourcePath,
     string FailureTitle,
@@ -14,7 +14,11 @@ public sealed record DiagnosticInputs(
     string Stage,
     string AppVersion,
     DateTime TimestampUtc,
-    string? SettingsSummary = null);
+    string? SettingsSummary = null,
+    string? RequestedMode = null,
+    string? ResolvedMode = null,
+    int? WorkerPid = null,
+    IReadOnlyList<string>? RunEvents = null);
 
 /// <summary>
 /// Writes the file that makes a bug report reproducible: the failure text (which already carries the
@@ -44,7 +48,9 @@ public static class DiagnosticBundle
         bool previousExists = previousLogPath is not null && File.Exists(previousLogPath);
 
         using var archive = ZipFile.Open(zipPath, ZipArchiveMode.Create);
-        Write(archive, "diagnostic.txt", Describe(inputs, hash, maxModelBytes, logExists, copyModel));
+        string report = Describe(inputs, hash, maxModelBytes, logExists, copyModel);
+        Write(archive, "diagnostic.txt", report);
+        Write(archive, "report.txt", report);
         Write(archive, "log-tail.txt", Tail(logPath));
         if (previousExists) Write(archive, "log-prev-tail.txt", Tail(previousLogPath));
 
@@ -69,6 +75,12 @@ public static class DiagnosticBundle
         text.AppendLine($"stage: {inputs.Stage}");
         if (!string.IsNullOrWhiteSpace(inputs.SettingsSummary))
             text.AppendLine($"settings: {inputs.SettingsSummary}");
+        if (!string.IsNullOrWhiteSpace(inputs.RequestedMode))
+            text.AppendLine($"requested_mode: {inputs.RequestedMode}");
+        if (!string.IsNullOrWhiteSpace(inputs.ResolvedMode))
+            text.AppendLine($"resolved_mode: {inputs.ResolvedMode}");
+        if (inputs.WorkerPid is { } pid)
+            text.AppendLine($"worker_pid: {pid}");
         text.AppendLine();
         text.AppendLine($"failure: {inputs.FailureTitle}");
         text.AppendLine(inputs.FailureText);
@@ -99,6 +111,15 @@ public static class DiagnosticBundle
         }
 
         text.AppendLine(logExists ? $"log: included (last {LogTailLines} lines)" : "log: not found");
+
+        if (inputs.RunEvents is { Count: > 0 })
+        {
+            text.AppendLine();
+            text.AppendLine("run events:");
+            foreach (var entry in inputs.RunEvents)
+                text.AppendLine("  " + entry);
+        }
+
         return text.ToString();
     }
 

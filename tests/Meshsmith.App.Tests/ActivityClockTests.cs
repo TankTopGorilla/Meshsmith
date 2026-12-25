@@ -88,4 +88,33 @@ public class ActivityClockTests
 
         Assert.Equal("", clock.Describe(T0.AddSeconds(20)));
     }
+
+    [Fact]
+    public void Stall_detection_tracks_quiet_zero_cpu_and_silent_states()
+    {
+        var clock = new ActivityClock();
+        clock.Start(T0);
+
+        // Fresh run with active CPU is not stalled.
+        clock.Beat(90, T0.AddSeconds(2));
+        Assert.False(clock.IsQuietOrStalled(T0.AddSeconds(4)));
+        Assert.Equal(TimeSpan.Zero, clock.ZeroCpuFor(T0.AddSeconds(4)));
+
+        // Sustained 0% CPU without progress marks stalled after 10 s.
+        clock.Beat(0, T0.AddSeconds(5));
+        Assert.False(clock.IsQuietOrStalled(T0.AddSeconds(10)));
+        clock.Beat(0, T0.AddSeconds(15));
+        Assert.Equal(TimeSpan.FromSeconds(10), clock.ZeroCpuFor(T0.AddSeconds(15)));
+        Assert.True(clock.IsQuietOrStalled(T0.AddSeconds(15)));
+
+        // A real progress update clears both quiet and zero-CPU duration.
+        clock.Progress(T0.AddSeconds(16));
+        clock.Beat(80, T0.AddSeconds(17));
+        Assert.False(clock.IsQuietOrStalled(T0.AddSeconds(18)));
+        Assert.Equal(TimeSpan.Zero, clock.ZeroCpuFor(T0.AddSeconds(18)));
+
+        // Quiet >= 15 s marks stalled even while CPU is busy.
+        clock.Beat(80, T0.AddSeconds(31));
+        Assert.True(clock.IsQuietOrStalled(T0.AddSeconds(31)));
+    }
 }

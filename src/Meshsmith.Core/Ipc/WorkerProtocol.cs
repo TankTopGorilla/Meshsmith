@@ -22,6 +22,9 @@ public sealed class WorkerMessage
     [JsonPropertyName("fraction")] public double? Fraction { get; set; }
     [JsonPropertyName("cpu")] public double? Cpu { get; set; }
     [JsonPropertyName("message")] public string? Message { get; set; }
+    [JsonPropertyName("detail")] public string? Detail { get; set; }
+    [JsonPropertyName("resolvedMode")] public string? ResolvedMode { get; set; }
+    [JsonPropertyName("pid")] public int? Pid { get; set; }
     [JsonPropertyName("result")] public ConversionResult? ResultBody { get; set; }
 }
 

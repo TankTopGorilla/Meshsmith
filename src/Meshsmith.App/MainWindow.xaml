@@ -12,6 +12,7 @@
     <KeyBinding Key="F5" Command="{Binding ConvertCommand}" />
     <KeyBinding Modifiers="Control" Key="S" Command="{Binding SaveStepCommand}" />
     <KeyBinding Modifiers="Control+Shift" Key="S" Command="{Binding SaveIgesCommand}" />
+    <KeyBinding Modifiers="Control+Shift" Key="D" Command="{Binding ExportDiagnosticsCommand}" />
   </Window.InputBindings>
 
   <Grid>

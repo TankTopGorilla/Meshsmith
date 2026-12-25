@@ -18,6 +18,11 @@ public sealed class MainViewModel : ObservableObject
     private readonly IClipboard _clipboard;
     private readonly SynchronizationContext? _ui;
     private readonly SettingsStore? _settings;
+    private readonly Func<DateTime> _utcNow;
+    private readonly TimeSpan? _cancelStallThreshold;
+    private readonly Action<string> _log;
+    private readonly object _runEventsGate = new();
+    private readonly List<string> _runEvents = new();
     private AppSettings _preferences;
     private string _toleranceInput = "";
     private string _thickenInput = "";
@@ -27,6 +32,8 @@ public sealed class MainViewModel : ObservableObject
 
     private const string ConversionFailedTitle = "CONVERSION FAILED";
     private const string CouldNotOpenTitle = "COULD NOT OPEN FILE";
+    private const string CancelledAfterStallTitle = "CONVERSION CANCELLED AFTER STALL";
+    private const int MaxRunEvents = 120;
 
     private string? _sourcePath;
     private MeshInfo? _sourceInfo;
@@ -35,6 +42,12 @@ public sealed class MainViewModel : ObservableObject
     private FaceMix _mix = FaceMix.Empty;
     private string _stage = "";
     private string _lastFailedStage = "";
+    private string? _lastLoggedStage;
+    private double _lastLoggedFraction = -1;
+    private ConversionMode _requestedMode;
+    private string? _resolvedMode;
+    private int? _workerPid;
+    private int _lastStallWarningBucket;
     private double _progress;
     private bool _isBusy;
 
@@ -82,7 +95,8 @@ public sealed class MainViewModel : ObservableObject
     public MainViewModel(IFileDialogService dialogs, IConversionService converter, IMeshProbe probe,
                          SynchronizationContext? uiContext = null, IDiagnosticService? diagnostics = null,
                          SettingsStore? settings = null, AppSettings? preferences = null,
-                         IClipboard? clipboard = null)
+                         IClipboard? clipboard = null, Func<DateTime>? utcNow = null,
+                         TimeSpan? cancelStallThreshold = null, Action<string>? log = null)
     {
         _dialogs = dialogs;
         _converter = converter;
@@ -91,6 +105,9 @@ public sealed class MainViewModel : ObservableObject
         _clipboard = clipboard ?? new WpfClipboard();
         _ui = uiContext;
         _settings = settings;
+        _utcNow = utcNow ?? (() => DateTime.UtcNow);
+        _cancelStallThreshold = cancelStallThreshold;
+        _log = log ?? App.Log;
         _preferences = preferences ?? AppSettings.Default;
 
         // A restart shows what the last session had open, newest first.
@@ -104,6 +121,7 @@ public sealed class MainViewModel : ObservableObject
         ClearCommand = new RelayCommand(_ => Clear(), _ => HasSource && !IsBusy);
         SaveDiagnosticBundleCommand = new RelayCommand(_ => SaveDiagnosticBundle(), _ => HasDiagnostic);
         CopyDiagnosticsCommand = new RelayCommand(_ => CopyDiagnostics(), _ => HasDiagnostic || LogExists);
+        ExportDiagnosticsCommand = new AsyncRelayCommand(_ => ExportDiagnosticsAsync(), _ => CanExportDiagnostics);
         ReRunCommand = new AsyncRelayCommand(_ => ConvertAsync(), _ => CanRerun);
         SettingsCommand = new RelayCommand(_ => SettingsRequested?.Invoke(this, EventArgs.Empty));
         OpenRecentCommand = new AsyncRelayCommand(p => OpenRecentAsync(p as string),
@@ -146,6 +164,9 @@ public sealed class MainViewModel : ObservableObject
     /// <summary>Puts the failure, the version and a path that exists on the clipboard: no dialog,
     /// no bundling, no waiting for a save.</summary>
     public RelayCommand CopyDiagnosticsCommand { get; }
+    /// <summary>Always-available action to capture a diagnostic bundle (latest log, report/settings,
+    /// and active model) into %TEMP%\meshsmith-diag-*.zip and copy its path.</summary>
+    public AsyncRelayCommand ExportDiagnosticsCommand { get; }
     public AsyncRelayCommand ReRunCommand { get; }
     public RelayCommand SettingsCommand { get; }        // raises SettingsRequested
     public AsyncRelayCommand OpenRecentCommand { get; } // parameter: the full path
@@ -306,7 +327,7 @@ public sealed class MainViewModel : ObservableObject
 
     /// <summary>"2:13 · 97% CPU", plus "no progress update for 1:40" when the last real progress is
     /// old. Empty when nothing is running.</summary>
-    public string ActivityText => _activity.Describe(DateTime.UtcNow);
+    public string ActivityText => _activity.Describe(_utcNow());
     public double Progress => _progress;
     public double ProgressShare => _progress / 100.0;
     public string ProgressText => _progress.ToString("0", CultureInfo.InvariantCulture) + "%";
@@ -323,6 +344,9 @@ public sealed class MainViewModel : ObservableObject
     /// <summary>Where the bundle from the last failure was written, if one was captured.</summary>
     public string? DiagnosticPath => _diagnosticPath;
     public bool HasDiagnostic => _diagnosticPath is not null;
+    public bool CanExportDiagnostics => _diagnostics is not null;
+    public string? ResolvedMode => _resolvedMode;
+    public int? WorkerPid => _workerPid;
 
     /// <summary>Whether there is a log to point at when no bundle was captured: the path a bug
     /// report can be given even when the failure never reached the bundle stage.</summary>
@@ -500,7 +524,10 @@ public sealed class MainViewModel : ObservableObject
             _progress = 0;
             _stage = "";
             _lastFailedStage = "";
+            _resolvedMode = null;
+            _workerPid = null;
             _stageIndex = -1;
+            SyncStageLabels();
             MarkStages(-1);
             _error = null;
             _errorTitle = ConversionFailedTitle;
@@ -539,32 +566,57 @@ public sealed class MainViewModel : ObservableObject
         _conversion = cancellation;
 
         BeginBusy();
+        var startedAt = _utcNow();
+        var settings = CurrentSettings;
         _progress = 0;
-        _stage = "reading";
+        _stage = "starting";
         _lastFailedStage = "";
+        _lastLoggedStage = null;
+        _lastLoggedFraction = -1;
+        _requestedMode = settings.Mode;
+        _resolvedMode = settings.Mode == ConversionMode.Auto ? null : settings.Mode.ToString();
+        _workerPid = null;
+        _lastStallWarningBucket = 0;
+        lock (_runEventsGate) _runEvents.Clear();
         _stageIndex = 0;
         _feedback = null;
         _diagnosticPath = null;
-        _eta.Start(DateTime.UtcNow, _sourceInfo?.TriangleCount ?? 0, _preferences.Mode);
+        SyncStageLabels();
+        _eta.Start(startedAt, _sourceInfo?.TriangleCount ?? 0, settings.Mode);
         _etaText = "";
         MarkStages(0);
         _error = null;
         _errorTitle = ConversionFailedTitle;
+        RecordRunEvent($"conversion start file={SourceName} mode={settings.Mode} settings=\"{BuildSettingsSummary(settings, _resolvedMode)}\"");
         OnAllChanged();
         RefreshCommands();
 
-        _activity.Start(DateTime.UtcNow);
+        _activity.Start(startedAt);
         StartTicker();
 
         var progress = new UiProgress(p => ApplyProgress(p, generation), _ui);
         try
         {
-            var result = await _converter.ConvertAsync(_sourcePath, CurrentSettings, progress, cancellation.Token);
+            var result = await _converter.ConvertAsync(_sourcePath, settings, progress, cancellation.Token);
 
             // A load or clear happened while this ran: the result describes a file that is no
             // longer on screen, so publishing it would mislabel the model and let Save export
             // the wrong shape. Drop it; `finally` still releases the busy flag.
             if (generation != _generation) return;
+
+            if (string.Equals(result.Kind, "freeform", StringComparison.OrdinalIgnoreCase))
+            {
+                _resolvedMode = "Freeform";
+                SyncStageLabels(ConversionMode.Freeform);
+            }
+            else if (_resolvedMode is null)
+            {
+                _resolvedMode = "Prismatic";
+                SyncStageLabels(ConversionMode.Prismatic);
+            }
+
+            RecordRunEvent(string.Create(CultureInfo.InvariantCulture,
+                $"conversion done kind={result.Kind} mode={_requestedMode} resolved={_resolvedMode} faces={result.FaceCount} solids={result.SolidCount} valid={result.IsValidSolid} elapsed={result.ElapsedSeconds:0.00}s{(_workerPid is { } pid ? $" pid={pid}" : "")}"));
 
             _result = result;
             _showSourceMesh = false;
@@ -583,37 +635,75 @@ public sealed class MainViewModel : ObservableObject
         {
             // Cancelled by the user (a superseding load returns earlier and keeps its own state).
             if (generation != _generation) return;
+
+            var now = _utcNow();
+            string cancelledStage = _stage;
+            double cancelledProgress = _progress;
+            TimeSpan elapsed = _activity.Elapsed(now);
+            TimeSpan quiet = _activity.QuietFor(now);
+            TimeSpan zeroCpu = _activity.ZeroCpuFor(now);
+            TimeSpan silent = _activity.SilentFor(now);
+            double cpu = _activity.LastCpuPercent;
+            bool wasStalled = _activity.IsQuietOrStalled(now, _cancelStallThreshold);
+
+            RecordRunEvent(string.Create(CultureInfo.InvariantCulture,
+                $"conversion cancelled stage={cancelledStage} progress={cancelledProgress:0}% mode={_requestedMode} resolved={_resolvedMode ?? "unknown"} elapsed={elapsed.TotalSeconds:0.0}s quiet={quiet.TotalSeconds:0.0}s zero_cpu={zeroCpu.TotalSeconds:0.0}s silent={silent.TotalSeconds:0.0}s cpu={cpu:0}% stalled={wasStalled}{(_workerPid is { } pid ? $" pid={pid}" : "")}"));
+
+            _lastFailedStage = cancelledStage;
             _stage = "";
             _progress = 0;
             _etaText = "";
             _stageIndex = -1;
             MarkStages(-1);
-            _feedback = "Conversion cancelled";
+
+            if (wasStalled && _diagnostics is not null)
+            {
+                string workerPidTag = _workerPid is { } workerPid
+                    ? string.Create(CultureInfo.InvariantCulture, $" worker_pid={workerPid}")
+                    : "";
+                string stallDetail = string.Create(CultureInfo.InvariantCulture,
+                    $"User cancelled after stall at stage '{cancelledStage}' ({cancelledProgress:0}%). elapsed={elapsed.TotalSeconds:0.0}s quiet={quiet.TotalSeconds:0.0}s zero_cpu={zeroCpu.TotalSeconds:0.0}s silent={silent.TotalSeconds:0.0}s last_cpu={cpu:0}%{workerPidTag}");
+                var inputs = BuildDiagnosticInputs(CancelledAfterStallTitle, stallDetail, cancelledStage, now);
+                _diagnosticPath = await Task.Run(() => _diagnostics.Capture(inputs));
+                OnPropertyChanged(nameof(DiagnosticPath));
+                OnPropertyChanged(nameof(HasDiagnostic));
+                OnPropertyChanged(nameof(DiagnosticName));
+                RefreshCommands();
+
+                if (_diagnosticPath is not null)
+                {
+                    RecordRunEvent($"cancel-after-stall diagnostic bundle saved: {_diagnosticPath}");
+                    _feedback = $"Conversion cancelled — diagnostics saved to {_diagnosticPath}";
+                }
+                else
+                {
+                    _feedback = "Conversion cancelled";
+                }
+            }
+            else
+            {
+                _feedback = "Conversion cancelled";
+            }
         }
         catch (Exception ex)
         {
             if (generation != _generation) return;
             string failedStage = _stage;
+            double failedProgress = _progress;
             _lastFailedStage = failedStage;
             _error = ex.Message;
             _errorTitle = ConversionFailedTitle;
             _stage = "";
             MarkStages(Math.Max(_stageIndex, 0), failed: true);
 
+            RecordRunEvent(string.Create(CultureInfo.InvariantCulture,
+                $"conversion failed stage={failedStage} progress={failedProgress:0}% mode={_requestedMode} resolved={_resolvedMode ?? "unknown"}{(_workerPid is { } pid ? $" pid={pid}" : "")} error={ex.Message}"));
+
             // A bundle is the difference between a bug report and a screenshot. It is written off
             // the UI thread: hashing the model is disk work, and the window must stay alive.
             if (_diagnostics is not null)
             {
-                var settings = CurrentSettings;
-                var settingsSummary = string.Create(CultureInfo.InvariantCulture,
-                    $"mode={settings.Mode} detail={settings.FreeformDetail} units={settings.InputUnits} repair={settings.Repair} verify={settings.VerifyArtifacts} iges={settings.WriteIges}") +
-                    (settings.ToleranceOverride is { } tolVal ? string.Create(CultureInfo.InvariantCulture, $" tol={tolVal:G}") : "") +
-                    (settings.ThickenMm is { } thVal ? string.Create(CultureInfo.InvariantCulture, $" thicken={thVal:G}") : "") +
-                    (settings.AutoAlign ? " align=true" : "") +
-                    (settings.Symmetry != SymmetryMode.AutoTopology ? $" symmetry={settings.Symmetry}" : "");
-                var inputs = new DiagnosticInputs(_sourcePath, _errorTitle, ex.Message, failedStage,
-                    typeof(MainViewModel).Assembly.GetName().Version?.ToString() ?? "unknown",
-                    DateTime.UtcNow, settingsSummary);
+                var inputs = BuildDiagnosticInputs(_errorTitle, ex.Message, failedStage, _utcNow());
                 _diagnosticPath = await Task.Run(() => _diagnostics.Capture(inputs));
                 OnPropertyChanged(nameof(DiagnosticPath));
                 OnPropertyChanged(nameof(HasDiagnostic));
@@ -653,9 +743,12 @@ public sealed class MainViewModel : ObservableObject
         _progress = 0;
         _stage = "";
         _lastFailedStage = "";
+        _resolvedMode = null;
+        _workerPid = null;
         _etaText = "";
         _stageIndex = -1;
         _feedback = null;
+        SyncStageLabels();
         MarkStages(-1);
         _error = null;
         _errorTitle = ConversionFailedTitle;
@@ -753,25 +846,142 @@ public sealed class MainViewModel : ObservableObject
         SetFeedback("Diagnostics copied");
     }
 
+    /// <summary>Captures a diagnostic bundle (latest log, report/settings, and active model) on
+    /// demand into <c>%TEMP%\meshsmith-diag-*.zip</c>, stores its path, and copies the path to the
+    /// clipboard cleanly. Usable after failure, after cancellation, while running, or when idle.</summary>
+    public async Task<string?> ExportDiagnosticsAsync()
+    {
+        if (_diagnostics is null) return null;
+
+        var now = _utcNow();
+        RecordRunEvent("manual diagnostic export requested");
+
+        string reportedStage = !string.IsNullOrEmpty(_stage) ? _stage
+            : !string.IsNullOrEmpty(_lastFailedStage) ? _lastFailedStage
+            : _result is not null ? "completed"
+            : "idle";
+
+        string title = HasError ? _errorTitle
+            : IsBusy ? "MANUAL DIAGNOSTIC EXPORT (IN PROGRESS)"
+            : "MANUAL DIAGNOSTIC EXPORT";
+
+        string summary;
+        if (HasError)
+        {
+            summary = _error!;
+        }
+        else if (IsBusy && _activity.Running)
+        {
+            summary = string.Create(CultureInfo.InvariantCulture,
+                $"Conversion in progress at stage '{reportedStage}' ({_progress:0}%). elapsed={_activity.Elapsed(now).TotalSeconds:0.0}s quiet={_activity.QuietFor(now).TotalSeconds:0.0}s zero_cpu={_activity.ZeroCpuFor(now).TotalSeconds:0.0}s last_cpu={_activity.LastCpuPercent:0}%");
+        }
+        else if (_result is not null)
+        {
+            summary = string.Create(CultureInfo.InvariantCulture,
+                $"Last conversion succeeded: kind={_result.Kind} faces={_result.FaceCount} solids={_result.SolidCount} valid={_result.IsValidSolid} elapsed={_result.ElapsedSeconds:0.00}s");
+        }
+        else if (!string.IsNullOrWhiteSpace(_feedback))
+        {
+            summary = _feedback;
+        }
+        else
+        {
+            summary = HasSource
+                ? $"Session snapshot with model loaded ({SourceName})"
+                : "Session diagnostic snapshot (no model loaded)";
+        }
+
+        var inputs = BuildDiagnosticInputs(title, summary, reportedStage, now);
+        var path = await Task.Run(() => _diagnostics.Capture(inputs));
+        if (path is null)
+        {
+            SetFeedback("Could not export diagnostics");
+            return null;
+        }
+
+        _diagnosticPath = path;
+        OnPropertyChanged(nameof(DiagnosticPath));
+        OnPropertyChanged(nameof(HasDiagnostic));
+        OnPropertyChanged(nameof(DiagnosticName));
+        RefreshCommands();
+
+        try
+        {
+            _clipboard.SetText(path);
+        }
+        catch (Exception)
+        {
+            // A busy clipboard must never hide the exported bundle path.
+        }
+
+        RecordRunEvent($"diagnostics exported: {path}");
+        SetFeedback($"Diagnostics saved to {path} (path copied)");
+        return path;
+    }
+
     private void ApplyProgress(ConversionProgress progress, int generation)
     {
         if (generation != _generation) return;   // stale reporter from a superseded conversion
 
+        var now = _utcNow();
+
+        if (progress.WorkerPid is { } pid && _workerPid != pid)
+        {
+            _workerPid = pid;
+            RecordRunEvent($"worker pid={pid}");
+            OnPropertyChanged(nameof(WorkerPid));
+        }
+
+        string? resolved = progress.ResolvedMode;
+        if (resolved is null && !progress.IsBeat)
+            resolved = InferResolvedMode(_requestedMode, _resolvedMode, progress.Stage, progress.Fraction);
+
+        if (resolved is not null && !string.Equals(_resolvedMode, resolved, StringComparison.OrdinalIgnoreCase))
+        {
+            _resolvedMode = resolved;
+            RecordRunEvent($"mode resolved requested={_requestedMode} resolved={_resolvedMode}");
+            if (string.Equals(_resolvedMode, "Freeform", StringComparison.OrdinalIgnoreCase))
+            {
+                SyncStageLabels(ConversionMode.Freeform);
+                _eta.SetMode(ConversionMode.Freeform);
+            }
+            else if (string.Equals(_resolvedMode, "Prismatic", StringComparison.OrdinalIgnoreCase))
+            {
+                SyncStageLabels(ConversionMode.Prismatic);
+                _eta.SetMode(ConversionMode.Prismatic);
+            }
+            OnPropertyChanged(nameof(ResolvedMode));
+        }
+
         // A beat proves the child is alive and busy; it says nothing about where the work is.
         if (progress.IsBeat)
         {
-            _activity.Beat(progress.CpuPercent, DateTime.UtcNow);
+            _activity.Beat(progress.CpuPercent, now);
+            CheckZeroCpuStallWarning(now);
             OnPropertyChanged(nameof(ActivityText));
             return;
         }
 
-        _activity.Progress(DateTime.UtcNow);
-        if (progress.Stage != _stage) App.Log($"stage {progress.Stage} at {DateTime.Now:HH:mm:ss}");
+        _activity.Progress(now);
+        _lastStallWarningBucket = 0;
 
-        _eta.Report(progress.Stage, progress.Fraction, DateTime.UtcNow);
-        _etaText = _eta.Text(DateTime.UtcNow);
+        double clamped = Math.Clamp(progress.Fraction, 0, 1);
+        bool stageChanged = !string.Equals(progress.Stage, _lastLoggedStage, StringComparison.Ordinal);
+        bool fractionJumped = _lastLoggedFraction < 0 || Math.Abs(clamped - _lastLoggedFraction) >= 0.05 - 1e-9;
+        if (stageChanged || fractionJumped)
+        {
+            _lastLoggedStage = progress.Stage;
+            _lastLoggedFraction = clamped;
+            string detail = string.IsNullOrWhiteSpace(progress.Detail) ? "" : $" ({progress.Detail})";
+            string modeTag = _resolvedMode is null ? "" : $" mode={_resolvedMode}";
+            RecordRunEvent(string.Create(CultureInfo.InvariantCulture,
+                $"stage {progress.Stage}{detail} {clamped * 100:0}%{modeTag} at {now.ToLocalTime():HH:mm:ss}"));
+        }
 
-        _progress = Math.Clamp(progress.Fraction * 100, 0, 100);
+        _eta.Report(progress.Stage, progress.Fraction, now);
+        _etaText = _eta.Text(now);
+
+        _progress = clamped * 100;
         _stage = progress.Stage;
         int index = Array.IndexOf(StageKeys, progress.Stage);
         if (index >= 0)
@@ -787,10 +997,89 @@ public sealed class MainViewModel : ObservableObject
         OnPropertyChanged(nameof(ActivityText));
     }
 
+    private void CheckZeroCpuStallWarning(DateTime now)
+    {
+        TimeSpan zeroCpu = _activity.ZeroCpuFor(now);
+        if (zeroCpu < TimeSpan.FromSeconds(15)) return;
+
+        int bucket = (int)(zeroCpu.TotalSeconds / 15.0);
+        if (bucket <= _lastStallWarningBucket) return;
+
+        _lastStallWarningBucket = bucket;
+        RecordRunEvent(string.Create(CultureInfo.InvariantCulture,
+            $"0% CPU stall warning: stage={_stage} progress={_progress:0}% elapsed={_activity.Elapsed(now).TotalSeconds:0.0}s quiet={_activity.QuietFor(now).TotalSeconds:0.0}s zero_cpu={zeroCpu.TotalSeconds:0.0}s{(_workerPid is { } pid ? $" pid={pid}" : "")}"));
+    }
+
+    internal static string? InferResolvedMode(ConversionMode requested, string? currentResolved,
+                                              string stage, double fraction)
+    {
+        if (requested != ConversionMode.Auto) return requested.ToString();
+
+        if (string.Equals(stage, "recognising", StringComparison.OrdinalIgnoreCase))
+        {
+            if (Math.Abs(fraction - 0.20) > 0.001) return "Freeform";
+            return currentResolved ?? "Prismatic";
+        }
+
+        if (string.Equals(stage, "building", StringComparison.OrdinalIgnoreCase))
+        {
+            if (fraction < 0.549) return "Freeform";
+            return currentResolved ?? "Prismatic";
+        }
+
+        return currentResolved;
+    }
+
+    private void RecordRunEvent(string message)
+    {
+        _log(message);
+        lock (_runEventsGate)
+        {
+            if (_runEvents.Count >= MaxRunEvents) _runEvents.RemoveAt(0);
+            _runEvents.Add($"{_utcNow().ToLocalTime():HH:mm:ss.fff} {message}");
+        }
+    }
+
+    private IReadOnlyList<string> SnapshotRunEvents()
+    {
+        lock (_runEventsGate) return _runEvents.ToArray();
+    }
+
+    private DiagnosticInputs BuildDiagnosticInputs(string title, string detail, string stage, DateTime nowUtc)
+    {
+        var settings = CurrentSettings;
+        string requestedMode = settings.Mode.ToString();
+        string? resolvedMode = _resolvedMode ?? (settings.Mode == ConversionMode.Auto ? null : requestedMode);
+        return new DiagnosticInputs(
+            _sourcePath,
+            title,
+            detail,
+            stage,
+            typeof(MainViewModel).Assembly.GetName().Version?.ToString() ?? "unknown",
+            nowUtc,
+            BuildSettingsSummary(settings, resolvedMode),
+            RequestedMode: requestedMode,
+            ResolvedMode: resolvedMode,
+            WorkerPid: _workerPid,
+            RunEvents: SnapshotRunEvents());
+    }
+
+    private static string BuildSettingsSummary(ConversionSettings settings, string? resolvedMode) =>
+        string.Create(CultureInfo.InvariantCulture,
+            $"mode={settings.Mode}{(resolvedMode is not null && !string.Equals(resolvedMode, settings.Mode.ToString(), StringComparison.OrdinalIgnoreCase) ? $"->{resolvedMode}" : "")} detail={settings.FreeformDetail} units={settings.InputUnits} repair={settings.Repair} verify={settings.VerifyArtifacts} iges={settings.WriteIges}") +
+        (settings.ToleranceOverride is { } tolVal ? string.Create(CultureInfo.InvariantCulture, $" tol={tolVal:G}") : "") +
+        (settings.ThickenMm is { } thVal ? string.Create(CultureInfo.InvariantCulture, $" thicken={thVal:G}") : "") +
+        (settings.AutoAlign ? " align=true" : "") +
+        (settings.Symmetry != SymmetryMode.AutoTopology ? $" symmetry={settings.Symmetry}" : "");
+
     private void StartTicker()
     {
         _ticker?.Dispose();
-        _ticker = new Timer(_ => Post(() => OnPropertyChanged(nameof(ActivityText))), null, 250, 250);
+        _ticker = new Timer(_ => Post(() =>
+        {
+            CheckZeroCpuStallWarning(_utcNow());
+            OnPropertyChanged(nameof(ActivityText));
+        }), null, 250, 250);
     }
 
     private void StopTicker()
@@ -858,9 +1147,10 @@ public sealed class MainViewModel : ObservableObject
                                                       _preferences.WriteIges,
                                                       _strictSymmetry ? SymmetryMode.StrictSymmetric : SymmetryMode.AutoTopology);
 
-    private void SyncStageLabels()
+    private void SyncStageLabels(ConversionMode? effectiveMode = null)
     {
-        string[] labels = _preferences.Mode == ConversionMode.Freeform
+        var mode = effectiveMode ?? _preferences.Mode;
+        string[] labels = mode == ConversionMode.Freeform
             ? new[] { "Read mesh", "Clean & remesh", "Fit & surface", "Sew & export", "Validate" }
             : new[] { "Read mesh", "Recognise surfaces", "Build faces", "Sew solid", "Validate" };
         for (int i = 0; i < Math.Min(Stages.Count, labels.Length); i++)
@@ -919,6 +1209,7 @@ public sealed class MainViewModel : ObservableObject
         ClearCommand.RaiseCanExecuteChanged();
         SaveDiagnosticBundleCommand.RaiseCanExecuteChanged();
         CopyDiagnosticsCommand.RaiseCanExecuteChanged();
+        ExportDiagnosticsCommand.RaiseCanExecuteChanged();
         ReRunCommand.RaiseCanExecuteChanged();
     }
 
