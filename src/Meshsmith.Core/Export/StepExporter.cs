@@ -15,6 +15,7 @@ public static class StepExporter
             throw new InvalidOperationException($"STEP transfer failed: {transfer}");
         if (writer.Write(path) != IFSelect_ReturnStatus.IFSelect_RetDone)
             throw new InvalidOperationException("STEP write failed");
+        StepTextMender.MendFile(path);
     }
 
     /// <summary>
@@ -49,5 +50,6 @@ public static class StepExporter
             throw new InvalidOperationException($"STEP transfer failed: {transfer}");
         if (writer.Write(path) != IFSelect_ReturnStatus.IFSelect_RetDone)
             throw new InvalidOperationException("STEP write failed");
+        StepTextMender.MendFile(path);
     }
 }

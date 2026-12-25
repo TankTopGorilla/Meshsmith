@@ -199,7 +199,11 @@ public sealed class OpenShellStepFallbackTests
                 if (!result.IsOpenShell)
                 {
                     Assert.True(result.IsValidSolid);
-                    Assert.Equal(result.TriangleCount, result.FacetedTriangles);
+                    Assert.Equal(0, result.FreeEdges);
+                    if (result.Kind == "faceted_fallback")
+                        Assert.Equal(result.TriangleCount, result.FacetedTriangles);
+                    else
+                        Assert.True(result.FacetedTriangles < result.TriangleCount);
                     Assert.DoesNotContain(result.Warnings,
                         w => w.StartsWith("exported an OPEN analytic shell:", StringComparison.Ordinal));
                 }

@@ -39,8 +39,8 @@ public static class PreviewMeshWriter
         ArgumentNullException.ThrowIfNull(shape);
 
         double deflection = AdaptiveDeflection(diagonalMm);
-        OcctCompat.MeshShape(shape, deflection, isRelative: false, angularDeflection: 0.35,
-                             cancellationToken: cancellationToken);
+        var meshed = OcctCompat.MeshShapeCopy(shape, deflection, isRelative: false, angularDeflection: 0.35,
+                                              cancellationToken: cancellationToken);
 
         const int kindCount = 7;
         var posByKind = new List<float>[kindCount];
@@ -55,7 +55,7 @@ public static class PreviewMeshWriter
             idxByKind[k] = new List<int>();
         }
 
-        var faceExplorer = new TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_FACE);
+        var faceExplorer = new TopExp_Explorer(meshed, TopAbs_ShapeEnum.TopAbs_FACE);
         while (faceExplorer.More())
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -123,8 +123,9 @@ public static class PreviewMeshWriter
                     curvByKind[k].ToArray()));
         }
 
-        var edgeSegments = ExtractEdgeSegments(shape);
-        var isoSegments = ExtractIsoSegments(shape);
+        var edgeSegments = ExtractEdgeSegments(shape, cancellationToken);
+        var isoSegments = ExtractIsoSegments(shape, cancellationToken);
+        GC.KeepAlive(meshed);
         GC.KeepAlive(shape);
 
         return new PreviewMeshData(buckets, edgeSegments, isoSegments);
@@ -316,7 +317,7 @@ public static class PreviewMeshWriter
         curvaturesOut.AddRange(faceCurvatures);
     }
 
-    private static float[] ExtractIsoSegments(TopoDS_Shape shape)
+    private static float[] ExtractIsoSegments(TopoDS_Shape shape, CancellationToken cancellationToken)
     {
         var faceMap = new TopTools_IndexedMapOfShape();
         TopExp.MapShapes(shape, TopAbs_ShapeEnum.TopAbs_FACE, faceMap);
@@ -327,6 +328,7 @@ public static class PreviewMeshWriter
 
         for (int i = 1; i <= totalFaces; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (segments.Count / 6 >= MaxIsoSegments) break;
 
             var face = TopoDS.Face(faceMap.FindKey(i));
@@ -511,7 +513,7 @@ public static class PreviewMeshWriter
         }
     }
 
-    private static float[] ExtractEdgeSegments(TopoDS_Shape shape)
+    private static float[] ExtractEdgeSegments(TopoDS_Shape shape, CancellationToken cancellationToken)
     {
         var edgeMap = new TopTools_IndexedMapOfShape();
         TopExp.MapShapes(shape, TopAbs_ShapeEnum.TopAbs_EDGE, edgeMap);
@@ -523,6 +525,7 @@ public static class PreviewMeshWriter
 
         for (int i = 1; i <= totalEdges; i++)
         {
+            if ((i & 127) == 0) cancellationToken.ThrowIfCancellationRequested();
             if (segments.Count / 6 >= MaxEdgeSegments) break;
 
             var edge = TopoDS.Edge(edgeMap.FindKey(i));

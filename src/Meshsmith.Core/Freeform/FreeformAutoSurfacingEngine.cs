@@ -472,7 +472,10 @@ public sealed class FreeformAutoSurfacingEngine
         // 7. Pack conformal macro-patches via MotorcyclePatchPacker and fit direct 100% C2 Class-A fair NURBS
         progress?.Report(("surfacing", 0.0));
         var evaluator = new CatmullClarkBezierEvaluator(finalCage, finalCreases);
-        var patches = MotorcyclePatchPacker.Pack(finalCage, evaluator, finalCreases, quadGroupIds, maxSpan: 36);
+        var patches = MotorcyclePatchPacker.Pack(
+            finalCage, evaluator, finalCreases, quadGroupIds, maxSpan: 36, cancellationToken: cancellationToken);
+        progress?.Report(("surfacing", 0.08));
+        cancellationToken.ThrowIfCancellationRequested();
 
         // Select exact scan target for interior control-pole refit per patch (never refit synthetic offset/rim walls!)
         Func<PackedPatch, SpatialSurfaceIndex?>? refitSelector = null;
@@ -523,15 +526,21 @@ public sealed class FreeformAutoSurfacingEngine
             cancellationToken: cancellationToken,
             oppositeWallSelector: oppositeWallSelector,
             minOppositeWallClearanceMm: minOppositeWallClearance,
-            quadGroupIds: quadGroupIds);
+            quadGroupIds: quadGroupIds,
+            onProgress: progress is null ? null : frac => progress.Report(("surfacing", 0.08 + 0.80 * frac)));
+        progress?.Report(("surfacing", 0.88));
+        cancellationToken.ThrowIfCancellationRequested();
 
         var componentFaces = nurbsBuild.Faces;
         if (options.PromotePlanarFaces && componentFaces.Count > 0)
         {
             var (promotedFaces, promotedCount) = PlanarPatchPromoter.TryPromotePlanarFaces(
-                componentFaces, cancellationToken: cancellationToken);
+                componentFaces,
+                cancellationToken: cancellationToken,
+                onProgress: progress is null ? null : frac => progress.Report(("surfacing", 0.88 + 0.08 * frac)));
             if (promotedCount > 0)
             {
+                progress?.Report(("surfacing", 0.96));
                 int origFree = FreeformBrepAssembler.CountFreeEdgesAfterSew(componentFaces, 1e-3, cancellationToken);
                 if (CanKeepPromotedPlanes(promotedFaces, expectSolid, origFree, cancellationToken))
                     componentFaces = promotedFaces;

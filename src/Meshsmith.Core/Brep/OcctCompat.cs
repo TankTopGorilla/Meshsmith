@@ -1,5 +1,7 @@
+using OCC.Core.BRepBuilderAPI;
 using OCC.Core.BRepGProp;
 using OCC.Core.BRepMesh;
+using OCC.Core.BRepTools;
 using OCC.Core.GProp;
 using OCC.Core.Message;
 using OCC.Core.TopoDS;
@@ -26,6 +28,8 @@ public static class OcctCompat
     /// <summary>
     /// Runs <see cref="BRepMesh_IncrementalMesh"/> with cooperative <see cref="CancellationToken"/>
     /// cancellation and optional progress reporting via <see cref="OcctProgressBridge"/>.
+    /// Always clears any pre-existing triangulation via <see cref="BRepTools.Clean"/> first to
+    /// prevent OCCT 8.0.1 re-mesh hangs when tessellating at a different deflection.
     /// </summary>
     public static void MeshShape(
         TopoDS_Shape shape,
@@ -37,6 +41,8 @@ public static class OcctCompat
         Action<double>? onProgress = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
+
+        BRepTools.Clean(shape, true);
 
         using var mesher = new BRepMesh_IncrementalMesh();
         mesher.SetShape(shape);
@@ -57,6 +63,40 @@ public static class OcctCompat
         {
             mesher.Perform();
         }
+    }
+
+    /// <summary>
+    /// Clones <paramref name="shape"/> without any cached triangulation (via
+    /// <see cref="BRepBuilderAPI_Copy"/> + <see cref="BRepTools.Clean"/>) and meshes the copy so
+    /// the original shape stays completely untouched and immune to OCCT re-mesh hangs across
+    /// back-to-back tessellation passes (e.g. deviation check followed by preview generation).
+    /// </summary>
+    public static TopoDS_Shape MeshShapeCopy(
+        TopoDS_Shape shape,
+        double linearDeflection,
+        bool isRelative = false,
+        double angularDeflection = 0.5,
+        bool inParallel = false,
+        CancellationToken cancellationToken = default,
+        Action<double>? onProgress = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        TopoDS_Shape target = shape;
+        try
+        {
+            using var copier = new BRepBuilderAPI_Copy(shape, true, false);
+            if (copier.IsDone())
+                target = copier.Shape();
+        }
+        catch
+        {
+            // Fall back to cleaning and meshing in place if copying a degenerate shape fails.
+            target = shape;
+        }
+
+        MeshShape(target, linearDeflection, isRelative, angularDeflection, inParallel, cancellationToken, onProgress);
+        return target;
     }
 }
 

@@ -8,11 +8,13 @@ namespace Meshsmith.Core.Brep;
 public static class UvProjector
 {
     /// <summary>Projects 3D loop points onto the surface and returns continuous (u,v).</summary>
-    public static (double U, double V)[] Project(Geom_Surface surface, IReadOnlyList<Vec3> points)
+    public static (double U, double V)[] Project(Geom_Surface surface, IReadOnlyList<Vec3> points,
+                                                 CancellationToken cancellationToken = default)
     {
         var result = new (double U, double V)[points.Count];
         for (int i = 0; i < points.Count; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var proj = new GeomAPI_ProjectPointOnSurf(points[i].ToPnt(), surface);
             if (!proj.IsDone() || proj.NbPoints() < 1)
                 throw new InvalidOperationException("projection onto fitted surface failed");
@@ -54,17 +56,14 @@ public static class UvProjector
         uv[i] = u ? (value, uv[i].V) : (uv[i].U, value);
 
     /// <summary>
-    /// The closing representative of <paramref name="first"/> next to <paramref name="last"/>. Adds a
-    /// period only when the span the caller has already unwrapped is at least three quarters of one -
-    /// the same threshold FaceBuilder.SpansFullPeriod uses, so the two cannot disagree.
+    /// The closing representative of <paramref name="first"/> next to <paramref name="last"/>.
+    /// Picks the nearest periodic representative in either positive (+period) or negative (-period)
+    /// winding direction so negatively-wrapping loops never jump backwards across a full period.
     /// </summary>
     private static double ClosePoint(double first, double last, double period, (double U, double V)[] uv, bool u)
     {
         if (period <= 0) return first;
-        double span = u ? uv.Max(p => p.U) - uv.Min(p => p.U) : uv.Max(p => p.V) - uv.Min(p => p.V);
-        double close = first + Math.Round((last - first) / period) * period;
-        if (span >= 0.75 * period && close <= last) close += period;
-        return close;
+        return first + Math.Round((last - first) / period) * period;
     }
 
     /// <summary>

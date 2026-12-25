@@ -162,7 +162,8 @@ public static class SolidBuilder
         // 14,671 bytes and verify. The merge is an optimisation; the unmerged patches are exact.
         bool valid = new BRepCheck_Analyzer(shape).IsValid();
         int faceCount = CountFaces(shape);
-        if (unify && valid && faceCount <= UnifyFaceLimit)
+        if (unify && valid && freeEdges == 0 && faceCount <= UnifyFaceLimit
+            && IsClosedManifoldSolid(shape))
         {
             cancellationToken.ThrowIfCancellationRequested();
             // BRepBuilderAPI_Sewing can leave split/merged edges with only 2D pcurves and a null 3D
@@ -173,7 +174,7 @@ public static class SolidBuilder
             var unifier = new ShapeUpgrade_UnifySameDomain(shape, true, true, false);
             unifier.Build();
             cancellationToken.ThrowIfCancellationRequested();
-            shape = MergeOrKeepExact(unifier.Shape(), shape);
+            shape = MergeOrKeepExact(unifier.Shape(), shape, cancellationToken);
             props = new GProp_GProps();
             BRepGProp.VolumeProperties(shape, props);
             faceCount = CountFaces(shape);
@@ -184,26 +185,72 @@ public static class SolidBuilder
     }
 
     /// <summary>
-    /// Takes the merged shape only if it passes the checker. The merge can BUILD a defect the facets
-    /// did not have: a coplanar region that is not a disc is merged into one face whose boundary
-    /// touches itself, and BRepCheck reports the wire as self-intersecting and the face as
-    /// unorientable. Measured on clamp.stl body 0 - the exact 5,076-facet shell is valid, the merged
-    /// 3,788-face solid is not. The old code assigned the merged shape unchecked, so the pipeline
-    /// discarded a valid faceted body and the part exited 5.
+    /// Verifies that <paramref name="shape"/> contains at least one <see cref="TopoDS_Solid"/> and
+    /// has zero free edges (allowing closed periodic seam edges on a single face) and zero
+    /// non-manifold edges. Used to gate <see cref="ShapeUpgrade_UnifySameDomain"/> so unification
+    /// only runs on closed manifold solids.
+    /// </summary>
+    public static bool IsClosedManifoldSolid(TopoDS_Shape shape)
+    {
+        if (shape is null || shape.IsNull()) return false;
+
+        int solidCount = 0;
+        var solEx = new TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_SOLID);
+        while (solEx.More()) { solidCount++; solEx.Next(); }
+        if (solidCount == 0) return false;
+
+        var edgeFaces = new TopTools_IndexedDataMapOfShapeListOfShape();
+        TopExp.MapShapesAndAncestors(shape, TopAbs_ShapeEnum.TopAbs_EDGE, TopAbs_ShapeEnum.TopAbs_FACE, edgeFaces);
+        int count = edgeFaces.Extent();
+        if (count == 0) return false;
+
+        for (int i = 1; i <= count; i++)
+        {
+            var edge = TopoDS.Edge(edgeFaces.FindKey(i));
+            if (BRep_Tool.Degenerated(edge)) continue;
+
+            var ancestors = edgeFaces.FindFromIndex(i);
+            int adj = ancestors.Extent();
+            if (adj == 1)
+            {
+                // A periodic face's seam edge appears twice in its own wire; MapShapesAndAncestors
+                // deduplicates per face so adj == 1 while BRep_Tool.IsClosed(edge, face) is true.
+                var face = TopoDS.Face(ancestors.First());
+                if (!BRep_Tool.IsClosed(edge, face))
+                    return false;
+            }
+            else if (adj != 2)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Takes the merged shape only if it passes the checker and stays a closed manifold solid.
+    /// The merge can BUILD a defect the facets did not have: a coplanar region that is not a disc
+    /// is merged into one face whose boundary touches itself, and BRepCheck reports the wire as
+    /// self-intersecting and the face as unorientable. Measured on clamp.stl body 0 - the exact
+    /// 5,076-facet shell is valid, the merged 3,788-face solid is not. The old code assigned the
+    /// merged shape unchecked, so the pipeline discarded a valid faceted body and the part exited 5.
     ///
     /// A per-shell ShapeFix_Shell repairs it (FixFaceMode is what rebuilds the merged face's wires;
     /// ShapeFix_Shape alone does not, measured). When even that fails, the exact facets are returned:
     /// they are closed and valid - that is the precondition for getting here - so the fallback can
     /// only be more correct than a broken merge.
     /// </summary>
-    private static TopoDS_Shape MergeOrKeepExact(TopoDS_Shape merged, TopoDS_Shape exact)
+    private static TopoDS_Shape MergeOrKeepExact(TopoDS_Shape merged, TopoDS_Shape exact, CancellationToken cancellationToken)
     {
-        if (new BRepCheck_Analyzer(merged).IsValid()) return merged;
+        if (new BRepCheck_Analyzer(merged).IsValid() && IsClosedManifoldSolid(merged))
+            return merged;
 
         var repaired = new List<TopoDS_Shape>();
         var shells = new TopExp_Explorer(merged, TopAbs_ShapeEnum.TopAbs_SHELL);
         while (shells.More())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var fixer = new ShapeFix_Shell(TopoDS.Shell(shells.Current()));
             fixer.FixFaceMode() = 1;
             fixer.FixOrientationMode() = 1;

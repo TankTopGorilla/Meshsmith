@@ -355,7 +355,7 @@ public static class Fitters
             var candidate = k switch
             {
                 0 => new Vec3(1, s1, s2),
-                1 => new Vec3(s1, 1, s2),
+                1 => new Vec3(s2, 1, s1),
                 _ => new Vec3(s1, s2, 1),
             };
 
@@ -392,11 +392,13 @@ public static class Fitters
             Vec3 candidate = k switch
             {
                 0 => new Vec3(1, x[0], x[1]),
-                1 => new Vec3(x[0], 1, x[1]),
+                1 => new Vec3(x[1], 1, x[0]),
                 _ => new Vec3(x[0], x[1], 1),
             };
-            candidate = candidate.Normalized();
-            double cc = x[2];
+            double len = candidate.Length;
+            if (len < 1e-15) continue;
+            candidate /= len;
+            double cc = x[2] / len;
             double err = 0;
             foreach (var n in normals) { double d = Vec3.Dot(n, candidate) - cc; err += d * d; }
             err = Math.Sqrt(err / normals.Count);

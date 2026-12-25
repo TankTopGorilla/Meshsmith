@@ -23,6 +23,7 @@ public static class DeviationChecker
         // mesh -> model: every triangle vertex and centroid against its own face's surface
         for (int t = 0; t < mesh.TriangleCount; t++)
         {
+            if ((t & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
             int id = triangleRegion[t];
             if (id < 0 || id >= regions.Count) continue;
             if (regionShippedAsAnalytic is not null && !regionShippedAsAnalytic[id]) continue;
@@ -33,14 +34,13 @@ public static class DeviationChecker
                 worst = Math.Max(worst, Math.Abs(prim.DistanceTo(p)));
         }
 
-        // model -> mesh: tessellate the ACTUAL faces (points inside the trims) and measure
-        // every node against the mesh. Projecting a bounding box onto the primitive samples
-        // the far side of a cylinder and reports a huge fake deviation.
-        OcctCompat.MeshShape(shape, Math.Max(tol * 0.25, 1e-4), isRelative: false, angularDeflection: 0.3,
-                             cancellationToken: cancellationToken);
+        // model -> mesh: tessellate a clean copy of the ACTUAL faces (points inside the trims)
+        // so the original shape is never left with stale triangulation for downstream preview meshing.
+        var meshed = OcctCompat.MeshShapeCopy(shape, Math.Max(tol * 0.25, 1e-4), isRelative: false,
+                                              angularDeflection: 0.3, cancellationToken: cancellationToken);
         var grid = new TriangleGrid(mesh);
 
-        var ex = new TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_FACE);
+        var ex = new TopExp_Explorer(meshed, TopAbs_ShapeEnum.TopAbs_FACE);
         while (ex.More())
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -52,11 +52,15 @@ public static class DeviationChecker
                 var trsf = loc.Transformation();
                 int nbNodes = tri.NbNodes();
                 for (int i = 1; i <= nbNodes; i++)
+                {
+                    if ((i & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
                     worst = Math.Max(worst, grid.DistanceToSurface(Vec3.From(tri.Node(i).Transformed(trsf))));
+                }
             }
             ex.Next();   // unconditional: a continue that skips this is an infinite native loop
         }
 
+        GC.KeepAlive(meshed);
         return worst;
     }
 }

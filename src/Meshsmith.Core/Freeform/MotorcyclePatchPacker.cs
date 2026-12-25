@@ -14,10 +14,12 @@ public static class MotorcyclePatchPacker
         CatmullClarkBezierEvaluator eval,
         HashSet<(int, int)>? creaseEdges = null,
         int[]? quadGroupIds = null,
-        int maxSpan = 10)
+        int maxSpan = 10,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(qm);
         ArgumentNullException.ThrowIfNull(eval);
+        cancellationToken.ThrowIfCancellationRequested();
 
         int nq = qm.Quads.Length;
         if (nq == 0) return [];
@@ -140,6 +142,7 @@ public static class MotorcyclePatchPacker
 
         while (active.Count > 0)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var nextActive = new List<(int From, int To)>(active.Count);
             foreach (var (from, to) in active)
             {
@@ -169,26 +172,28 @@ public static class MotorcyclePatchPacker
 
         // 3. Eliminate any residual concave (270°) or slit-tip corners at regular valence-4 interior vertices
         //    by shooting a straight continuation ray until it meets the cut graph (prevents L-shaped tabs).
-        SplitConcaveCornerRays(qm, isFreeRegularInterior, allCutEdges);
+        SplitConcaveCornerRays(qm, isFreeRegularInterior, allCutEdges, cancellationToken);
 
         // 4. Extract conformal rectangular (and cleanly split cylindrical/toroidal) macro-patches.
-        var patches = ExtractRegions(qm, allCutEdges);
+        var patches = ExtractRegions(qm, allCutEdges, cancellationToken);
 
         // 5. Coalesce adjacent patches sharing a full non-wall smooth side while merged span <= maxSpan.
-        patches = CoalescePatches(qm, hardWalls, isSmoothPackable, isFreeRegularInterior, smoothSectorSpokes, patches, maxSpan);
+        patches = CoalescePatches(qm, hardWalls, isSmoothPackable, isFreeRegularInterior, smoothSectorSpokes, patches, maxSpan, cancellationToken);
 
         // 6. Evenly split any strip whose U or V span exceeds maxSpan.
-        return SplitOversizedPatches(patches, maxSpan);
+        return SplitOversizedPatches(patches, maxSpan, cancellationToken);
     }
 
     private static void SplitConcaveCornerRays(
         QuadMesh qm,
         bool[] isFreeRegularInterior,
-        HashSet<(int, int)> allCutEdges)
+        HashSet<(int, int)> allCutEdges,
+        CancellationToken cancellationToken)
     {
         int nv = qm.Vertices.Length;
         for (int pass = 0; pass < 64; pass++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             bool changed = false;
             for (int v = 0; v < nv; v++)
             {
@@ -268,7 +273,7 @@ public static class MotorcyclePatchPacker
         }
     }
 
-    private static List<PackedPatch> ExtractRegions(QuadMesh qm, HashSet<(int, int)> allCutEdges)
+    private static List<PackedPatch> ExtractRegions(QuadMesh qm, HashSet<(int, int)> allCutEdges, CancellationToken cancellationToken)
     {
         int nq = qm.Quads.Length;
         var used = new bool[nq];
@@ -287,6 +292,7 @@ public static class MotorcyclePatchPacker
 
         for (int seed = 0; seed < nq; seed++)
         {
+            if ((seed & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
             if (used[seed]) continue;
 
             // Flood-fill the unused component bounded by allCutEdges.
@@ -440,7 +446,8 @@ public static class MotorcyclePatchPacker
         bool[] isFreeRegularInterior,
         HashSet<(int Vert, int Neighbor)> smoothSectorSpokes,
         List<PackedPatch> initialPatches,
-        int maxSpan)
+        int maxSpan,
+        CancellationToken cancellationToken)
     {
         if (initialPatches.Count <= 1) return initialPatches;
 
@@ -460,6 +467,7 @@ public static class MotorcyclePatchPacker
         bool mergedAny = true;
         while (mergedAny)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             mergedAny = false;
 
             // Process smaller patches first in deterministic order so small scraps coalesce cleanly.
@@ -613,11 +621,12 @@ public static class MotorcyclePatchPacker
         return cur;
     }
 
-    private static List<PackedPatch> SplitOversizedPatches(List<PackedPatch> patches, int maxSpan)
+    private static List<PackedPatch> SplitOversizedPatches(List<PackedPatch> patches, int maxSpan, CancellationToken cancellationToken)
     {
         var result = new List<PackedPatch>(patches.Count);
         foreach (var p in patches)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (p.M <= maxSpan && p.N <= maxSpan)
             {
                 result.Add(new PackedPatch { Id = result.Count, M = p.M, N = p.N, Cells = p.Cells });

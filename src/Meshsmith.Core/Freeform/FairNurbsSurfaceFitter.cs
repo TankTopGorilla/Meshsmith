@@ -84,17 +84,32 @@ public static class FairNurbsSurfaceFitter
         Func<Vec3, Vec3>? boundaryPointProjector = null,
         Func<PackedPatch, SpatialSurfaceIndex?>? oppositeWallSelector = null,
         double minOppositeWallClearanceMm = 0.0,
-        int[]? quadGroupIds = null)
+        int[]? quadGroupIds = null,
+        Action<double>? onProgress = null)
     {
         ArgumentNullException.ThrowIfNull(qm);
         ArgumentNullException.ThrowIfNull(eval);
         ArgumentNullException.ThrowIfNull(patches);
+        cancellationToken.ThrowIfCancellationRequested();
 
         if (patches.Count == 0)
             return new SubdToNurbsBuilder.BuildResult([], 0, 0, 0);
 
+        double lastProgress = 0.0;
+        void EmitProgress(double frac, bool force = false)
+        {
+            if (onProgress is null) return;
+            double clamped = Math.Clamp(frac, 0.0, 1.0);
+            if (clamped > lastProgress && (force || clamped - lastProgress >= 0.02))
+            {
+                lastProgress = clamped;
+                onProgress(clamped);
+            }
+        }
+
         var creases = creaseEdges ?? [];
         var smoothVerts = PrecomputeSmoothVertexData(qm, eval, creases, boundaryPointProjector);
+        cancellationToken.ThrowIfCancellationRequested();
         var projMatrixCache = new Dictionary<int, double[,]>();
         var flatKnotCache = new Dictionary<int, double[]>();
 
@@ -107,6 +122,7 @@ public static class FairNurbsSurfaceFitter
         var finalPatches = ResolveTJunctions(qm, eval, patches, smoothVerts, masterSeams, flatKnotCache, boundaryPointProjector, cancellationToken);
         if (finalPatches.Count != patches.Count)
             masterSeams = MasterSeamTable.Build(qm, finalPatches, smoothVerts, flatKnotCache, projMatrixCache, boundaryPointProjector);
+        EmitProgress(0.10, force: true);
 
         var quadToPatch = new int[qm.Quads.Length];
         Array.Fill(quadToPatch, -1);
@@ -140,7 +156,9 @@ public static class FairNurbsSurfaceFitter
             if (PoleGridHasNormalFold(poles, patch.M, patch.N, flatKnotCache))
                 poles = BuildBilinearCoonsPoleGrid(poles, patch.M, patch.N, flatKnotCache);
             poleGrids[i] = poles;
+            EmitProgress(0.10 + 0.15 * (i + 1) / Math.Max(1, finalPatches.Count));
         }
+        EmitProgress(0.25, force: true);
 
         // 3. Cross-seam G1 tangent-plane coupling across all smooth seams (including valence != 4 & 1xN strips),
         //    guarded against opposite-wall crossing on thin-walled solids.
@@ -205,6 +223,7 @@ public static class FairNurbsSurfaceFitter
             DampGroupAgainst(0, 1);
             UnpinchSkinRimSeams(qm, finalPatches, quadToPatch, poleGrids, preG1Poles, quadGroupIds!, flatKnotCache, maxCosPinch: 0.85, minTargetCos: 0.50);
         }
+        EmitProgress(0.40, force: true);
 
         // 4. Construct OCCT 100% C2 B-spline surfaces, optionally insert simple midpoint C2 knots & apply
         //    thin-plate regularized signed opposite-wall-guarded interior refit, and trim with exact rectangular UV wires.
@@ -216,6 +235,7 @@ public static class FairNurbsSurfaceFitter
         int failedFaces = 0;
         int internalC2Knots = 0;
         int patchesRefitted = 0;
+        int patchesProcessed = 0;
 
         void ProcessPatch(
             int i,
@@ -268,7 +288,7 @@ public static class FairNurbsSurfaceFitter
                             surf, refitPoles, m, n, refitTarget, maxRefitShiftMm, fairnessWeight,
                             oppWall, minOppositeWallClearanceMm,
                             actualOppositeNurbsIndex, actualNurbsMinClearMm,
-                            rimNurbsIndex))
+                            rimNurbsIndex, cancellationToken))
                     {
                         patchesRefitted++;
                     }
@@ -294,9 +314,15 @@ public static class FairNurbsSurfaceFitter
                 faces.Add(maker.Face());
                 internalC2Knots += (surf.NbUKnots() - 2) + (surf.NbVKnots() - 2);
             }
-            catch
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 failedFaces++;
+            }
+            finally
+            {
+                patchesProcessed++;
+                if (!cancellationToken.IsCancellationRequested)
+                    EmitProgress(0.40 + 0.52 * patchesProcessed / Math.Max(1, finalPatches.Count));
             }
         }
 
@@ -330,6 +356,7 @@ public static class FairNurbsSurfaceFitter
             // while keeping all 4 canonical C2 boundary curves 100% bit-identical (zero free edges).
             bool TryCleanGrazingPatch(int i, SpatialSurfaceIndex? oppIdx, double oppClearMm, SpatialSurfaceIndex? adjacentWallIdx)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var surf = builtSurfs[i];
                 if (surf is null) return false;
                 var patch = finalPatches[i];
@@ -477,6 +504,7 @@ public static class FairNurbsSurfaceFitter
                 internalC2Knots = 0;
                 for (int i = 0; i < finalPatches.Count; i++)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     var surf = builtSurfs[i];
                     if (surf is null) { failedFaces++; continue; }
                     var patch = finalPatches[i];
@@ -506,6 +534,7 @@ public static class FairNurbsSurfaceFitter
                 ProcessPatch(i, null, 0.0);
         }
 
+        EmitProgress(1.0, force: true);
         return new SubdToNurbsBuilder.BuildResult(faces, failedFaces, internalC2Knots, patchesRefitted);
     }
 
@@ -2933,8 +2962,10 @@ public static class FairNurbsSurfaceFitter
         double minOppositeWallClearanceMm = 0.0,
         SpatialSurfaceIndex? actualOppositeNurbsIndex = null,
         double actualNurbsMinClearMm = 0.0,
-        SpatialSurfaceIndex? rimNurbsIndex = null)
+        SpatialSurfaceIndex? rimNurbsIndex = null,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         int nu = surf.NbUPoles();
         int nv = surf.NbVPoles();
         if (nu < 5 || nv < 5) return false;
@@ -3079,6 +3110,7 @@ public static class FairNurbsSurfaceFitter
         // 4 Gauss-Newton outer passes
         for (int iter = 0; iter < 4; iter++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             Array.Copy(fairH, H, fairH.Length);
             Array.Copy(fairRhsX, rhsX, kFree);
             Array.Copy(fairRhsY, rhsY, kFree);
@@ -3087,6 +3119,7 @@ public static class FairNurbsSurfaceFitter
             int acceptedHits = 0;
             for (int iu = 0; iu < suCount; iu++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 int spU = uSpans[iu];
                 var bU = uBasis[iu];
                 var dU = uDeriv[iu];
@@ -3163,7 +3196,7 @@ public static class FairNurbsSurfaceFitter
                 rhsZ[idx] += damp * curPoles[r, c].Z;
             }
 
-            if (!SolveSpdOrLinearMultiRhs(H, rhsX, rhsY, rhsZ, out var sx, out var sy, out var sz))
+            if (!SolveSpdOrLinearMultiRhs(H, rhsX, rhsY, rhsZ, out var sx, out var sy, out var sz, cancellationToken))
                 break;
 
             for (int r = 2; r <= nu - 3; r++)
@@ -3247,6 +3280,7 @@ public static class FairNurbsSurfaceFitter
 
             for (int dampPass = 0; dampPass < 7; dampPass++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 Array.Clear(dampMask);
                 bool violated = false;
                 for (int iu = 0; iu < suCount; iu++)
@@ -3354,6 +3388,7 @@ public static class FairNurbsSurfaceFitter
         double foldScale = 1.0;
         for (int retry = 0; retry < 4; retry++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             for (int r = 2; r <= nu - 3; r++)
             for (int c = 2; c <= nv - 3; c++)
             {
@@ -3873,7 +3908,8 @@ public static class FairNurbsSurfaceFitter
 
     private static bool SolveLinearSystemMultiRhs(
         double[,] m, double[] bx, double[] by, double[] bz,
-        out double[] xx, out double[] xy, out double[] xz)
+        out double[] xx, out double[] xy, out double[] xz,
+        CancellationToken cancellationToken = default)
     {
         int n = bx.Length;
         var a = (double[,])m.Clone();
@@ -3883,6 +3919,7 @@ public static class FairNurbsSurfaceFitter
 
         for (int col = 0; col < n; col++)
         {
+            if ((col & 15) == 0) cancellationToken.ThrowIfCancellationRequested();
             int pivot = col;
             double maxAbs = Math.Abs(a[col, col]);
             for (int r = col + 1; r < n; r++)
@@ -3932,7 +3969,8 @@ public static class FairNurbsSurfaceFitter
 
     private static bool SolveSpdOrLinearMultiRhs(
         double[,] m, double[] bx, double[] by, double[] bz,
-        out double[] xx, out double[] xy, out double[] xz)
+        out double[] xx, out double[] xy, out double[] xz,
+        CancellationToken cancellationToken = default)
     {
         int n = bx.Length;
         // Fast Cholesky factorization for symmetric positive-definite thin-plate normal equations
@@ -3940,6 +3978,7 @@ public static class FairNurbsSurfaceFitter
         bool spdOk = true;
         for (int i = 0; i < n && spdOk; i++)
         {
+            if ((i & 15) == 0) cancellationToken.ThrowIfCancellationRequested();
             for (int j = 0; j <= i; j++)
             {
                 double sum = m[i, j];
@@ -3957,7 +3996,7 @@ public static class FairNurbsSurfaceFitter
         }
 
         if (!spdOk)
-            return SolveLinearSystemMultiRhs(m, bx, by, bz, out xx, out xy, out xz);
+            return SolveLinearSystemMultiRhs(m, bx, by, bz, out xx, out xy, out xz, cancellationToken);
 
         xx = new double[n];
         xy = new double[n];

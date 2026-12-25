@@ -31,19 +31,38 @@ public sealed class MeshData
 
     public double Area(int t) { var (a, b, c) = Tri(t); return Vec3.Cross(b - a, c - a).Length * 0.5; }
 
+    private (Vec3 Min, Vec3 Max)? _cachedBounds;
+    private double? _cachedDiagonal;
+
     public (Vec3 Min, Vec3 Max) Bounds()
     {
-        var min = new Vec3(double.MaxValue, double.MaxValue, double.MaxValue);
-        var max = new Vec3(double.MinValue, double.MinValue, double.MinValue);
-        foreach (var v in Vertices)
+        if (_cachedBounds is { } cached) return cached;
+
+        double minX = double.MaxValue, minY = double.MaxValue, minZ = double.MaxValue;
+        double maxX = double.MinValue, maxY = double.MinValue, maxZ = double.MinValue;
+        var verts = Vertices;
+        for (int i = 0; i < verts.Length; i++)
         {
-            min = new Vec3(Math.Min(min.X, v.X), Math.Min(min.Y, v.Y), Math.Min(min.Z, v.Z));
-            max = new Vec3(Math.Max(max.X, v.X), Math.Max(max.Y, v.Y), Math.Max(max.Z, v.Z));
+            var v = verts[i];
+            if (v.X < minX) minX = v.X;
+            if (v.Y < minY) minY = v.Y;
+            if (v.Z < minZ) minZ = v.Z;
+            if (v.X > maxX) maxX = v.X;
+            if (v.Y > maxY) maxY = v.Y;
+            if (v.Z > maxZ) maxZ = v.Z;
         }
-        return (min, max);
+        var bounds = (new Vec3(minX, minY, minZ), new Vec3(maxX, maxY, maxZ));
+        _cachedBounds = bounds;
+        return bounds;
     }
 
-    public double Diagonal { get { var (mn, mx) = Bounds(); return (mx - mn).Length; } }
+    public double Diagonal => _cachedDiagonal ??= ComputeDiagonal();
+
+    private double ComputeDiagonal()
+    {
+        var (mn, mx) = Bounds();
+        return (mx - mn).Length;
+    }
 
     public double SignedVolume()
     {

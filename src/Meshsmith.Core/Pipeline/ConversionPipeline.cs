@@ -85,27 +85,41 @@ public static class ConversionPipeline
         var soup = read.Soup;
         var mesh = MeshWelder.Weld(soup, Math.Max(1e-9, 1e-6 * SoupDiagonal(soup)));
 
-        // Mode dispatch: Prismatic stays 100% untouched and byte-identical.
-        // Freeform (or Auto when the mesh is a doubly-curved 3D scan) routes to FreeformAutoSurfacingEngine.
+        // Mode dispatch: explicit Freeform goes directly to FreeformAutoSurfacingEngine (preserving
+        // scan-aware ScanCleaner hole handling). Prismatic stays 100% untouched. Auto runs
+        // MeshModeClassifier post-MeshRepair so repairable mechanical STLs are not misrouted by
+        // unhealed pinholes, and reuses pre-classified regions when Prismatic is chosen.
         string? autoReason = null;
         var effectiveMode = options.Mode;
-        if (effectiveMode == ConversionMode.Auto)
-        {
-            var cls = MeshModeClassifier.Classify(mesh);
-            effectiveMode = cls.Mode;
-            autoReason = cls.Reason;
-        }
         if (effectiveMode == ConversionMode.Freeform)
         {
             return RunFreeform(mesh, read, work, options, autoReason, sw, marks, cancellationToken);
         }
 
+        var rawWeldedMesh = mesh;
         var repair = RepairReport.None;
         if (options.RepairMesh)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var (repaired, report) = MeshRepair.Repair(mesh, new RepairOptions(options.MaxHoleEdges));
             mesh = repaired;
             repair = report;
+        }
+
+        List<ClassifiedRegion>? preclassifiedRegions = null;
+        double preclassifiedTolerance = 0.0;
+        if (effectiveMode == ConversionMode.Auto)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var cls = MeshModeClassifier.Classify(mesh, cancellationToken, options.ToleranceOverride);
+            effectiveMode = cls.Mode;
+            autoReason = cls.Reason;
+            if (effectiveMode == ConversionMode.Freeform)
+            {
+                return RunFreeform(rawWeldedMesh, read, work, options, autoReason, sw, marks, cancellationToken);
+            }
+            preclassifiedRegions = cls.PreclassifiedRegions;
+            preclassifiedTolerance = cls.PreclassifiedTolerance;
         }
 
         Mark("reading");
@@ -129,7 +143,7 @@ public static class ConversionPipeline
             // one and so cannot answer this. Stride 16: the same sample the R4 probe used, and dense
             // enough that a collapse anywhere shows up. Normalised by `tol` below, which the decimated
             // mesh itself sets.
-            decimationDeviation = MeshDeviation(original, mesh, stride: 16);
+            decimationDeviation = MeshDeviation(original, mesh, stride: 16, cancellationToken);
 
             options.Progress?.Invoke("reading", 0.15);
 
@@ -151,10 +165,22 @@ public static class ConversionPipeline
         // The one plumbing point. Flood is the default, so an unflagged run issues the identical
         // PrimitiveClassifier.Classify call it issued before the flag existed; both producers return
         // the same List<ClassifiedRegion> and everything below is indifferent to which ran.
-        var regions = options.Segmenter == SegmenterKind.Ransac
-            ? RansacSegmenter.Classify(mesh, new RansacSegmenter.Options(tol, 12, 3), cancellationToken)
-            : PrimitiveClassifier.Classify(mesh, new PrimitiveClassifier.Options(tol, 12, 3),
-                                           cancellationToken);
+        // When Auto already ran PrimitiveClassifier on this exact mesh & tolerance, reuse it.
+        List<ClassifiedRegion> regions;
+        if (preclassifiedRegions is not null
+            && decimationFrom == 0
+            && options.Segmenter == SegmenterKind.Flood
+            && Math.Abs(tol - preclassifiedTolerance) <= 1e-12)
+        {
+            regions = preclassifiedRegions;
+        }
+        else
+        {
+            regions = options.Segmenter == SegmenterKind.Ransac
+                ? RansacSegmenter.Classify(mesh, new RansacSegmenter.Options(tol, 12, 3), cancellationToken)
+                : PrimitiveClassifier.Classify(mesh, new PrimitiveClassifier.Options(tol, 12, 3),
+                                               cancellationToken);
+        }
         Mark("recognising");
         if (regions.Count == 0) throw new InvalidOperationException("no regions recognised");
         var recon = RecognitionStats.Compute(mesh, regions);
@@ -245,6 +271,23 @@ public static class ConversionPipeline
             .Select(r => r.Primitive is FacetedPrimitive || r.Triangles.Length < MinTrianglesForFittedFace)
             .ToArray();
 
+        double lastBuildFrac = 0.55;
+        long lastBuildTick = Stopwatch.GetTimestamp();
+        void ReportBuildProgress(int completed)
+        {
+            if (options.Progress is null || regions.Count <= 0) return;
+            double frac = 0.55 + 0.18 * completed / regions.Count;
+            bool isLast = completed >= regions.Count;
+            long now = Stopwatch.GetTimestamp();
+            if (frac > lastBuildFrac &&
+                (isLast || frac - lastBuildFrac >= 0.015 || (now - lastBuildTick) * 4 >= Stopwatch.Frequency))
+            {
+                lastBuildFrac = frac;
+                lastBuildTick = now;
+                options.Progress("building", frac);
+            }
+        }
+
         for (int id = 0; id < regions.Count; id++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -254,6 +297,7 @@ public static class ConversionPipeline
             if (region.Primitive is FacetedPrimitive)
             {
                 AddFaceted(id, counted: false);
+                ReportBuildProgress(id + 1);
                 continue;
             }
 
@@ -267,6 +311,7 @@ public static class ConversionPipeline
             if (region.Triangles.Length < MinTrianglesForFittedFace)
             {
                 AddFaceted(id, counted: false);
+                ReportBuildProgress(id + 1);
                 continue;
             }
 
@@ -281,6 +326,7 @@ public static class ConversionPipeline
                 regionFaces[id] = ragFaces;
                 foreach (int t in region.Triangles) triangleFace[t] = ragFaceId;
                 faceRecords.Add(Record(ragFaceId, region, mesh));
+                ReportBuildProgress(id + 1);
                 continue;
             }
 
@@ -315,8 +361,9 @@ public static class ConversionPipeline
                     var forcedCorners = new List<bool[]>(loops.Count);
                     foreach (var loop in loops)
                     {
+                        cancellationToken.ThrowIfCancellationRequested();
                         var pts = loop.Vertices.Select(i => mesh.Vertices[i]).ToArray();
-                        var projected = UvProjector.Project(surface, pts);
+                        var projected = UvProjector.Project(surface, pts, cancellationToken);
                         uv.Add(projected);
 
                         // UvProjector appends the closing copy of vertex 0 at [^1].
@@ -365,12 +412,16 @@ public static class ConversionPipeline
                 warnings.Add($"region {id} fell back to faceted: {ex.Message}");
                 AddFaceted(id);
             }
+
+            ReportBuildProgress(id + 1);
         }
 
         if (facetedTriBuffer.Count > 0)
-            shapes.AddRange(FacetedBuilder.BuildShells(mesh, facetedTriBuffer));
+            shapes.AddRange(FacetedBuilder.BuildShells(mesh, facetedTriBuffer, cancellationToken));
 
         cancellationToken.ThrowIfCancellationRequested();
+        if (lastBuildFrac < 0.74)
+            options.Progress?.Invoke("building", 0.74);
 
         Mark("building");
         options.Progress?.Invoke("sewing", 0.75);
@@ -401,7 +452,7 @@ public static class ConversionPipeline
 
             for (int i = 0; i < regions.Count; i++) AddFaceted(i, counted: false);
             if (facetedTriBuffer.Count > 0)
-                shapes.AddRange(FacetedBuilder.BuildShells(mesh, facetedTriBuffer));
+                shapes.AddRange(FacetedBuilder.BuildShells(mesh, facetedTriBuffer, cancellationToken));
 
             options.Progress?.Invoke("sewing", 0.85);
             return SolidBuilder.SewRobust(shapes, sewTol, unify: !closedFaces, cancellationToken: cancellationToken);
@@ -462,7 +513,7 @@ public static class ConversionPipeline
                     }
                 }
                 if (facetedTriBuffer.Count > 0)
-                    shapes.AddRange(FacetedBuilder.BuildShells(mesh, facetedTriBuffer));
+                    shapes.AddRange(FacetedBuilder.BuildShells(mesh, facetedTriBuffer, cancellationToken));
 
                 options.Progress?.Invoke("sewing", 0.85);
                 sewed = SolidBuilder.SewRobust(shapes, sewTol, unify: !closedFaces, cancellationToken: cancellationToken);
@@ -486,9 +537,9 @@ public static class ConversionPipeline
                 // this remains all-or-nothing per REGION and the survivor is only kept when it is a
                 // valid closed solid - a partial body that does not close is worse than the exact
                 // facets, which always do.
-                var blamed = FreeEdgeRegions(sewed, regions, mesh, sewTol);
+                var blamed = FreeEdgeRegions(sewed, regions, mesh, sewTol, cancellationToken);
                 if (blamed.Count == 0 && sewed.FreeEdges == 0)
-                    blamed = InvalidFaceRegions(sewed, regions, regionFaces, mesh, sewTol);
+                    blamed = InvalidFaceRegions(sewed, regions, regionFaces, mesh, sewTol, cancellationToken);
                 if (blamed.Count > 0 && blamed.Count < regions.Count)
                 {
                     var salvaged = new List<TopoDS_Shape>();
@@ -497,7 +548,7 @@ public static class ConversionPipeline
                         if (!blamed.Contains(r) && regionFaces[r] is { } keptFaces) salvaged.AddRange(keptFaces);
                         else salvagedTris.AddRange(regions[r].Triangles);
                     if (salvagedTris.Count > 0)
-                        salvaged.AddRange(FacetedBuilder.BuildShells(mesh, salvagedTris));
+                        salvaged.AddRange(FacetedBuilder.BuildShells(mesh, salvagedTris, cancellationToken));
 
                     var attempt = SolidBuilder.SewRobust(salvaged, sewTol, unify: !closedFaces, cancellationToken: cancellationToken);
 
@@ -808,12 +859,13 @@ public static class ConversionPipeline
     /// Stride skips triangles: a collapse anywhere still shows up in the max, and 386 k triangles at
     /// stride 16 is 24 k lookups instead of 386 k. This is the "did the decimation erase detail"
     /// number, and it is why the reduction is reported rather than assumed harmless.</summary>
-    private static double MeshDeviation(MeshData from, MeshData to, int stride)
+    private static double MeshDeviation(MeshData from, MeshData to, int stride, CancellationToken cancellationToken = default)
     {
         var grid = new TriangleGrid(to);
         double worst = 0;
         for (int t = 0; t < from.TriangleCount; t += stride)
         {
+            if ((t & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
             foreach (var p in new[] { from.V0(t), from.V1(t), from.V2(t), from.Centroid(t) })
                 worst = Math.Max(worst, grid.DistanceToSurface(p));
         }
@@ -841,9 +893,11 @@ public static class ConversionPipeline
     /// would silently blame the wrong faces. Endpoint distance needs neither properties nor a
     /// Bnd_Box probe, so it cannot raise the native AccessViolationException those can.
     /// </summary>
-    private static HashSet<int> FreeEdgeRegions(SolidResult sewed, IReadOnlyList<ClassifiedRegion> regions,
-                                                MeshData mesh, double sewTol)
+    public static HashSet<int> FreeEdgeRegions(SolidResult sewed, IReadOnlyList<ClassifiedRegion> regions,
+                                               MeshData mesh, double sewTol,
+                                               CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var blamed = new HashSet<int>();
 
         // Walk the sewn shape once. An edge used by exactly one face is a seam that did not join; a
@@ -855,6 +909,7 @@ public static class ConversionPipeline
         var fx = new TopExp_Explorer(sewed.Shape, TopAbs_ShapeEnum.TopAbs_FACE);
         while (fx.More())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var face = TopoDS.Face(fx.Current());
             var ids = new List<int>();
             var ea = new TopExp_Explorer(face, TopAbs_ShapeEnum.TopAbs_EDGE);
@@ -875,57 +930,72 @@ public static class ConversionPipeline
 
         if (!Enumerable.Range(0, edges.Count).Any(IsFree)) return blamed;
 
-        // Region grid: every mesh vertex a region owns, bucketed on cells of one sew tolerance. Endpoints
-        // are looked up in a 3x3x3 neighbourhood, so a point sitting exactly on a cell boundary still
-        // finds its vertex.
+        // Region grid: every unique mesh vertex a region owns, bucketed on cells of one sew
+        // tolerance. Each cell stores ALL owning (Region, Point) entries rather than overwriting a
+        // single region ID, so seam vertices shared by multiple regions never lose a neighbor.
         double cell = Math.Max(sewTol, 1e-9);
-        var regionVerts = new List<Vec3>[regions.Count];
-        var owner = new Dictionary<(long, long, long), int>();
+        var owner = new Dictionary<(long, long, long), List<(int Region, Vec3 Point)>>();
         for (int r = 0; r < regions.Count; r++)
         {
-            var verts = new List<Vec3>(regions[r].Triangles.Length * 3);
+            cancellationToken.ThrowIfCancellationRequested();
+            var seen = new HashSet<int>();
             foreach (var t in regions[r].Triangles)
-                foreach (var p in new[] { mesh.V0(t), mesh.V1(t), mesh.V2(t) })
+                for (int k = 0; k < 3; k++)
                 {
-                    verts.Add(p);
-                    owner[Cell(p, cell)] = r;
+                    int vi = mesh.Indices[t * 3 + k];
+                    if (!seen.Add(vi)) continue;
+                    var p = mesh.Vertices[vi];
+                    var key = Cell(p, cell);
+                    if (!owner.TryGetValue(key, out var list))
+                        owner[key] = list = new List<(int, Vec3)>(2);
+                    list.Add((r, p));
                 }
-            regionVerts[r] = verts;
         }
 
-        int RegionAt(Vec3 p)
+        HashSet<int> RegionsAt(Vec3 p)
         {
             var (cx, cy, cz) = Cell(p, cell);
-            int best = -1;
-            double bestDist = sewTol;
+            var matched = new HashSet<int>();
             for (long dx = -1; dx <= 1; dx++)
                 for (long dy = -1; dy <= 1; dy++)
                     for (long dz = -1; dz <= 1; dz++)
-                        if (owner.TryGetValue((cx + dx, cy + dy, cz + dz), out int r))
-                            foreach (var q in regionVerts[r])
-                            {
-                                double d = (q - p).Length;
-                                if (d <= bestDist) { bestDist = d; best = r; }
-                            }
-            return best;
+                        if (owner.TryGetValue((cx + dx, cy + dy, cz + dz), out var entries))
+                            foreach (var (r, q) in entries)
+                                if (!matched.Contains(r) && (q - p).Length <= sewTol)
+                                    matched.Add(r);
+            return matched;
         }
 
         for (int f = 0; f < faceEdges.Count; f++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (!faceEdges[f].Any(IsFree)) continue;
 
-            // Blame the regions this face's free edges sit on. A face with no attributable region is
-            // left alone: guessing would re-facet a healthy region and lose its analytic surface.
+            // Blame the regions this face's free edges sit on. When both endpoints match a common
+            // set of owning regions, prefer that intersection so unrelated corner-touching regions
+            // are not blamed; otherwise blame all owning regions found at either endpoint.
             foreach (int i in faceEdges[f])
             {
                 if (!IsFree(i)) continue;
                 double t0 = 0, t1 = 0;
                 var curve = BRep_Tool.Curve(edges[i], ref t0, ref t1);
                 if (curve is null) continue;
-                foreach (var p in new[] { Vec3.From(curve.Value(t0)), Vec3.From(curve.Value(t1)) })
+                var r0 = RegionsAt(Vec3.From(curve.Value(t0)));
+                var r1 = RegionsAt(Vec3.From(curve.Value(t1)));
+
+                bool anyShared = false;
+                foreach (int r in r0)
                 {
-                    int r = RegionAt(p);
-                    if (r >= 0) blamed.Add(r);
+                    if (r1.Contains(r))
+                    {
+                        blamed.Add(r);
+                        anyShared = true;
+                    }
+                }
+                if (!anyShared)
+                {
+                    foreach (int r in r0) blamed.Add(r);
+                    foreach (int r in r1) blamed.Add(r);
                 }
             }
         }
@@ -941,8 +1011,10 @@ public static class ConversionPipeline
     /// </summary>
     private static HashSet<int> InvalidFaceRegions(SolidResult sewed, IReadOnlyList<ClassifiedRegion> regions,
                                                    IReadOnlyList<TopoDS_Face>?[] regionFaces,
-                                                   MeshData mesh, double sewTol)
+                                                   MeshData mesh, double sewTol,
+                                                   CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var blamed = new HashSet<int>();
         var chk = new BRepCheck_Analyzer(sewed.Shape);
 
@@ -950,6 +1022,7 @@ public static class ConversionPipeline
         var fx = new TopExp_Explorer(sewed.Shape, TopAbs_ShapeEnum.TopAbs_FACE);
         while (fx.More())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var face = TopoDS.Face(fx.Current());
             if (!chk.IsValid(face)) invalidFaces.Add(face);
             fx.Next();
@@ -961,6 +1034,7 @@ public static class ConversionPipeline
         var cellRegions = new Dictionary<(long, long, long), List<int>>();
         for (int r = 0; r < regions.Count; r++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (regionFaces[r] is null) continue;
             var vset = new HashSet<int>();
             foreach (var t in regions[r].Triangles)
@@ -977,6 +1051,7 @@ public static class ConversionPipeline
 
         foreach (var face in invalidFaces)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var seenVerts = new TopTools_IndexedMapOfShape();
             TopExp.MapShapes(face, TopAbs_ShapeEnum.TopAbs_VERTEX, seenVerts);
             var votes = new Dictionary<int, int>();
@@ -1016,15 +1091,17 @@ public static class ConversionPipeline
     private static (long, long, long) Cell(Vec3 p, double size) =>
         ((long)Math.Floor(p.X / size), (long)Math.Floor(p.Y / size), (long)Math.Floor(p.Z / size));
 
-    private static double MeanRadius(MeshData mesh, ClassifiedRegion region)
+    public static double MeanRadius(MeshData mesh, ClassifiedRegion region)
     {
+        if (region.Primitive is SpherePrimitive s) return s.Radius;
+        if (region.Primitive is TorusPrimitive t) return Math.Max(t.MinorRadius, t.MajorRadius);
         if (region.Primitive is not (CylinderPrimitive or ConePrimitive)) return 1;
         var axisPoint = region.Primitive is CylinderPrimitive c ? c.PointOnAxis : ((ConePrimitive)region.Primitive).Apex;
         var axis = region.Primitive is CylinderPrimitive cc ? cc.Axis : ((ConePrimitive)region.Primitive).Axis;
 
         double sum = 0; int n = 0;
-        foreach (var t in region.Triangles)
-            foreach (var p in new[] { mesh.V0(t), mesh.V1(t), mesh.V2(t) })
+        foreach (var tri in region.Triangles)
+            foreach (var p in new[] { mesh.V0(tri), mesh.V1(tri), mesh.V2(tri) })
             {
                 var d = p - axisPoint;
                 sum += (d - axis * Vec3.Dot(d, axis)).Length;

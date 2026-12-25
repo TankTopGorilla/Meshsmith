@@ -41,9 +41,11 @@ public static class PlanarPatchPromoter
         IReadOnlyList<TopoDS_Face> faces,
         double planarityTolMm = 0.08,
         double minAreaMm2 = 150.0,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action<double>? onProgress = null)
     {
         ArgumentNullException.ThrowIfNull(faces);
+        cancellationToken.ThrowIfCancellationRequested();
 
         int count = faces.Count;
         var result = new List<TopoDS_Face>(count);
@@ -52,10 +54,13 @@ public static class PlanarPatchPromoter
         // 1. Pre-sew to identify faces sharing any smooth seam (< 28 deg dihedral).
         //    Never use TopoDS_Face/TopoDS_Edge as C# Dictionary keys; use TopExp maps only.
         var hasSmoothSeam = DetectFacesWithSmoothSeams(faces, cancellationToken);
+        onProgress?.Invoke(0.40);
 
         int promoted = 0;
+        double lastProg = 0.40;
         for (int i = 0; i < count; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var origFace = faces[i];
             if (!hasSmoothSeam[i] && TryPromoteSingleFace(origFace, planarityTolMm, minAreaMm2, out var planeFace))
             {
@@ -65,6 +70,16 @@ public static class PlanarPatchPromoter
             else
             {
                 result.Add(origFace);
+            }
+
+            if (onProgress is not null)
+            {
+                double frac = 0.40 + 0.60 * (i + 1) / count;
+                if (i + 1 == count || frac - lastProg >= 0.05)
+                {
+                    lastProg = frac;
+                    onProgress(frac);
+                }
             }
         }
 
@@ -116,6 +131,7 @@ public static class PlanarPatchPromoter
             TopExp.MapShapesAndAncestors(sewed, TopAbs_ShapeEnum.TopAbs_EDGE, TopAbs_ShapeEnum.TopAbs_FACE, edgeFaces);
             for (int ei = 1; ei <= edgeFaces.Extent(); ei++)
             {
+                if ((ei & 63) == 0) cancellationToken.ThrowIfCancellationRequested();
                 var edge = TopoDS.Edge(edgeFaces.FindKey(ei));
                 if (BRep_Tool.Degenerated(edge)) continue;
 
@@ -311,7 +327,7 @@ public static class PlanarPatchPromoter
             planeFace = candidate;
             return true;
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return false;
         }

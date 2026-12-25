@@ -385,14 +385,15 @@ public static class FreeformBrepAssembler
 
         double diag = referenceMesh.Diagonal;
         double deflection = Math.Clamp(diag * 0.00025, 0.05, 0.4);
-        OcctCompat.MeshShape(shape, deflection, isRelative: false, angularDeflection: 0.25,
-                             cancellationToken: cancellationToken);
+        var meshed = OcctCompat.MeshShapeCopy(shape, deflection, isRelative: false, angularDeflection: 0.25,
+                                              cancellationToken: cancellationToken);
 
         var surfPts = new List<Vec3>();
         var surfTris = new List<(Vec3 A, Vec3 B, Vec3 C)>();
-        var fex = new TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_FACE);
+        var fex = new TopExp_Explorer(meshed, TopAbs_ShapeEnum.TopAbs_FACE);
         while (fex.More())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var face = TopoDS.Face(fex.Current());
             var loc = new TopLoc_Location();
             var tri = BRep_Tool.Triangulation(face, loc);

@@ -37,8 +37,10 @@ public static class FacetedBuilder
     /// manifold-adjacent triangles. Isolated 1-triangle components (and components that yield a
     /// single valid face) are emitted as individual <see cref="TopoDS_Face"/>s.
     /// </summary>
-    public static List<TopoDS_Shape> BuildShells(MeshData mesh, IReadOnlyList<int> triangles)
+    public static List<TopoDS_Shape> BuildShells(MeshData mesh, IReadOnlyList<int> triangles,
+                                                 CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         int n = triangles.Count;
         if (n == 0) return new List<TopoDS_Shape>();
 
@@ -49,6 +51,7 @@ public static class FacetedBuilder
 
         for (int localIdx = 0; localIdx < n; localIdx++)
         {
+            if ((localIdx & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
             int t = triangles[localIdx];
             int i0 = mesh.Indices[t * 3];
             int i1 = mesh.Indices[t * 3 + 1];
@@ -95,9 +98,12 @@ public static class FacetedBuilder
 
         foreach (var comp in components.Values)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var builtFaces = new List<TopoDS_Face>(comp.Count);
+            int processedInComp = 0;
             foreach (int localIdx in comp)
             {
+                if ((processedInComp++ & 127) == 0) cancellationToken.ThrowIfCancellationRequested();
                 var (i0, i1, i2) = triVerts[localIdx];
                 var e0 = ResolveEdge(edgeMap, verts, mesh, i0, i1);
                 var e1 = e0 is null ? null : ResolveEdge(edgeMap, verts, mesh, i1, i2);
