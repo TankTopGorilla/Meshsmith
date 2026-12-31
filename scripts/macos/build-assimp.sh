@@ -62,6 +62,22 @@ else:
 PY
 fi
 
+# CMake 4.x removed OLD behavior for legacy policies (e.g. CMP0048 in contrib/zlib/CMakeLists.txt).
+if [[ "$CLONED_ASSIMP" -eq 1 ]]; then
+  python3 - "$ASSIMP_DIR" <<'PY'
+import pathlib, re, sys
+
+root = pathlib.Path(sys.argv[1])
+pattern = re.compile(r"cmake_policy\s*\(\s*SET\s+(CMP\d+)\s+OLD\s*\)")
+for cm in root.rglob("CMakeLists.txt"):
+    text = cm.read_text(encoding="utf-8", errors="replace")
+    patched, count = pattern.subn(r"cmake_policy(SET \1 NEW)", text)
+    if count:
+        cm.write_text(patched, encoding="utf-8")
+        print(f"[assimp] Updated {count} legacy OLD cmake_policy call(s) in {cm.relative_to(root)}")
+PY
+fi
+
 BUILD_DIR="$WORK_DIR/build"
 echo "[assimp] Configuring Assimp v4.1.0 (FBX-only) for osx-arm64..."
 cmake -S "$ASSIMP_DIR" -B "$BUILD_DIR" \
@@ -74,7 +90,7 @@ cmake -S "$ASSIMP_DIR" -B "$BUILD_DIR" \
   -DASSIMP_BUILD_TESTS=OFF \
   -DASSIMP_BUILD_ASSIMP_TOOLS=OFF \
   -DASSIMP_WARNINGS_AS_ERRORS=OFF \
-  -DCMAKE_C_FLAGS="-Wno-error -Wno-implicit-function-declaration" \
+  -DCMAKE_C_FLAGS="-std=gnu11 -Wno-error -Wno-implicit-function-declaration" \
   -DCMAKE_CXX_FLAGS="-Wno-error -Wno-deprecated-declarations" \
   -DCMAKE_OSX_ARCHITECTURES=arm64 \
   -DCMAKE_POLICY_VERSION_MINIMUM=3.5

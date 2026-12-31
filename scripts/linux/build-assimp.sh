@@ -66,6 +66,12 @@ if [[ ! -f "${ASSIMP_SRC}/CMakeLists.txt" ]]; then
   exit 1
 fi
 
+# CMake 4.x removed OLD behavior for legacy policies (e.g. CMP0048 in contrib/zlib/CMakeLists.txt).
+# Upgrade any `cmake_policy(SET CMPxxxx OLD)` to NEW inside the cloned source tree.
+while IFS= read -r -d '' cmake_file; do
+  sed -i -E 's/cmake_policy[[:space:]]*\([[:space:]]*SET[[:space:]]+(CMP[0-9]+)[[:space:]]+OLD[[:space:]]*\)/cmake_policy(SET \1 NEW)/g' "${cmake_file}"
+done < <(find "${ASSIMP_SRC}" -name 'CMakeLists.txt' -print0)
+
 JOBS="$(nproc 2>/dev/null || echo 4)"
 
 echo "==> Configuring assimp ${ASSIMP_TAG} (FBX-only, bundled zlib, zero external minizip)"
@@ -74,7 +80,8 @@ mkdir -p "${BUILD_DIR}"
 
 # CMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON prevents assimp's use_pkgconfig(UNZIP minizip)
 # from ever linking a system libminizip.so.1 even on hosts where libminizip-dev is installed.
-# -include cstdint keeps legacy 2017 C++ sources compatible with GCC 13/14 libstdc++.
+# -std=gnu11 keeps legacy K&R C in bundled zlib/unzip compatible with GCC 15 (which defaults to C23).
+# -include cstdint keeps legacy 2017 C++ sources compatible with GCC 13/14/15 libstdc++.
 cmake -S "${ASSIMP_SRC}" \
       -B "${BUILD_DIR}" \
       -DCMAKE_BUILD_TYPE=Release \
@@ -86,6 +93,7 @@ cmake -S "${ASSIMP_SRC}" \
       -DASSIMP_BUILD_ASSIMP_TOOLS=OFF \
       -DASSIMP_WERROR=OFF \
       -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON \
+      -DCMAKE_C_FLAGS="-std=gnu11 -Wno-error -Wno-implicit-function-declaration" \
       -DCMAKE_CXX_FLAGS="-Wno-error -Wno-narrowing -include cstdint" \
       -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 
