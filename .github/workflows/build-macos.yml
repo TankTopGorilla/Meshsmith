@@ -102,7 +102,7 @@ jobs:
             dylib_count=$((dylib_count + 1))
             desc="$(file "$dylib")"
             [[ "$desc" == *"Mach-O 64-bit"* && "$desc" == *"arm64"* ]]
-            deps="$(otool -L "$dylib")"
+            deps="$(otool -L -arch arm64 "$dylib" | tail -n +3)"
             if echo "$deps" | grep -Eq '(/opt/homebrew/|/usr/local/)'; then
               echo "error: non-portable dylib dependency in $dylib:" >&2
               echo "$deps" >&2

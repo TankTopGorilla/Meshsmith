@@ -31,7 +31,8 @@ jobs:
             cmake \
             file \
             binutils \
-            libfontconfig1
+            libfontconfig1 \
+            libgl1
 
       - name: Build native meshsmith-quadremesh (Instant Meshes headless CLI)
         run: ./scripts/linux/build-quadremesh.sh

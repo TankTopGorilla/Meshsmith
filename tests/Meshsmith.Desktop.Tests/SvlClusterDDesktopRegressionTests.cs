@@ -214,14 +214,34 @@ public sealed class SvlClusterDDesktopRegressionTests
         try
         {
             // Create a fake worker script that creates --work dir and sleeps without connecting to the pipe.
-            string scriptPath = Path.Combine(tempRoot, "hang-worker.cmd");
-            File.WriteAllText(
-                scriptPath,
-                "@echo off\r\n" +
-                "mkdir \"%~6\" 2>nul\r\n" +
-                "echo sentinel > \"%~6\\sentinel.txt\"\r\n" +
-                "ping -n 30 127.0.0.1 >nul\r\n",
-                Encoding.ASCII);
+            string scriptPath;
+            if (OperatingSystem.IsWindows())
+            {
+                scriptPath = Path.Combine(tempRoot, "hang-worker.cmd");
+                File.WriteAllText(
+                    scriptPath,
+                    "@echo off\r\n" +
+                    "mkdir \"%~6\" 2>nul\r\n" +
+                    "echo sentinel > \"%~6\\sentinel.txt\"\r\n" +
+                    "ping -n 30 127.0.0.1 >nul\r\n",
+                    Encoding.ASCII);
+            }
+            else
+            {
+                scriptPath = Path.Combine(tempRoot, "hang-worker.sh");
+                File.WriteAllText(
+                    scriptPath,
+                    "#!/bin/sh\n" +
+                    "mkdir -p \"$6\" 2>/dev/null\n" +
+                    "printf 'sentinel\\n' > \"$6/sentinel.txt\"\n" +
+                    "exec sleep 30\n",
+                    Encoding.ASCII);
+                File.SetUnixFileMode(
+                    scriptPath,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                    UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                    UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+            }
 
             string workRoot = Path.Combine(tempRoot, "workroot");
             Directory.CreateDirectory(workRoot);

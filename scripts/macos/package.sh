@@ -358,7 +358,11 @@ PY
 if command -v otool >/dev/null 2>&1; then
   for check_lib in "$OUT_DIR"/libNetOcc*.dylib "$OUT_DIR/libassimp.dylib" "$OUT_DIR/libAvaloniaNative.dylib" "$OUT_DIR/libSkiaSharp.dylib" "$OUT_DIR/libHarfBuzzSharp.dylib" "$OUT_DIR/quadremesh/meshsmith-quadremesh"; do
     if [[ -f "$check_lib" ]]; then
-      deps="$(otool -L "$check_lib")"
+      if [[ "$check_lib" == *.dylib ]]; then
+        deps="$(otool -L -arch arm64 "$check_lib" | tail -n +3)"
+      else
+        deps="$(otool -L -arch arm64 "$check_lib" | tail -n +2)"
+      fi
       if echo "$deps" | grep -Eq '(/opt/homebrew/|/usr/local/)'; then
         echo "error: external Homebrew/local dylib dependency in $check_lib:" >&2
         echo "$deps" >&2
