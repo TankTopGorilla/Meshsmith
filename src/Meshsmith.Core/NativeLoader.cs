@@ -13,6 +13,7 @@ public static class NativeLoader
     internal static readonly object OcctGate = new();
 
     private static int _initialised;
+    private static int _assimpResolverInstalled;
 
     /// <summary>
     /// Performs idempotent one-time OCCT initialization: silences OCCT's default stdout messenger
@@ -20,11 +21,43 @@ public static class NativeLoader
     /// </summary>
     public static void Configure()
     {
+        EnsureAssimpLinuxResolver();
         if (Interlocked.Exchange(ref _initialised, 1) != 0) return;
 
         // NetOcc loads its platform native runtime (win-x64 / linux-x64 / osx-arm64) via standard .NET native resolution.
         // Silence OCCT's default console printer so STEP/IGES export stats do not pollute stdout.
         Message.DefaultMessenger().ChangePrinters().Clear();
+    }
+
+    /// <summary>
+    /// AssimpNet 4.1.0 P/Invokes unversioned <c>libdl.so</c> on Linux, which does not exist on modern
+    /// glibc (&gt;= 2.34, e.g. Ubuntu 24.04+) without <c>libc6-dev</c>. Redirect it to <c>libdl.so.2</c>
+    /// or <c>libc.so.6</c> so FBX import works cleanly out of the box on all Linux distributions.
+    /// </summary>
+    private static void EnsureAssimpLinuxResolver()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        if (Interlocked.Exchange(ref _assimpResolverInstalled, 1) != 0) return;
+
+        try
+        {
+            NativeLibrary.SetDllImportResolver(typeof(Assimp.AssimpContext).Assembly, (libraryName, assembly, searchPath) =>
+            {
+                if (string.Equals(libraryName, "libdl.so", StringComparison.Ordinal) ||
+                    string.Equals(libraryName, "libdl", StringComparison.Ordinal))
+                {
+                    if (NativeLibrary.TryLoad("libdl.so.2", assembly, searchPath, out nint handle))
+                        return handle;
+                    if (NativeLibrary.TryLoad("libc.so.6", assembly, searchPath, out handle))
+                        return handle;
+                }
+                return IntPtr.Zero;
+            });
+        }
+        catch (InvalidOperationException)
+        {
+            // A resolver was already registered for AssimpNet.
+        }
     }
 
     /// <summary>Platform-specific Assimp native shared library filename.</summary>
@@ -105,6 +138,7 @@ public static class NativeLoader
     /// dependency of the FBX reader, and a missing one is a named failure the UI/CLI can show, not a crash.</summary>
     public static string RequireAssimp()
     {
+        EnsureAssimpLinuxResolver();
         string path = ResolveAssimpPath();
         if (!File.Exists(path))
             throw new Import.MeshFormatException(

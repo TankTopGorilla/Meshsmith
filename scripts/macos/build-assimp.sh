@@ -38,27 +38,22 @@ else
 fi
 
 # Assimp v4.1.0 bundles legacy zlib whose zutil.h defines `#define fdopen(fd,mode) NULL`
-# under TARGET_OS_MAC, breaking Xcode 15/16 macOS SDK <stdio.h>. Neutralize in the temp clone.
+# in multiple indentation blocks (including 8-space TARGET_OS_MAC at line 136), breaking
+# modern Xcode macOS SDK <stdio.h>. Always regex-neutralize ALL occurrences in the temp clone.
 if [[ "$CLONED_ASSIMP" -eq 1 && -f "$ASSIMP_DIR/contrib/zlib/zutil.h" ]]; then
   python3 - "$ASSIMP_DIR/contrib/zlib/zutil.h" <<'PY'
-import pathlib, sys
+import pathlib, re, sys
 
 zutil = pathlib.Path(sys.argv[1])
 text = zutil.read_text(encoding="utf-8", errors="replace")
-needle = "#    define fdopen(fd,mode) NULL /* No fdopen() */"
-if needle in text:
-    zutil.write_text(text.replace(needle, "/* fdopen macro disabled for modern macOS SDK */"), encoding="utf-8")
-    print("[assimp] Patched contrib/zlib/zutil.h fdopen macro for modern macOS SDK")
-else:
-    import re
-    patched, count = re.subn(
-        r"#\s*define\s+fdopen\s*\(\s*fd\s*,\s*mode\s*\)\s*NULL[^\n]*",
-        "/* fdopen macro disabled for modern macOS SDK */",
-        text,
-    )
-    if count:
-        zutil.write_text(patched, encoding="utf-8")
-        print("[assimp] Patched contrib/zlib/zutil.h fdopen macro for modern macOS SDK")
+patched, count = re.subn(
+    r"#\s*define\s+fdopen\s*\([^)]*\)\s*NULL[^\n]*",
+    "/* fdopen macro disabled for modern macOS SDK */",
+    text,
+)
+if count:
+    zutil.write_text(patched, encoding="utf-8")
+    print(f"[assimp] Patched {count} contrib/zlib/zutil.h fdopen macro(s) for modern macOS SDK")
 PY
 fi
 
