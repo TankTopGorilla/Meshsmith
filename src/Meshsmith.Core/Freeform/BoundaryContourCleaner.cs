@@ -50,6 +50,7 @@ public sealed class BoundaryLoopSet
     private readonly Vec3[] _corners;
     private readonly Vec3 _min;
     private readonly double _cell;
+    private readonly double _scaleFactor;
     private readonly Dictionary<CellKey, List<int>> _segGrid;
     private readonly Dictionary<CellKey, List<int>> _cornerGrid;
 
@@ -87,6 +88,7 @@ public sealed class BoundaryLoopSet
             _corners = [];
             _min = Vec3.Zero;
             _cell = 1.0;
+            _scaleFactor = 1.0;
             _segGrid = new Dictionary<CellKey, List<int>>();
             _cornerGrid = new Dictionary<CellKey, List<int>>();
             return;
@@ -120,7 +122,9 @@ public sealed class BoundaryLoopSet
         _min = mn;
         double avgEdge = lenSum / Math.Max(1, _segments.Length);
         double diag = (mx - mn).Length;
-        _cell = Math.Max(Math.Max(avgEdge * 2.0, diag / 64.0), 1e-3);
+        _scaleFactor = diag > 1e-6 ? Math.Min(1.0, diag / 50.0) : 1.0;
+        double minCell = Math.Max(1e-9, 1e-3 * _scaleFactor);
+        _cell = Math.Max(Math.Max(avgEdge * 2.0, diag / 64.0), minCell);
 
         _segGrid = new Dictionary<CellKey, List<int>>(_segments.Length * 2);
         var overflow = new List<int>();
@@ -241,7 +245,9 @@ public sealed class BoundaryLoopSet
         point = bestPt;
         tangent = win.Tangent;
 
-        const double cornerEps = 1e-3;
+        double cornerEps = _scaleFactor < 1.0
+            ? Math.Min(1e-3 * _scaleFactor, win.Length * 0.05)
+            : 1e-3;
         isSharpCorner = (win.CornerA && bestT * win.Length <= cornerEps) ||
                         (win.CornerB && (1.0 - bestT) * win.Length <= cornerEps);
         return true;
@@ -483,6 +489,8 @@ public static class BoundaryContourCleaner
         }
 
         // 4. Detect corners and apply 6 passes of clamped tangential Taubin smoothing per loop
+        double meshDiag = skinMesh.Diagonal;
+        double scaleFactor = meshDiag > 1e-6 ? Math.Min(1.0, meshDiag / 50.0) : 1.0;
         var fairedLoops = new List<FairedBoundaryLoop>(rawLoops.Count);
         foreach (var vIds in rawLoops)
         {
@@ -508,7 +516,7 @@ public static class BoundaryContourCleaner
             if (rawPerimeter <= 1e-12) continue;
 
             double avgEdge = rawPerimeter / n;
-            var isCorner = DetectCorners(orig, edgeLen, rawPerimeter, avgEdge, cornerAngleDeg);
+            var isCorner = DetectCorners(orig, edgeLen, rawPerimeter, avgEdge, cornerAngleDeg, scaleFactor);
             var smoothed = ApplyTangentialTaubinSmoothing(orig, surfN, isCorner, avgEdge);
 
             double fairedPerimeter = 0.0;
@@ -563,14 +571,19 @@ public static class BoundaryContourCleaner
         double[] edgeLen,
         double perimeter,
         double avgEdge,
-        double cornerAngleDeg)
+        double cornerAngleDeg,
+        double scaleFactor = 1.0)
     {
         int n = pts.Length;
         var isCorner = new bool[n];
         if (cornerAngleDeg >= 180.0 || n < 3)
             return isCorner;
 
-        double spanMm = Math.Max(avgEdge * 2.5, 6.0);
+        // Scale-relative minimum chord span keyed off overall mesh diagonal:
+        // stays exactly 6.0 mm on normal scans (meshDiag >= 50 mm, keeping S13/MR2 100% bit-identical)
+        // while scaling proportionally on small-scale meshes (< 50 mm diagonal).
+        double minChordMm = 6.0 * scaleFactor;
+        double spanMm = Math.Max(avgEdge * 2.5, minChordMm);
         double effSpan = Math.Min(spanMm, perimeter * 0.20);
         if (effSpan <= 1e-9)
             return isCorner;

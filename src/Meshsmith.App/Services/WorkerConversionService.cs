@@ -3,6 +3,8 @@ using System.Globalization;
 using System.IO;
 using System.IO.Pipes;
 using System.Text;
+using Meshsmith.Core.Export;
+using Meshsmith.Core.Import;
 using Meshsmith.Core.Ipc;
 using Meshsmith.Core.Pipeline;
 
@@ -92,6 +94,12 @@ public sealed class WorkerConversionService : IConversionService
             arguments.Add(settings.Mode.ToString().ToLowerInvariant());
         }
 
+        if (settings.ScanAwarePrismatic is { } scanAware)
+        {
+            arguments.Add("--scan-aware");
+            arguments.Add(scanAware ? "true" : "false");
+        }
+
         if (settings.FreeformDetail != Meshsmith.Core.Freeform.FreeformDetailPreset.Medium)
         {
             arguments.Add("--detail");
@@ -104,10 +112,17 @@ public sealed class WorkerConversionService : IConversionService
             arguments.Add(settings.ThickenMm.Value.ToString("R", CultureInfo.InvariantCulture));
         }
 
-        if (settings.AutoAlign)
+        var resolvedAlignment = settings.ResolvedAlignment;
+        if (settings.AutoAlign && resolvedAlignment != AlignmentMode.Datum321)
         {
             arguments.Add("--align");
             arguments.Add("true");
+        }
+
+        if (resolvedAlignment != AlignmentMode.None)
+        {
+            arguments.Add("--align-mode");
+            arguments.Add(resolvedAlignment.ToCliToken());
         }
 
         if (settings.Symmetry != Meshsmith.Core.Freeform.SymmetryMode.AutoTopology)
@@ -124,7 +139,19 @@ public sealed class WorkerConversionService : IConversionService
         if (settings.InputUnits != InputUnitMode.Auto)
         {
             arguments.Add("--units");
-            arguments.Add(settings.InputUnits == InputUnitMode.Metres ? "m" : "mm");
+            arguments.Add(settings.InputUnits.ToCliToken());
+        }
+
+        if (settings.StepSchema != StepSchema.Ap242)
+        {
+            arguments.Add("--step-schema");
+            arguments.Add(settings.StepSchema.ToCliToken());
+        }
+
+        if (!settings.PreserveMountingHoles)
+        {
+            arguments.Add("--preserve-holes");
+            arguments.Add("false");
         }
 
         if (!settings.WriteIges)
@@ -133,14 +160,55 @@ public sealed class WorkerConversionService : IConversionService
             arguments.Add("false");
         }
 
+        if (double.IsFinite(settings.CreaseAngleDeg) && Math.Abs(settings.CreaseAngleDeg - 35.0) > 1e-6)
+        {
+            arguments.Add("--crease");
+            arguments.Add(Math.Clamp(settings.CreaseAngleDeg, 0.0, 180.0).ToString("R", CultureInfo.InvariantCulture));
+        }
+
+        if (!settings.AdaptiveRefinement)
+        {
+            arguments.Add("--adaptive-refine");
+            arguments.Add("false");
+        }
+
+        if (settings.DatumNormalOverride is { Length: 3 } datumNormal && IsValidNonZeroVector3(datumNormal))
+        {
+            arguments.Add("--datum-normal");
+            arguments.Add(FormatVector3(datumNormal));
+        }
+
+        if (settings.LockedHoleCenters is { Count: > 0 } lockedHoles)
+        {
+            foreach (var hole in lockedHoles)
+            {
+                if (hole is { Length: 3 } && IsFiniteVector3(hole))
+                {
+                    arguments.Add("--lock-hole");
+                    arguments.Add(FormatVector3(hole));
+                }
+            }
+        }
+
         return arguments;
     }
+
+    private static bool IsFiniteVector3(double[] v) =>
+        double.IsFinite(v[0]) && double.IsFinite(v[1]) && double.IsFinite(v[2]);
+
+    private static bool IsValidNonZeroVector3(double[] v) =>
+        IsFiniteVector3(v) && (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) > 1e-24;
+
+    private static string FormatVector3(double[] v) =>
+        string.Create(CultureInfo.InvariantCulture, $"{v[0]:R},{v[1]:R},{v[2]:R}");
 
     public async Task<ConversionResult> ConvertAsync(string stlPath, ConversionSettings settings,
                                                      IProgress<ConversionProgress> progress,
                                                      CancellationToken cancellationToken)
     {
-        var pipeName = "meshsmith-" + Guid.NewGuid().ToString("N");
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var pipeName = "ms-" + Guid.NewGuid().ToString("N")[..12];
         await using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
                                                          PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
 
@@ -170,13 +238,16 @@ public sealed class WorkerConversionService : IConversionService
         var drainErr = Task.Run(() => Drain(worker.StandardError, noise));
         var drain = Task.WhenAll(drainOut, drainErr);
 
-        // A worker that dies at startup must say so immediately, not after the connect timeout.
-        var connecting = pipe.WaitForConnectionAsync();
-        var exitedEarly = worker.WaitForExitAsync();
-        var winner = await Task.WhenAny(connecting, exitedEarly, Task.Delay(_connectWithin))
+        // A worker that dies at startup or is cancelled before connecting must settle immediately.
+        using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var connecting = pipe.WaitForConnectionAsync(connectCts.Token);
+        var exitedEarly = worker.WaitForExitAsync(connectCts.Token);
+        var timeoutTask = Task.Delay(_connectWithin, connectCts.Token);
+        var winner = await Task.WhenAny(connecting, exitedEarly, timeoutTask)
                                .ConfigureAwait(false);
+        connectCts.Cancel();
 
-        if (winner != connecting)
+        if (winner != connecting || connecting.IsCanceled || connecting.IsFaulted)
         {
             try
             {
@@ -188,6 +259,7 @@ public sealed class WorkerConversionService : IConversionService
             }
 
             await Task.WhenAny(drain, Task.Delay(TimeSpan.FromMilliseconds(250))).ConfigureAwait(false);
+            TryDelete(work);
 
             if (cancellationToken.IsCancellationRequested) throw new OperationCanceledException(cancellationToken);
 
@@ -197,6 +269,9 @@ public sealed class WorkerConversionService : IConversionService
                 throw new InvalidOperationException(
                     $"The conversion worker stopped before it opened its end (exit code {ExitCode(worker)}).{Tail(noise)}");
             }
+
+            if (winner == connecting && connecting.IsFaulted)
+                await connecting.ConfigureAwait(false);
 
             _log($"worker pid={workerPid} timed out connecting within {_connectWithin.TotalSeconds:0.0}s");
             throw new InvalidOperationException("the conversion worker did not start");
@@ -244,8 +319,9 @@ public sealed class WorkerConversionService : IConversionService
             }
 
             var conversion = await outcome.Task.ConfigureAwait(false);
+            string metrologySuffix = WorkerLine.FormatMetrologyLogSuffix(conversion.Deviation);
             _log(string.Create(CultureInfo.InvariantCulture,
-                $"worker pid={workerPid} finished mode={settings.Mode} kind={conversion.Kind} faces={conversion.FaceCount} elapsed={conversion.ElapsedSeconds:0.00}s"));
+                $"worker pid={workerPid} finished mode={settings.Mode} kind={conversion.Kind} faces={conversion.FaceCount} elapsed={conversion.ElapsedSeconds:0.00}s{metrologySuffix}"));
             keepOutput = true;
             return conversion;
         }

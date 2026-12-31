@@ -41,16 +41,30 @@ public static class MeshRepair
     public static (MeshData Mesh, RepairReport Report) Repair(MeshData mesh, RepairOptions? options = null)
     {
         options ??= new RepairOptions();
-        double areaEpsilon = 1e-12 * mesh.Diagonal * mesh.Diagonal;
+        double diag = mesh.Diagonal;
+        double areaEpsilon = double.IsFinite(diag) && diag > 0.0
+            ? 1e-12 * diag * diag
+            : 0.0;
+        if (!double.IsFinite(areaEpsilon)) areaEpsilon = 0.0;
 
         var triangles = new List<(int A, int B, int C)>(mesh.TriangleCount);
         var seen = new HashSet<(int, int, int)>();
         int degenerate = 0, duplicates = 0;
 
+        int vertCount = mesh.Vertices.Length;
         for (int t = 0; t < mesh.TriangleCount; t++)
         {
             int a = mesh.Indices[t * 3], b = mesh.Indices[t * 3 + 1], c = mesh.Indices[t * 3 + 2];
-            if (a == b || b == c || a == c || mesh.Area(t) <= areaEpsilon)
+            if ((uint)a >= (uint)vertCount || (uint)b >= (uint)vertCount || (uint)c >= (uint)vertCount ||
+                a == b || b == c || a == c ||
+                !mesh.Vertices[a].IsFinite || !mesh.Vertices[b].IsFinite || !mesh.Vertices[c].IsFinite)
+            {
+                degenerate++;
+                continue;
+            }
+
+            double area = mesh.Area(t);
+            if (!double.IsFinite(area) || area <= areaEpsilon)
             {
                 degenerate++;
                 continue;

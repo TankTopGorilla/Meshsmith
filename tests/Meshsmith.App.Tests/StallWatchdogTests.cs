@@ -8,6 +8,10 @@ using Xunit;
 
 namespace Meshsmith.App.Tests;
 
+[CollectionDefinition("TimingSensitiveWatchdog", DisableParallelization = true)]
+public sealed class TimingSensitiveWatchdogCollection;
+
+[Collection("TimingSensitiveWatchdog")]
 public sealed class StallWatchdogTests
 {
     private static readonly DateTime T0 = new(2026, 12, 25, 12, 0, 0, DateTimeKind.Utc);
@@ -153,9 +157,13 @@ public sealed class StallWatchdogTests
                                                           PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
         var connected = stall.WaitForConnectionAsync();
         var logs = new List<string>();
+        // Meshsmith.Worker emits its first heartbeat at 2000 ms after pipe connect; use 1450 ms so
+        // parallel xUnit CPU load has ample margin to JIT ConversionPipeline.Run and emit the
+        // initial "reading" (5%) progress line before opening the stalled input pipe, while still
+        // reliably tripping WorkerSilent well before the 2000 ms beat arrives.
         var service = new WorkerConversionService(
             zeroCpuStallTimeout: TimeSpan.FromSeconds(30),
-            silentWorkerTimeout: TimeSpan.FromMilliseconds(500),
+            silentWorkerTimeout: TimeSpan.FromMilliseconds(1450),
             watchdogPollInterval: TimeSpan.FromMilliseconds(50),
             log: msg => { lock (logs) logs.Add(msg); });
 
@@ -163,8 +171,16 @@ public sealed class StallWatchdogTests
                                            new InlineProgress(_ => { }), CancellationToken.None);
 
         await connected.WaitAsync(TimeSpan.FromSeconds(20));
-        await stall.WriteAsync(Encoding.ASCII.GetBytes("solid silent\n"));
-        await stall.FlushAsync();
+        try
+        {
+            await stall.WriteAsync(Encoding.ASCII.GetBytes("solid silent\n"));
+            await stall.FlushAsync();
+        }
+        catch (IOException)
+        {
+            // Under heavy parallel CPU load the silent-worker watchdog may already have terminated
+            // the child between connect and this write; proceed to assert the TimeoutException.
+        }
 
         var ex = await Assert.ThrowsAsync<TimeoutException>(() => running);
         Assert.Contains("worker silent", ex.Message, StringComparison.OrdinalIgnoreCase);

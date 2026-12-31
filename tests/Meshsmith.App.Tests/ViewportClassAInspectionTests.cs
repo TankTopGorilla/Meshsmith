@@ -14,6 +14,7 @@ using Meshsmith.Core.Report;
 
 namespace Meshsmith.App.Tests;
 
+[Collection("WpfApplication")]
 public class ViewportClassAInspectionTests
 {
     [Fact]

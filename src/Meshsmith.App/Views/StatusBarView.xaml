@@ -40,11 +40,11 @@
                    VerticalAlignment="Center" Foreground="{StaticResource TextMuted}"
                    Typography.NumeralAlignment="Tabular" />
         <Border Width="1" Height="12" Background="{StaticResource Line}" Margin="10,0" />
-        <Button Content="Export Diagnostics" Style="{StaticResource GhostButton}" Height="20"
+        <Button Content="Export Diagnostics (Ctrl+Shift+D)" Style="{StaticResource GhostButton}" Height="20"
                 Padding="8,0" FontSize="10" VerticalAlignment="Center"
                 Command="{Binding ExportDiagnosticsCommand}"
                 AutomationProperties.Name="Export diagnostics"
-                ToolTip="Export diagnostic bundle (log, report, settings, and active model) to %TEMP% and copy path (Ctrl+Shift+D)" />
+                ToolTip="Export diagnostic bundle (log, report, settings, and active model) to %TEMP%\meshsmith-diag-*.zip and copy path (Ctrl+Shift+D)" />
       </StackPanel>
     </Grid>
   </Border>

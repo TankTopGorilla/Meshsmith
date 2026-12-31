@@ -45,6 +45,14 @@
     <GradientStop Color="#FF151C25" Offset="0" />
     <GradientStop Color="#FF0C1015" Offset="1" />
   </LinearGradientBrush>
+  <!-- Signed ±mm deviation legend (top +max to bottom -max) — MUST equal MeshPreview.cs DeviationFrontMaterial -->
+  <LinearGradientBrush x:Key="DeviationLegendGradient" StartPoint="0,0" EndPoint="0,1">
+    <GradientStop Color="#FFEF4444" Offset="0.00" />
+    <GradientStop Color="#FFF59E0B" Offset="0.25" />
+    <GradientStop Color="#FF10B981" Offset="0.50" />
+    <GradientStop Color="#FF06B6D4" Offset="0.75" />
+    <GradientStop Color="#FF2563EB" Offset="1.00" />
+  </LinearGradientBrush>
   <Color x:Key="GridMinorColor">#FF19222C</Color>
   <Color x:Key="GridMajorColor">#FF27323F</Color>
 
@@ -76,4 +84,6 @@
   <StreamGeometry x:Key="IconWireframe">M3,3 L13,3 L13,13 L3,13 Z M3,3 L13,13 M13,3 L3,13</StreamGeometry>
   <StreamGeometry x:Key="IconIsoCurves">M2.5,5 Q8,2.6 13.5,5 M2.5,8.5 Q8,6.1 13.5,8.5 M2.5,12 Q8,9.6 13.5,12 M4.5,3.2 Q3.6,8 4.5,12.8 M8,2.6 L8,13.4 M11.5,3.2 Q12.4,8 11.5,12.8</StreamGeometry>
   <StreamGeometry x:Key="IconCurvatureMap">M2.5,12.2 Q8,3.6 13.5,12.2 M5.2,9 L3.4,6.6 M8,7.9 L8,3.2 M10.8,9 L12.6,6.6 M3.4,6.6 Q8,2.2 12.6,6.6</StreamGeometry>
+  <StreamGeometry x:Key="IconDeviationMap">M2.6,2.4 L5.8,2.4 L5.8,13.6 L2.6,13.6 Z M2.6,6.1 L5.8,6.1 M2.6,9.9 L5.8,9.9 M10.9,3.3 L10.9,8.3 M8.4,5.8 L13.4,5.8 M8.4,11.4 L13.4,11.4</StreamGeometry>
+  <StreamGeometry x:Key="IconZebra">M8,2.4 A5.6,5.6 0 1 1 7.99,2.4 M3.1,5.3 Q8,3.9 12.9,5.3 M2.4,8.3 Q8,6.7 13.6,8.3 M3.3,11.0 Q8,9.6 12.7,11.0</StreamGeometry>
 </ResourceDictionary>

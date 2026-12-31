@@ -15,6 +15,13 @@ public sealed class ConversionReport
     [JsonPropertyName("triangles")] public int Triangles { get; set; }
     [JsonPropertyName("fit_tolerance")] public double FitTolerance { get; set; }
     [JsonPropertyName("surface_deviation")] public double SurfaceDeviation { get; set; }
+    [JsonPropertyName("deviation_rms"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public double? DeviationRms { get; set; }
+    [JsonPropertyName("deviation_p50"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public double? DeviationP50 { get; set; }
+    [JsonPropertyName("deviation_p95"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public double? DeviationP95 { get; set; }
+    [JsonPropertyName("deviation_p99"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public double? DeviationP99 { get; set; }
+    [JsonPropertyName("deviation_min_signed"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public double? DeviationMinSigned { get; set; }
+    [JsonPropertyName("deviation_max_signed"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public double? DeviationMaxSigned { get; set; }
+    [JsonPropertyName("within_tolerance_share"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public double? WithinToleranceShare { get; set; }
 
     // R4: what a decimation erased, in fit tolerances. 0 when none ran - older report.json files stay
     // readable, the same rule the R3 surface-kind fields follow.
@@ -44,6 +51,13 @@ public sealed class ConversionReport
     /// <summary>Verified / Mismatch / Skipped — what the written file was found to contain.</summary>
     [JsonPropertyName("artifact_status")] public string ArtifactStatus { get; set; } = "Skipped";
     [JsonPropertyName("artifact_detail")] public string ArtifactDetail { get; set; } = "";
+    [JsonPropertyName("step_schema"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? StepSchema { get; set; }
+    [JsonPropertyName("alignment"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Alignment { get; set; }
+    [JsonPropertyName("unit_advisory"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? UnitAdvisory { get; set; }
+    [JsonPropertyName("scan_aware"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? ScanAware { get; set; }
+    [JsonPropertyName("estimated_noise_mm"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public double? EstimatedNoiseMm { get; set; }
+    [JsonPropertyName("estimated_analytic_share"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public double? EstimatedAnalyticShare { get; set; }
+    [JsonPropertyName("blend_strips_bridged"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? BlendStripsBridged { get; set; }
     [JsonPropertyName("timings")] public Dictionary<string, double> Timings { get; set; } = new();
     [JsonPropertyName("repair")] public Dictionary<string, int> Repair { get; set; } = new();
     [JsonPropertyName("elapsed_seconds")] public double ElapsedSeconds { get; set; }

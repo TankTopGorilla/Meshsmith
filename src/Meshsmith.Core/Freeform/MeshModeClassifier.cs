@@ -8,9 +8,13 @@ using Meshsmith.Core.Report;
 namespace Meshsmith.Core.Freeform;
 
 /// <summary>
-/// Fast deterministic classifier backing <see cref="ConversionMode.Auto"/>.
-/// Distinguishes prismatic/analytic mechanical parts (planes, cylinders, cones, clean spheres and
-/// tori) from doubly-curved 3D scans and organic freeform shells.
+/// Fast deterministic 3-way Auto v2 classifier backing <see cref="ConversionMode.Auto"/>.
+/// Uses <see cref="MeshDnaProfiler"/> to route meshes cleanly across:
+/// <list type="bullet">
+///   <item><see cref="ConversionMode.Prismatic"/> (clean CAD or scan-aware noisy mechanical parts),</item>
+///   <item><see cref="ConversionMode.Hybrid"/> (mixed structural analytic primitives + smooth organic/cast transitions),</item>
+///   <item><see cref="ConversionMode.Freeform"/> (organic doubly-curved surfaces and thin-wall automotive shells).</item>
+/// </list>
 /// </summary>
 public static class MeshModeClassifier
 {
@@ -23,174 +27,139 @@ public static class MeshModeClassifier
         double CoplanarEdgeShare = 0.0,
         bool LooksCadTessellated = false,
         List<ClassifiedRegion>? PreclassifiedRegions = null,
-        double PreclassifiedTolerance = 0.0);
+        double PreclassifiedTolerance = 0.0,
+        bool ScanAware = false,
+        MeshDnaProfile? Profile = null);
 
     public static Classification Classify(
         MeshData mesh,
         CancellationToken cancellationToken = default,
         double? toleranceOverride = null)
     {
+        ArgumentNullException.ThrowIfNull(mesh);
         cancellationToken.ThrowIfCancellationRequested();
 
+        var profile = MeshDnaProfiler.Profile(mesh, cancellationToken);
+
+        // 1. Low-poly CAD fast path
         if (mesh.TriangleCount < 200 || mesh.Vertices.Length < 100)
         {
             return new Classification(
-                ConversionMode.Prismatic, 1.0, 0.0, 0.0,
-                $"Auto selected Prismatic ({mesh.TriangleCount} triangles is a low-poly CAD mesh)");
+                ConversionMode.Prismatic,
+                profile.FlatEdgeShare,
+                profile.DoublyCurvedSmoothShare,
+                profile.OpenEdgeRatio,
+                $"Auto selected Prismatic ({mesh.TriangleCount} triangles is a low-poly CAD mesh)",
+                profile.CoplanarEdgeShare,
+                profile.LooksCadTessellated,
+                PreclassifiedRegions: null,
+                PreclassifiedTolerance: 0.0,
+                ScanAware: profile.IsNoisyScan,
+                Profile: profile);
         }
 
-        // 1. Edge dihedral, openness, and clean-room CAD-tessellation coplanarity stats.
-        var (bMin, bMax) = mesh.Bounds();
-        double diag = mesh.Diagonal;
-        double maxCoord = Math.Max(
-            Math.Max(Math.Abs(bMin.X), Math.Abs(bMax.X)),
-            Math.Max(
-                Math.Max(Math.Abs(bMin.Y), Math.Abs(bMax.Y)),
-                Math.Max(Math.Abs(bMin.Z), Math.Abs(bMax.Z))));
-        // Float32 rounding band (~2e-7 * (maxCoord + diag)): exact CAD exports share planar
-        // faces and triangulated quad diagonals within this tolerance, while noisy 3D scans do not.
-        double coplanarTol = 2e-7 * (maxCoord + diag);
+        double flatShare = profile.FlatEdgeShare;
+        double doublyCurvedShare = profile.DoublyCurvedSmoothShare;
+        double openRatio = profile.OpenEdgeRatio;
+        double coplanarEdgeShare = profile.CoplanarEdgeShare;
+        bool looksCadTessellated = profile.LooksCadTessellated;
+        double analyticShare = profile.EstimatedAnalyticShare;
+        bool scanAware = profile.IsNoisyScan;
 
-        var edgeTris = new Dictionary<(int, int), (int T0, int T1)>(mesh.TriangleCount * 2);
-        var triNormals = new Vec3[mesh.TriangleCount];
-        for (int t = 0; t < mesh.TriangleCount; t++)
-        {
-            if ((t & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
-            triNormals[t] = mesh.Normal(t);
-            int a = mesh.Indices[t * 3], b = mesh.Indices[t * 3 + 1], c = mesh.Indices[t * 3 + 2];
-            Add(a, b, t); Add(b, c, t); Add(c, a, t);
-        }
-
-        void Add(int u, int v, int t)
-        {
-            var k = u < v ? (u, v) : (v, u);
-            if (!edgeTris.TryGetValue(k, out var pair)) edgeTris[k] = (t, -1);
-            else if (pair.T1 == -1) edgeTris[k] = (pair.T0, t);
-        }
-
-        var isSharpOrBoundary = new bool[mesh.Vertices.Length];
-        double cosFlat = Math.Cos(0.5 * Math.PI / 180.0);
-        double cosSharp = Math.Cos(25.0 * Math.PI / 180.0);
-        int openEdges = 0, interiorEdges = 0, flatEdges = 0;
-        int nonSliverPairs = 0, coplanarPairs = 0;
-
-        int edgeIter = 0;
-        foreach (var ((u, v), (t0, t1)) in edgeTris)
-        {
-            if ((edgeIter++ & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
-            if (t1 < 0)
-            {
-                openEdges++;
-                isSharpOrBoundary[u] = true;
-                isSharpOrBoundary[v] = true;
-                continue;
-            }
-            interiorEdges++;
-            double dot = Vec3.Dot(triNormals[t0], triNormals[t1]);
-            if (dot >= cosFlat) flatEdges++;
-            if (dot < cosSharp)
-            {
-                isSharpOrBoundary[u] = true;
-                isSharpOrBoundary[v] = true;
-            }
-
-            // Coplanar adjacent triangle test (rejecting slivers where |e1 x e2| <= 1e-3 * |e1| * |e2|).
-            int a0 = mesh.Indices[t0 * 3], b0 = mesh.Indices[t0 * 3 + 1], c0 = mesh.Indices[t0 * 3 + 2];
-            var e1 = mesh.Vertices[b0] - mesh.Vertices[a0];
-            var e2 = mesh.Vertices[c0] - mesh.Vertices[a0];
-            var cr = Vec3.Cross(e1, e2);
-            double lc = cr.Length;
-            if (lc > 1e-3 * e1.Length * e2.Length)
-            {
-                int a1 = mesh.Indices[t1 * 3], b1 = mesh.Indices[t1 * 3 + 1], c1 = mesh.Indices[t1 * 3 + 2];
-                int opp = (a1 != u && a1 != v) ? a1 : (b1 != u && b1 != v) ? b1 : c1;
-                if (opp != u && opp != v)
-                {
-                    nonSliverPairs++;
-                    double dist = Math.Abs(Vec3.Dot(mesh.Vertices[opp] - mesh.Vertices[u], cr / lc));
-                    if (dist <= coplanarTol) coplanarPairs++;
-                }
-            }
-        }
-
-        double openRatio = (double)openEdges / Math.Max(1, edgeTris.Count);
-        double flatShare = (double)flatEdges / Math.Max(1, interiorEdges);
-        double coplanarEdgeShare = (double)coplanarPairs / Math.Max(1, nonSliverPairs);
-        bool looksCadTessellated = nonSliverPairs >= 24 && coplanarEdgeShare >= 0.15;
-
-        // 2. Discrete Gaussian curvature |2*pi - sum(theta)| on smooth interior vertices.
-        // Planes, cylinders, and cones are developable (K == 0 everywhere on smooth interiors),
-        // whereas doubly-curved bumpers, spheres, toruses, and raw 3D scans have non-zero |K|.
-        var angleSum = new double[mesh.Vertices.Length];
-        var vUsed = new bool[mesh.Vertices.Length];
-        for (int t = 0; t < mesh.TriangleCount; t++)
-        {
-            if ((t & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
-            int ia = mesh.Indices[t * 3], ib = mesh.Indices[t * 3 + 1], ic = mesh.Indices[t * 3 + 2];
-            vUsed[ia] = vUsed[ib] = vUsed[ic] = true;
-            var a = mesh.Vertices[ia]; var b = mesh.Vertices[ib]; var c = mesh.Vertices[ic];
-            angleSum[ia] += CornerAngle(b - a, c - a);
-            angleSum[ib] += CornerAngle(c - b, a - b);
-            angleSum[ic] += CornerAngle(a - c, b - c);
-        }
-
-        int smoothInterior = 0, doublyCurved = 0;
-        const double TwoPi = 2.0 * Math.PI;
-        for (int v = 0; v < mesh.Vertices.Length; v++)
-        {
-            if (!vUsed[v] || isSharpOrBoundary[v]) continue;
-            smoothInterior++;
-            if (Math.Abs(TwoPi - angleSum[v]) > 0.002)
-                doublyCurved++;
-        }
-
-        double doublyCurvedShare = (double)doublyCurved / Math.Max(1, smoothInterior);
-
-        // Decision: Freeform when doubly-curved smooth surface is significant (developable prismatic
-        // primitives — planes, cylinders, cones, washers — measure ~0.000) OR it is a large open organic scan.
-        bool looksFreeform =
-            (smoothInterior >= 100 && doublyCurvedShare >= 0.10 && flatShare < 0.48) ||
-            (mesh.TriangleCount >= 5_000 && openRatio > 0.003 && flatShare < 0.45);
-
-        // Closed, moderate-sized meshes with doubly-curved vertices may still be analytic mechanical
-        // CAD parts (spheres, tori, barbed/filleted fittings, or chamfered brackets).
-        // Keep large automotive/organic scans (>25k tris) and open shells directly on Freeform.
-        if (looksFreeform && openRatio < 0.005 && mesh.TriangleCount <= 25_000)
+        // 2. Closed clean doubly-curved CAD pre-check: detects exact spheres, exact tori, and
+        //    composite analytic CAD models (e.g. filleted barbed fittings) while populating
+        //    PreclassifiedRegions so ConversionPipeline can reuse the segmentation directly.
+        bool isDoublyCurvedNonFlat = doublyCurvedShare >= 0.10 && flatShare < 0.48;
+        if (!scanAware && isDoublyCurvedNonFlat && openRatio < 0.005 && mesh.TriangleCount <= 25_000)
         {
             if (TryDetectAnalyticMechanicalMesh(
-                    mesh, coplanarEdgeShare, looksCadTessellated, toleranceOverride, cancellationToken,
+                    mesh, coplanarEdgeShare, looksCadTessellated, doublyCurvedShare, analyticShare,
+                    toleranceOverride, cancellationToken,
                     out string analyticReason, out var preclassified, out double preclassifiedTol))
             {
                 return new Classification(
-                    ConversionMode.Prismatic, flatShare, doublyCurvedShare, openRatio,
+                    ConversionMode.Prismatic,
+                    flatShare, doublyCurvedShare, openRatio,
                     $"Auto selected Prismatic ({analyticReason})",
-                    coplanarEdgeShare, looksCadTessellated, preclassified, preclassifiedTol);
+                    coplanarEdgeShare, looksCadTessellated,
+                    preclassified, preclassifiedTol,
+                    ScanAware: false,
+                    Profile: profile);
             }
         }
 
-        if (looksFreeform)
+        // 3. Prismatic routing (clean CAD or scan-aware noisy mechanical scan):
+        //    - High-analytic parts (>= 78% planes/cylinders/cones/spheres/tori)
+        //    - Clean CAD tessellation (>= 55% analytic without substantial organic doubly-curved skin)
+        //    - Developable prismatic closed shells (flat >= 48% without strong organic curvature,
+        //      or doubly-curved < 10% and closed, and not a noisy scan / thin-wall bumper)
+        bool highAnalytic = analyticShare >= 0.78 && !profile.IsThinWallCandidate;
+        bool cleanCadPrismatic = looksCadTessellated && !scanAware &&
+                                 analyticShare >= 0.55 && doublyCurvedShare < 0.35;
+        bool developablePrismatic = !scanAware && !profile.IsThinWallCandidate && openRatio < 0.005 &&
+                                    (analyticShare >= 0.50 || looksCadTessellated) &&
+                                    ((flatShare >= 0.48 && doublyCurvedShare < 0.15) ||
+                                     doublyCurvedShare < 0.10);
+
+        if (highAnalytic || cleanCadPrismatic || developablePrismatic)
         {
+            string tag = scanAware ? "scan-aware Prismatic" : "Prismatic";
             return new Classification(
-                ConversionMode.Freeform, flatShare, doublyCurvedShare, openRatio,
+                ConversionMode.Prismatic,
+                flatShare, doublyCurvedShare, openRatio,
                 string.Create(CultureInfo.InvariantCulture,
-                    $"Auto selected Freeform NURBS (doubly-curved={doublyCurvedShare * 100:0.0}%, flat={flatShare * 100:0.0}%, coplanar={coplanarEdgeShare * 100:0.0}%, open={openRatio * 100:0.0}%)"),
-                coplanarEdgeShare, looksCadTessellated);
+                    $"Auto selected {tag} (analytic={analyticShare * 100:0.0}%, flat={flatShare * 100:0.0}%, coplanar={coplanarEdgeShare * 100:0.0}%, doubly-curved={doublyCurvedShare * 100:0.0}%, noise={profile.EstimatedNoiseMm:0.####}mm)"),
+                coplanarEdgeShare, looksCadTessellated,
+                PreclassifiedRegions: null,
+                PreclassifiedTolerance: 0.0,
+                ScanAware: scanAware,
+                Profile: profile);
         }
 
+        // 4. Hybrid routing: mixed structural analytic primitives (18% <= analytic < 78%) alongside
+        //    genuine smooth organic / cast transitions, excluding thin-wall automotive bumper shells.
+        bool isHybrid = !profile.IsThinWallCandidate &&
+                        analyticShare >= 0.18 &&
+                        analyticShare < 0.78 &&
+                        (doublyCurvedShare >= 0.10 || (1.0 - analyticShare) >= 0.22);
+
+        if (isHybrid)
+        {
+            return new Classification(
+                ConversionMode.Hybrid,
+                flatShare, doublyCurvedShare, openRatio,
+                string.Create(CultureInfo.InvariantCulture,
+                    $"Auto selected Hybrid (analytic={analyticShare * 100:0.0}%, doubly-curved={doublyCurvedShare * 100:0.0}%, flat={flatShare * 100:0.0}%, noisy={scanAware})"),
+                coplanarEdgeShare, looksCadTessellated,
+                PreclassifiedRegions: null,
+                PreclassifiedTolerance: 0.0,
+                ScanAware: scanAware,
+                Profile: profile);
+        }
+
+        // 5. Freeform routing: organic doubly-curved shells, thin-wall automotive bumpers (S13/MR2),
+        //    and large open non-analytic scans.
         return new Classification(
-            ConversionMode.Prismatic, flatShare, doublyCurvedShare, openRatio,
+            ConversionMode.Freeform,
+            flatShare, doublyCurvedShare, openRatio,
             string.Create(CultureInfo.InvariantCulture,
-                $"Auto selected Prismatic (flat={flatShare * 100:0.0}%, coplanar={coplanarEdgeShare * 100:0.0}%, doubly-curved={doublyCurvedShare * 100:0.0}%)"),
-            coplanarEdgeShare, looksCadTessellated);
+                $"Auto selected Freeform NURBS (analytic={analyticShare * 100:0.0}%, doubly-curved={doublyCurvedShare * 100:0.0}%, flat={flatShare * 100:0.0}%, coplanar={coplanarEdgeShare * 100:0.0}%, open={openRatio * 100:0.0}%, thinWall={profile.IsThinWallCandidate})"),
+            coplanarEdgeShare, looksCadTessellated,
+            PreclassifiedRegions: null,
+            PreclassifiedTolerance: 0.0,
+            ScanAware: scanAware,
+            Profile: profile);
     }
 
     /// <summary>Fast analytic pre-check: detects exact spheres, tori, and composite analytic
     /// mechanical CAD models (including parts with small conical/filleted rings) before handing
-    /// a closed doubly-curved mesh off to Freeform NURBS.</summary>
+    /// a closed doubly-curved mesh off to Hybrid or Freeform NURBS.</summary>
     private static bool TryDetectAnalyticMechanicalMesh(
         MeshData mesh,
         double coplanarEdgeShare,
         bool looksCadTessellated,
+        double doublyCurvedSmoothShare,
+        double estimatedAnalyticShare,
         double? toleranceOverride,
         CancellationToken cancellationToken,
         out string reason,
@@ -228,7 +197,11 @@ public static class MeshModeClassifier
         }
 
         // 3. Composite analytic mechanical part (e.g., planes/cylinders/cones + small conical or
-        //    toroidal fillet rings). Reuse the resulting regions in ConversionPipeline when accepted.
+        //    toroidal fillet rings). Only invoke PrimitiveClassifier when CAD tessellation or
+        //    profiler analytic share suggests a plausible prismatic mechanical candidate.
+        if (!looksCadTessellated && estimatedAnalyticShare < 0.55)
+            return false;
+
         int maxCompositeTris = looksCadTessellated ? 25_000 : 15_000;
         if (mesh.TriangleCount <= maxCompositeTris)
         {
@@ -259,8 +232,12 @@ public static class MeshModeClassifier
             double analyticTriShare = (double)analyticTris / Math.Max(1, mesh.TriangleCount);
             double analyticAreaShare = totalArea > 1e-12 ? analyticArea / totalArea : 0.0;
 
-            bool highAnalytic = usableShare >= 0.85 || usableAreaShare >= 0.85;
-            bool cadMechanical = looksCadTessellated && (analyticAreaShare >= 0.50 || analyticTriShare >= 0.50);
+            bool highAnalytic = usableShare >= 0.78 || usableAreaShare >= 0.78 || analyticAreaShare >= 0.78 ||
+                                (looksCadTessellated && estimatedAnalyticShare >= 0.78 &&
+                                 (analyticAreaShare >= 0.50 || analyticTriShare >= 0.50));
+            bool cadMechanical = looksCadTessellated &&
+                                 (analyticAreaShare >= 0.55 || analyticTriShare >= 0.55) &&
+                                 doublyCurvedSmoothShare < 0.35;
 
             if (highAnalytic || cadMechanical)
             {
@@ -295,13 +272,5 @@ public static class MeshModeClassifier
             normals[i] = len > 1e-12 ? normals[i] / len : new Vec3(0, 0, 1);
         }
         return normals;
-    }
-
-    private static double CornerAngle(Vec3 e1, Vec3 e2)
-    {
-        double l1 = e1.Length, l2 = e2.Length;
-        if (l1 < 1e-15 || l2 < 1e-15) return 0.0;
-        double cos = Math.Clamp(Vec3.Dot(e1, e2) / (l1 * l2), -1.0, 1.0);
-        return Math.Acos(cos);
     }
 }

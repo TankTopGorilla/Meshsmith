@@ -1,6 +1,13 @@
+using System.Globalization;
 using Meshsmith.Core.Mesh;
 
 namespace Meshsmith.Core.Import;
+
+/// <summary>Resolved coordinate scale and unit interpretation for a mesh reader.</summary>
+public readonly record struct ResolvedUnitScale(
+    double ScaleToMillimetres,
+    InputUnitMode? ResolvedMode,
+    bool IsExplicitOverride);
 
 /// <summary>How a file's numbers should be read. There is no "guess the unit" switch: a format that
 /// declares its unit is converted from what it declares, and a format that does not is treated as
@@ -17,6 +24,71 @@ public sealed record MeshReadOptions
     /// <c>false</c> means the user says the numbers are metres, so a format without a declared unit
     /// converts x1000.</summary>
     public bool? TreatNumbersAsMillimetres { get; init; }
+
+    /// <summary>Explicit input unit mode (<c>Auto</c>, <c>Millimetres</c>, <c>Centimetres</c>,
+    /// <c>Metres</c>, <c>Inches</c>). When set, takes precedence over
+    /// <see cref="TreatNumbersAsMillimetres"/>.</summary>
+    public InputUnitMode? UnitMode { get; init; }
+
+    /// <summary>
+    /// Resolves the coordinate multiplier to millimetres using precedence:
+    /// <see cref="UnitMode"/> &gt; <see cref="TreatNumbersAsMillimetres"/> &gt; non-default positive
+    /// <see cref="UnitToMillimetres"/> &gt; format default (glTF/GLB metres ×1000; STL/OBJ/PLY/FBX mm ×1).
+    /// </summary>
+    public ResolvedUnitScale ResolveScale(bool formatDefaultIsMetres)
+    {
+        InputUnitMode formatDefault = formatDefaultIsMetres ? InputUnitMode.Metres : InputUnitMode.Millimetres;
+
+        if (UnitMode is { } explicitMode)
+        {
+            if (explicitMode.ExplicitScaleToMillimetres() is { } explicitScale)
+            {
+                return new ResolvedUnitScale(
+                    explicitScale,
+                    explicitMode,
+                    IsExplicitOverride: true);
+            }
+
+            return new ResolvedUnitScale(
+                formatDefault.ExplicitScaleToMillimetres()!.Value,
+                formatDefault,
+                IsExplicitOverride: false);
+        }
+
+        if (TreatNumbersAsMillimetres is { } asMm)
+        {
+            InputUnitMode legacyMode = asMm ? InputUnitMode.Millimetres : InputUnitMode.Metres;
+            return new ResolvedUnitScale(
+                legacyMode.ExplicitScaleToMillimetres()!.Value,
+                legacyMode,
+                IsExplicitOverride: legacyMode != formatDefault);
+        }
+
+        if (double.IsFinite(UnitToMillimetres) && UnitToMillimetres > 0.0 && Math.Abs(UnitToMillimetres - 1.0) > 1e-12)
+        {
+            return new ResolvedUnitScale(
+                UnitToMillimetres,
+                MatchStandardUnitMode(UnitToMillimetres),
+                IsExplicitOverride: true);
+        }
+
+        return new ResolvedUnitScale(
+            formatDefault.ExplicitScaleToMillimetres()!.Value,
+            formatDefault,
+            IsExplicitOverride: false);
+    }
+
+    internal static InputUnitMode? MatchStandardUnitMode(double scaleToMillimetres)
+    {
+        if (Math.Abs(scaleToMillimetres - 1.0) <= 1e-9) return InputUnitMode.Millimetres;
+        if (Math.Abs(scaleToMillimetres - 10.0) <= 1e-9) return InputUnitMode.Centimetres;
+        if (Math.Abs(scaleToMillimetres - 25.4) <= 1e-9) return InputUnitMode.Inches;
+        if (Math.Abs(scaleToMillimetres - 1000.0) <= 1e-9) return InputUnitMode.Metres;
+        return null;
+    }
+
+    internal static string FormatCustomScaleToken(double scale) =>
+        scale.ToString("G", CultureInfo.InvariantCulture);
 }
 
 /// <summary>What a reader recovered: the soup, and the facts that make the numbers auditable.</summary>
@@ -24,7 +96,7 @@ public sealed record MeshReadResult
 {
     public required TriangleSoup Soup { get; init; }
 
-    /// <summary>"STL" | "glTF" | "GLB" | "FBX".</summary>
+    /// <summary>"STL" | "glTF" | "GLB" | "FBX" | "OBJ" | "PLY" | "3MF".</summary>
     public required string Format { get; init; }
 
     /// <summary>One line the user can check: what the format declares, and what was done about it.</summary>
@@ -62,7 +134,8 @@ public static class MeshReaderRegistry
         new GltfMeshReader(),
         new FbxMeshReader(),
         new ObjMeshReader(),
-        new PlyMeshReader()
+        new PlyMeshReader(),
+        new ThreeMfMeshReader()
     };
 
     public static IReadOnlyList<IMeshReader> Readers => DefaultReaders;

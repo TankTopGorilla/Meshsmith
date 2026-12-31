@@ -119,6 +119,18 @@ public sealed record SpherePrimitive : Primitive
     public override Vec3 NormalAt(Vec3 p) => (p - Center).Normalized();
 }
 
+public sealed record BlendStripPrimitive : Primitive
+{
+    public required int LeftRegionId { get; init; }
+    public required int RightRegionId { get; init; }
+    public string BlendKind { get; init; } = "nurbs_blend";
+    public Vec3 AverageCenter { get; init; }
+    public Vec3 AverageAxis { get; init; }
+    public override string Kind => "nurbs";
+    public override double DistanceTo(Vec3 p) => 0.0;
+    public override Vec3 NormalAt(Vec3 p) => Vec3.Zero;
+}
+
 public sealed record FacetedPrimitive : Primitive
 {
     public required int Triangles { get; init; }

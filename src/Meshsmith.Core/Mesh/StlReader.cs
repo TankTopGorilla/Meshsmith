@@ -20,7 +20,11 @@ public static class StlReader
 
     /// <summary>The same read, with the token honoured between chunks and the byte fraction
     /// reported as it advances.</summary>
-    public static TriangleSoup Read(string path, IProgress<double>? progress, CancellationToken token)
+    public static TriangleSoup Read(string path, IProgress<double>? progress, CancellationToken token) =>
+        ReadWithDiagnostics(path, progress, token).Soup;
+
+    internal static (TriangleSoup Soup, int SkippedNonFinite) ReadWithDiagnostics(
+        string path, IProgress<double>? progress, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
 
@@ -45,43 +49,62 @@ public static class StlReader
                  && head.Contains("facet", StringComparison.OrdinalIgnoreCase));
     }
 
-    private static TriangleSoup ReadBinary(byte[] b, IProgress<double>? progress, CancellationToken token)
+    private static (TriangleSoup Soup, int SkippedNonFinite) ReadBinary(
+        byte[] b, IProgress<double>? progress, CancellationToken token)
     {
         if (b.Length < 84) throw new StlFormatException("binary STL shorter than header");
         uint n = BitConverter.ToUInt32(b, 80);
         if (84L + 50L * n != b.Length)
             throw new StlFormatException($"declared {n} triangles, file length {b.Length} does not match");
 
-        var pts = new Vec3[(int)n * 3];
+        var pts = new List<Vec3>((int)n * 3);
+        int skippedNonFinite = 0;
         for (int t = 0; t < (int)n; t++)
         {
             if ((t & (Stride - 1)) == 0) token.ThrowIfCancellationRequested();
 
             int o = 84 + t * 50 + 12;   // skip the facet normal
-            for (int k = 0; k < 3; k++)
+            var v0 = ReadBinaryVertex(b, o + 0);
+            var v1 = ReadBinaryVertex(b, o + 12);
+            var v2 = ReadBinaryVertex(b, o + 24);
+
+            if (v0.IsFinite && v1.IsFinite && v2.IsFinite)
             {
-                float x = BitConverter.ToSingle(b, o + k * 12 + 0);
-                float y = BitConverter.ToSingle(b, o + k * 12 + 4);
-                float z = BitConverter.ToSingle(b, o + k * 12 + 8);
-                pts[t * 3 + k] = new Vec3(x, y, z);
+                pts.Add(v0);
+                pts.Add(v1);
+                pts.Add(v2);
+            }
+            else
+            {
+                skippedNonFinite++;
             }
 
             if ((t & (Stride - 1)) == Stride - 1)
                 progress?.Report((84.0 + 50.0 * (t + 1)) / b.Length);
         }
 
+        if (n > 0 && pts.Count == 0)
+            throw new StlFormatException(
+                $"binary STL contains no valid finite triangles ({skippedNonFinite} skipped)");
+
         progress?.Report(1.0);
-        return new TriangleSoup { Points = pts };
+        return (new TriangleSoup { Points = pts.ToArray() }, skippedNonFinite);
     }
 
-    private static TriangleSoup ReadAscii(string path, IProgress<double>? progress, CancellationToken token)
+    private static Vec3 ReadBinaryVertex(byte[] b, int offset) =>
+        new(BitConverter.ToSingle(b, offset),
+            BitConverter.ToSingle(b, offset + 4),
+            BitConverter.ToSingle(b, offset + 8));
+
+    private static (TriangleSoup Soup, int SkippedNonFinite) ReadAscii(
+        string path, IProgress<double>? progress, CancellationToken token)
     {
         var text = File.ReadAllText(path);
         var nums = new List<double>(text.Length / 8);
 
         // One uninterruptible pass over the whole file: a token cannot enter a Split.
         foreach (var tok in text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
-            if (double.TryParse(tok, NumberStyles.Float, CultureInfo.InvariantCulture, out var d))
+            if (TryParseAsciiNumber(tok, out var d))
                 nums.Add(d);
 
         // each facet is: normal 3 + 3 vertices * 3 = 12 numbers
@@ -89,21 +112,60 @@ public static class StlReader
             throw new StlFormatException($"ASCII STL: {nums.Count} numbers is not a multiple of 12");
 
         int n = nums.Count / 12;
-        var pts = new Vec3[n * 3];
+        var pts = new List<Vec3>(n * 3);
+        int skippedNonFinite = 0;
         for (int t = 0; t < n; t++)
         {
             if ((t & (Stride - 1)) == 0) token.ThrowIfCancellationRequested();
 
-            for (int k = 0; k < 3; k++)
+            int baseOff = t * 12 + 3;
+            var v0 = new Vec3(nums[baseOff + 0], nums[baseOff + 1], nums[baseOff + 2]);
+            var v1 = new Vec3(nums[baseOff + 3], nums[baseOff + 4], nums[baseOff + 5]);
+            var v2 = new Vec3(nums[baseOff + 6], nums[baseOff + 7], nums[baseOff + 8]);
+
+            if (v0.IsFinite && v1.IsFinite && v2.IsFinite)
             {
-                int o = t * 12 + 3 + k * 3;
-                pts[t * 3 + k] = new Vec3(nums[o], nums[o + 1], nums[o + 2]);
+                pts.Add(v0);
+                pts.Add(v1);
+                pts.Add(v2);
+            }
+            else
+            {
+                skippedNonFinite++;
             }
 
             if ((t & (Stride - 1)) == Stride - 1) progress?.Report((double)(t + 1) / n);
         }
 
+        if (pts.Count == 0)
+            throw new StlFormatException(
+                $"ASCII STL contains no valid finite triangles ({skippedNonFinite} skipped)");
+
         progress?.Report(1.0);
-        return new TriangleSoup { Points = pts };
+        return (new TriangleSoup { Points = pts.ToArray() }, skippedNonFinite);
+    }
+
+    private static bool TryParseAsciiNumber(string tok, out double value)
+    {
+        if (double.TryParse(tok, NumberStyles.Float, CultureInfo.InvariantCulture, out value))
+            return true;
+        if (tok.Equals("inf", StringComparison.OrdinalIgnoreCase) ||
+            tok.Equals("+inf", StringComparison.OrdinalIgnoreCase))
+        {
+            value = double.PositiveInfinity;
+            return true;
+        }
+        if (tok.Equals("-inf", StringComparison.OrdinalIgnoreCase))
+        {
+            value = double.NegativeInfinity;
+            return true;
+        }
+        if (tok.Equals("-nan", StringComparison.OrdinalIgnoreCase) ||
+            tok.Equals("+nan", StringComparison.OrdinalIgnoreCase))
+        {
+            value = double.NaN;
+            return true;
+        }
+        return false;
     }
 }

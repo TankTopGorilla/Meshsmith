@@ -23,6 +23,7 @@ public sealed class SettingsStore
 
     private readonly string _path;
     private readonly Action<string>? _log;
+    private readonly object _saveGate = new();
 
     /// <summary>A file written by a newer build carries settings this one does not understand;
     /// rewriting it would discard them, so the session reads defaults and stays read-only.</summary>
@@ -88,27 +89,30 @@ public sealed class SettingsStore
     /// inside one session.</summary>
     public bool Save(AppSettings settings)
     {
-        if (_readOnly)
+        lock (_saveGate)
         {
-            Say("settings: not saving over a file from a newer version");
-            return false;
-        }
+            if (_readOnly)
+            {
+                Say("settings: not saving over a file from a newer version");
+                return false;
+            }
 
-        var temporary = _path + ".tmp";
-        try
-        {
-            var folder = Path.GetDirectoryName(_path);
-            if (!string.IsNullOrEmpty(folder)) Directory.CreateDirectory(folder);
+            var temporary = $"{_path}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                var folder = Path.GetDirectoryName(_path);
+                if (!string.IsNullOrEmpty(folder)) Directory.CreateDirectory(folder);
 
-            File.WriteAllText(temporary, JsonSerializer.Serialize(settings, Json));
-            File.Move(temporary, _path, overwrite: true);
-            return true;
-        }
-        catch (Exception ex) when (IsFileProblem(ex))
-        {
-            Say($"settings: could not be saved: {ex.GetType().Name}: {FirstLine(ex.Message)}");
-            TryDelete(temporary);
-            return false;
+                File.WriteAllText(temporary, JsonSerializer.Serialize(settings, Json));
+                File.Move(temporary, _path, overwrite: true);
+                return true;
+            }
+            catch (Exception ex) when (IsFileProblem(ex))
+            {
+                Say($"settings: could not be saved: {ex.GetType().Name}: {FirstLine(ex.Message)}");
+                TryDelete(temporary);
+                return false;
+            }
         }
     }
 

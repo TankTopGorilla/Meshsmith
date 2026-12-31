@@ -762,4 +762,240 @@ public static class JacobiPcgFairSolver
         bool ok = double.IsFinite(maxRel) && maxRel <= Math.Max(relativeTolerance * 100.0, 1e-6);
         return new SolveResult(ok, iter, maxRel);
     }
+
+    /// <summary>
+    /// Executes independent pure-C# per-patch math work items in parallel when beneficial while
+    /// keeping deterministic index isolation (callers write only to their own per-index output slot).
+    /// NEVER call OCCT native APIs inside <paramref name="body"/>.
+    /// </summary>
+    public static void ExecuteParallelDeterministic(
+        int count,
+        Action<int> body,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+        if (count <= 0) return;
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (count < 4 || Environment.ProcessorCount <= 1)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                body(i);
+            }
+            return;
+        }
+
+        var parallelOptions = new ParallelOptions
+        {
+            CancellationToken = cancellationToken,
+            MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, count)
+        };
+        Parallel.For(0, count, parallelOptions, body);
+    }
+
+    /// <summary>
+    /// Pure-C# Boehm single-knot insertion (multiplicity 1) for a clamped degree-3 B-spline surface
+    /// along the U parameter direction. Returns the exact geometrically identical enriched control net
+    /// and flat knot vector, or the original arrays untouched if <paramref name="uBar"/> already exists
+    /// within <paramref name="duplicateTol"/> (strictly preserving <c>mult == 1</c> internal knots).
+    /// </summary>
+    public static bool TryInsertUniqueUKnot(
+        Vec3[,] poles,
+        double[] flatU,
+        double uBar,
+        out Vec3[,] newPoles,
+        out double[] newFlatU,
+        double duplicateTol = 1e-6)
+    {
+        int nu = poles.GetLength(0);
+        int nv = poles.GetLength(1);
+        newPoles = poles;
+        newFlatU = flatU;
+
+        if (nu < 4 || flatU.Length != nu + 4 || !double.IsFinite(uBar))
+            return false;
+
+        double uMin = flatU[3];
+        double uMax = flatU[nu];
+        if (uBar <= uMin + duplicateTol || uBar >= uMax - duplicateTol)
+            return false;
+
+        for (int i = 3; i <= nu; i++)
+        {
+            if (Math.Abs(flatU[i] - uBar) <= duplicateTol)
+                return false;
+        }
+
+        int k = SubdToNurbsBuilder.FindSpan(nu, 3, uBar, flatU);
+        newFlatU = new double[flatU.Length + 1];
+        Array.Copy(flatU, 0, newFlatU, 0, k + 1);
+        newFlatU[k + 1] = uBar;
+        Array.Copy(flatU, k + 1, newFlatU, k + 2, flatU.Length - (k + 1));
+
+        newPoles = new Vec3[nu + 1, nv];
+
+        Span<double> alphas = stackalloc double[3];
+        for (int idx = 0; idx < 3; idx++)
+        {
+            int i = k - 2 + idx;
+            double denom = flatU[i + 3] - flatU[i];
+            alphas[idx] = denom > 1e-15 ? (uBar - flatU[i]) / denom : 0.0;
+        }
+
+        for (int c = 0; c < nv; c++)
+        {
+            for (int i = 0; i <= k - 3; i++)
+                newPoles[i, c] = poles[i, c];
+
+            for (int idx = 0; idx < 3; idx++)
+            {
+                int i = k - 2 + idx;
+                double a = alphas[idx];
+                newPoles[i, c] = poles[i - 1, c] * (1.0 - a) + poles[i, c] * a;
+            }
+
+            for (int i = k + 1; i <= nu; i++)
+                newPoles[i, c] = poles[i - 1, c];
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Pure-C# Boehm single-knot insertion (multiplicity 1) for a clamped degree-3 B-spline surface
+    /// along the V parameter direction. Strictly preserves <c>mult == 1</c> internal knots.
+    /// </summary>
+    public static bool TryInsertUniqueVKnot(
+        Vec3[,] poles,
+        double[] flatV,
+        double vBar,
+        out Vec3[,] newPoles,
+        out double[] newFlatV,
+        double duplicateTol = 1e-6)
+    {
+        int nu = poles.GetLength(0);
+        int nv = poles.GetLength(1);
+        newPoles = poles;
+        newFlatV = flatV;
+
+        if (nv < 4 || flatV.Length != nv + 4 || !double.IsFinite(vBar))
+            return false;
+
+        double vMin = flatV[3];
+        double vMax = flatV[nv];
+        if (vBar <= vMin + duplicateTol || vBar >= vMax - duplicateTol)
+            return false;
+
+        for (int j = 3; j <= nv; j++)
+        {
+            if (Math.Abs(flatV[j] - vBar) <= duplicateTol)
+                return false;
+        }
+
+        int k = SubdToNurbsBuilder.FindSpan(nv, 3, vBar, flatV);
+        newFlatV = new double[flatV.Length + 1];
+        Array.Copy(flatV, 0, newFlatV, 0, k + 1);
+        newFlatV[k + 1] = vBar;
+        Array.Copy(flatV, k + 1, newFlatV, k + 2, flatV.Length - (k + 1));
+
+        newPoles = new Vec3[nu, nv + 1];
+
+        Span<double> alphas = stackalloc double[3];
+        for (int idx = 0; idx < 3; idx++)
+        {
+            int j = k - 2 + idx;
+            double denom = flatV[j + 3] - flatV[j];
+            alphas[idx] = denom > 1e-15 ? (vBar - flatV[j]) / denom : 0.0;
+        }
+
+        for (int r = 0; r < nu; r++)
+        {
+            for (int j = 0; j <= k - 3; j++)
+                newPoles[r, j] = poles[r, j];
+
+            for (int idx = 0; idx < 3; idx++)
+            {
+                int j = k - 2 + idx;
+                double a = alphas[idx];
+                newPoles[r, j] = poles[r, j - 1] * (1.0 - a) + poles[r, j] * a;
+            }
+
+            for (int j = k + 1; j <= nv; j++)
+                newPoles[r, j] = poles[r, j - 1];
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Extracts the distinct strictly increasing internal knot values (excluding clamped endpoints)
+    /// from a degree-3 flat knot vector.
+    /// </summary>
+    public static double[] ExtractUniqueKnotValues(double[] flatKnots, double tol = 1e-9)
+    {
+        if (flatKnots.Length < 8) return [];
+        var unique = new List<double>(flatKnots.Length - 6);
+        for (int i = 3; i <= flatKnots.Length - 4; i++)
+        {
+            double val = flatKnots[i];
+            if (unique.Count == 0 || val - unique[^1] > tol)
+                unique.Add(val);
+        }
+        return unique.ToArray();
+    }
+
+    /// <summary>
+    /// Bisects every existing knot span in U and/or V via exact pure-C# degree-3 Boehm knot insertion,
+    /// keeping every internal knot strictly simple (<c>mult == 1</c>).
+    /// </summary>
+    public static (Vec3[,] Poles, double[] FlatU, double[] FlatV, double[] InsertedU, double[] InsertedV)
+        InsertSpanMidpoints(
+            Vec3[,] poles,
+            double[] flatU,
+            double[] flatV,
+            bool refineU,
+            bool refineV,
+            double duplicateTol = 1e-6)
+    {
+        var curPoles = poles;
+        var curU = flatU;
+        var curV = flatV;
+        var insU = new List<double>();
+        var insV = new List<double>();
+
+        if (refineU)
+        {
+            var uniqueU = ExtractUniqueKnotValues(curU);
+            for (int i = 0; i < uniqueU.Length - 1; i++)
+            {
+                double mid = 0.5 * (uniqueU[i] + uniqueU[i + 1]);
+                if (TryInsertUniqueUKnot(curPoles, curU, mid, out var nextPoles, out var nextU, duplicateTol))
+                {
+                    curPoles = nextPoles;
+                    curU = nextU;
+                    insU.Add(mid);
+                }
+            }
+        }
+
+        if (refineV)
+        {
+            var uniqueV = ExtractUniqueKnotValues(curV);
+            for (int j = 0; j < uniqueV.Length - 1; j++)
+            {
+                double mid = 0.5 * (uniqueV[j] + uniqueV[j + 1]);
+                if (TryInsertUniqueVKnot(curPoles, curV, mid, out var nextPoles, out var nextV, duplicateTol))
+                {
+                    curPoles = nextPoles;
+                    curV = nextV;
+                    insV.Add(mid);
+                }
+            }
+        }
+
+        return (curPoles, curU, curV, insU.ToArray(), insV.ToArray());
+    }
 }

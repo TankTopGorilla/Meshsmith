@@ -53,18 +53,26 @@ public static class FreeformBrepAssembler
         string? secondaryIgesPath = null,
         CancellationToken cancellationToken = default,
         bool verifyArtifacts = true,
-        int verifyFaceLimit = 4000)
+        int verifyFaceLimit = 4000,
+        StepSchema stepSchema = StepSchema.Ap242)
     {
         if (faces.Count == 0)
             throw new InvalidOperationException("No valid NURBS faces were constructed.");
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        // 1. Tight sewing (1e-3 mm first; relax to 1e-2 mm only if a closed solid still has open edges)
-        var (sewer, sewed, freeEdges) = SewFaces(faces, 1e-3, cancellationToken);
+        // 1. Tight sewing (1e-3 mm first on >= 50 mm parts; scaled proportionally on smaller parts)
+        double refDiag = referenceMesh.Diagonal;
+        double sewTolTight = double.IsFinite(refDiag) && refDiag > 0.0 && refDiag < 50.0
+            ? Math.Clamp(refDiag * 2e-5, 1e-6, 1e-3)
+            : 1e-3;
+        double sewTolRelax = double.IsFinite(refDiag) && refDiag > 0.0 && refDiag < 50.0
+            ? Math.Clamp(refDiag * 2e-4, 1e-5, 1e-2)
+            : 1e-2;
+        var (sewer, sewed, freeEdges) = SewFaces(faces, sewTolTight, cancellationToken);
         if (expectSolid && freeEdges > 0)
         {
-            var (sewer2, sewed2, free2) = SewFaces(faces, 1e-2, cancellationToken);
+            var (sewer2, sewed2, free2) = SewFaces(faces, sewTolRelax, cancellationToken);
             if (free2 < freeEdges)
             {
                 sewer = sewer2;
@@ -172,7 +180,7 @@ public static class FreeformBrepAssembler
         if (isIges)
             IgesExporter.Write(finalShape, outputPath);
         else
-            StepExporter.Write(finalShape, outputPath);
+            StepExporter.Write(finalShape, outputPath, stepSchema);
 
         if (!string.IsNullOrWhiteSpace(secondaryIgesPath))
             IgesExporter.Write(finalShape, secondaryIgesPath);
@@ -384,7 +392,10 @@ public static class FreeformBrepAssembler
             return new FreeformDeviationReport(0, 0, 0, 0, 0, 0);
 
         double diag = referenceMesh.Diagonal;
-        double deflection = Math.Clamp(diag * 0.00025, 0.05, 0.4);
+        double minDeflection = double.IsFinite(diag) && diag > 0.0 && diag < 50.0
+            ? Math.Max(1e-5, diag * 0.00025)
+            : 0.05;
+        double deflection = Math.Clamp(diag * 0.00025, minDeflection, 0.4);
         var meshed = OcctCompat.MeshShapeCopy(shape, deflection, isRelative: false, angularDeflection: 0.25,
                                               cancellationToken: cancellationToken);
 

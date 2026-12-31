@@ -1,27 +1,9 @@
+using Meshsmith.Core.Export;
 using Meshsmith.Core.Freeform;
+using Meshsmith.Core.Import;
 using Meshsmith.Core.Pipeline;
 
 namespace Meshsmith.App.Services;
-
-public enum InputUnitMode
-{
-    /// <summary>Follow the format's specification (glTF metres ×1000, STL/OBJ/PLY/FBX millimetres ×1).</summary>
-    Auto,
-    /// <summary>Treat file coordinates as millimetres (×1).</summary>
-    Millimetres,
-    /// <summary>Treat file coordinates as metres (×1000).</summary>
-    Metres
-}
-
-public static class InputUnitModeExtensions
-{
-    public static bool? ToTreatAsMillimetres(this InputUnitMode units) => units switch
-    {
-        InputUnitMode.Millimetres => true,
-        InputUnitMode.Metres => false,
-        _ => null
-    };
-}
 
 /// <summary>What the app remembers between sessions, as one small JSON file.
 ///
@@ -38,7 +20,13 @@ public sealed record AppSettings
     public bool VerifyArtifacts { get; init; } = true;
     public bool WriteIges { get; init; } = true;
     public InputUnitMode InputUnits { get; init; } = InputUnitMode.Auto;
+    public StepSchema StepSchema { get; init; } = StepSchema.Ap242;
+    public AlignmentMode AlignmentMode { get; init; } = AlignmentMode.None;
+    public bool PreserveMountingHoles { get; init; } = true;
+    public double CreaseAngleDeg { get; init; } = 35.0;
+    public bool AdaptiveRefinement { get; init; } = true;
     public ConversionMode Mode { get; init; } = ConversionMode.Prismatic;
+    public bool? ScanAwarePrismatic { get; init; }
     public FreeformDetailPreset FreeformDetail { get; init; } = FreeformDetailPreset.Medium;
     public string? DefaultOutputFolder { get; init; }
     public List<string> Recent { get; init; } = new();

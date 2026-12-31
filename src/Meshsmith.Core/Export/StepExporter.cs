@@ -1,5 +1,6 @@
 using OCC.Core.BRep;
 using OCC.Core.IFSelect;
+using OCC.Core.Interface;
 using OCC.Core.STEPControl;
 using OCC.Core.TopoDS;
 
@@ -7,14 +8,15 @@ namespace Meshsmith.Core.Export;
 
 public static class StepExporter
 {
-    public static void Write(TopoDS_Shape shape, string path)
+    public static void Write(TopoDS_Shape shape, string path, StepSchema schema = StepSchema.Ap242)
     {
-        var writer = new STEPControl_Writer();
-        var transfer = writer.Transfer(shape, STEPControl_StepModelType.STEPControl_AsIs);
-        if (transfer != IFSelect_ReturnStatus.IFSelect_RetDone)
-            throw new InvalidOperationException($"STEP transfer failed: {transfer}");
-        if (writer.Write(path) != IFSelect_ReturnStatus.IFSelect_RetDone)
-            throw new InvalidOperationException("STEP write failed");
+        ArgumentNullException.ThrowIfNull(shape);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+        WriteShapeLocked(shape, path, schema);
         StepTextMender.MendFile(path);
     }
 
@@ -33,23 +35,52 @@ public static class StepExporter
     /// so the file would claim two surface models for one body. Grouping is BRep_Builder.MakeShell,
     /// which stitches nothing and needs no tolerance: the caller's faces are written as they are.</para>
     /// </summary>
-    public static void WriteSurfaceModel(IEnumerable<TopoDS_Face> faces, string path)
+    public static void WriteSurfaceModel(IEnumerable<TopoDS_Face> faces, string path, StepSchema schema = StepSchema.Ap242)
     {
-        var shell = new TopoDS_Shell();
-        var builder = new BRep_Builder();
-        builder.MakeShell(shell);
-        foreach (var face in faces) builder.Add(shell, face);
+        ArgumentNullException.ThrowIfNull(faces);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        var compound = new TopoDS_Compound();
-        builder.MakeCompound(compound);
-        builder.Add(compound, shell);
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
-        var writer = new STEPControl_Writer();
-        var transfer = writer.Transfer(compound, STEPControl_StepModelType.STEPControl_AsIs);
-        if (transfer != IFSelect_ReturnStatus.IFSelect_RetDone)
-            throw new InvalidOperationException($"STEP transfer failed: {transfer}");
-        if (writer.Write(path) != IFSelect_ReturnStatus.IFSelect_RetDone)
-            throw new InvalidOperationException("STEP write failed");
+        lock (NativeLoader.OcctGate)
+        {
+            var shell = new TopoDS_Shell();
+            var builder = new BRep_Builder();
+            builder.MakeShell(shell);
+            foreach (var face in faces) builder.Add(shell, face);
+
+            var compound = new TopoDS_Compound();
+            builder.MakeCompound(compound);
+            builder.Add(compound, shell);
+
+            WriteShapeLocked(compound, path, schema);
+            GC.KeepAlive(shell);
+            GC.KeepAlive(builder);
+        }
         StepTextMender.MendFile(path);
+    }
+
+    private static void WriteShapeLocked(TopoDS_Shape shape, string path, StepSchema schema)
+    {
+        NativeLoader.Configure();
+        string occtSchema = schema.ToOcctSchemaString();
+
+        lock (NativeLoader.OcctGate)
+        {
+            STEPControl_Controller.Init();
+            if (!Interface_Static.SetCVal("write.step.schema", occtSchema))
+                throw new InvalidOperationException($"Failed to set OCCT write.step.schema to '{occtSchema}'.");
+
+            var writer = new STEPControl_Writer();
+            var transfer = writer.Transfer(shape, STEPControl_StepModelType.STEPControl_AsIs);
+            if (transfer != IFSelect_ReturnStatus.IFSelect_RetDone)
+                throw new InvalidOperationException($"STEP transfer failed ({occtSchema}): {transfer}");
+            if (writer.Write(path) != IFSelect_ReturnStatus.IFSelect_RetDone)
+                throw new InvalidOperationException($"STEP write failed ({occtSchema}).");
+
+            GC.KeepAlive(writer);
+            GC.KeepAlive(shape);
+        }
     }
 }

@@ -8,6 +8,10 @@ namespace Meshsmith.Core;
 /// </summary>
 public static class NativeLoader
 {
+    /// <summary>Process-wide re-entrant lock serializing non-thread-safe Open CASCADE static state
+    /// and kernel operations (STEP schema static variables, readers/writers, B-Rep sections).</summary>
+    internal static readonly object OcctGate = new();
+
     private static int _initialised;
 
     /// <summary>

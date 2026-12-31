@@ -17,73 +17,124 @@ public static class MeshWelder
 
     public static MeshData Weld(TriangleSoup soup, double tolerance)
     {
-        if (tolerance <= 0) throw new ArgumentOutOfRangeException(nameof(tolerance));
+        if (!double.IsFinite(tolerance) || tolerance <= 0)
+            throw new ArgumentOutOfRangeException(nameof(tolerance));
         double inv = 1.0 / tolerance;
-        var map = new Dictionary<(long, long, long), int>(soup.Points.Length);
-        var verts = new List<Vec3>(soup.Points.Length);
-        var idx = new int[soup.Points.Length];
+        if (!double.IsFinite(inv))
+            throw new ArgumentOutOfRangeException(nameof(tolerance));
 
-        for (int i = 0; i < soup.Points.Length; i++)
+        int triPoints = (soup.Points.Length / 3) * 3;
+        var map = new Dictionary<(long, long, long), int>(triPoints);
+        var verts = new List<Vec3>(triPoints);
+        var keep = new List<int>(triPoints);
+
+        for (int t = 0; t < triPoints; t += 3)
         {
-            var p = Canonicalize(soup.Points[i]);
-            var key = (Quantize(p.X, inv), Quantize(p.Y, inv), Quantize(p.Z, inv));
-            if (!map.TryGetValue(key, out int vi))
-            {
-                vi = verts.Count;
-                verts.Add(p);
-                map[key] = vi;
-            }
-            idx[i] = vi;
+            var p0 = soup.Points[t];
+            var p1 = soup.Points[t + 1];
+            var p2 = soup.Points[t + 2];
+            if (!p0.IsFinite || !p1.IsFinite || !p2.IsFinite) continue;
+
+            p0 = Canonicalize(p0);
+            p1 = Canonicalize(p1);
+            p2 = Canonicalize(p2);
+
+            if (!TryQuantize(p0, inv, out var k0) ||
+                !TryQuantize(p1, inv, out var k1) ||
+                !TryQuantize(p2, inv, out var k2))
+                continue;
+
+            if (k0 == k1 || k1 == k2 || k0 == k2) continue;
+
+            int a = GetOrAddVertex(map, verts, k0, p0);
+            int b = GetOrAddVertex(map, verts, k1, p1);
+            int c = GetOrAddVertex(map, verts, k2, p2);
+            keep.Add(a);
+            keep.Add(b);
+            keep.Add(c);
         }
 
-        return BuildWeldedMesh(verts, idx);
+        return new MeshData { Vertices = verts.ToArray(), Indices = keep.ToArray() };
     }
 
     /// <summary>
     /// Exact bit-pattern vertex welding with IEEE-754 <c>-0.0</c> canonicalized to <c>+0.0</c>
-    /// prior to hashing, dropping triangles that collapse to degenerate indices.
+    /// prior to hashing, dropping triangles with non-finite coordinates or degenerate indices.
     /// </summary>
     public static MeshData WeldExact(TriangleSoup soup)
     {
-        var map = new Dictionary<(long, long, long), int>(soup.Points.Length);
-        var verts = new List<Vec3>(soup.Points.Length);
-        var idx = new int[soup.Points.Length];
+        int triPoints = (soup.Points.Length / 3) * 3;
+        var map = new Dictionary<(long, long, long), int>(triPoints);
+        var verts = new List<Vec3>(triPoints);
+        var keep = new List<int>(triPoints);
 
-        for (int i = 0; i < soup.Points.Length; i++)
+        for (int t = 0; t < triPoints; t += 3)
         {
-            var p = Canonicalize(soup.Points[i]);
-            var key = (BitConverter.DoubleToInt64Bits(p.X),
-                       BitConverter.DoubleToInt64Bits(p.Y),
-                       BitConverter.DoubleToInt64Bits(p.Z));
-            if (!map.TryGetValue(key, out int vi))
-            {
-                vi = verts.Count;
-                verts.Add(p);
-                map[key] = vi;
-            }
-            idx[i] = vi;
+            var p0 = soup.Points[t];
+            var p1 = soup.Points[t + 1];
+            var p2 = soup.Points[t + 2];
+            if (!p0.IsFinite || !p1.IsFinite || !p2.IsFinite) continue;
+
+            p0 = Canonicalize(p0);
+            p1 = Canonicalize(p1);
+            p2 = Canonicalize(p2);
+
+            var k0 = ExactKey(p0);
+            var k1 = ExactKey(p1);
+            var k2 = ExactKey(p2);
+            if (k0 == k1 || k1 == k2 || k0 == k2) continue;
+
+            int a = GetOrAddVertex(map, verts, k0, p0);
+            int b = GetOrAddVertex(map, verts, k1, p1);
+            int c = GetOrAddVertex(map, verts, k2, p2);
+            keep.Add(a);
+            keep.Add(b);
+            keep.Add(c);
         }
 
-        return BuildWeldedMesh(verts, idx);
+        return new MeshData { Vertices = verts.ToArray(), Indices = keep.ToArray() };
     }
 
-    private static long Quantize(double value, double invTolerance)
+    private static int GetOrAddVertex(
+        Dictionary<(long, long, long), int> map, List<Vec3> verts, (long, long, long) key, Vec3 p)
+    {
+        if (!map.TryGetValue(key, out int vi))
+        {
+            vi = verts.Count;
+            verts.Add(p);
+            map[key] = vi;
+        }
+        return vi;
+    }
+
+    private static (long, long, long) ExactKey(Vec3 p) => (
+        BitConverter.DoubleToInt64Bits(p.X),
+        BitConverter.DoubleToInt64Bits(p.Y),
+        BitConverter.DoubleToInt64Bits(p.Z));
+
+    private static bool TryQuantize(Vec3 p, double invTolerance, out (long, long, long) key)
+    {
+        if (TryQuantizeScalar(p.X, invTolerance, out long qx) &&
+            TryQuantizeScalar(p.Y, invTolerance, out long qy) &&
+            TryQuantizeScalar(p.Z, invTolerance, out long qz))
+        {
+            key = (qx, qy, qz);
+            return true;
+        }
+        key = default;
+        return false;
+    }
+
+    private static bool TryQuantizeScalar(double value, double invTolerance, out long quantized)
     {
         double scaled = CanonicalizeZero(value * invTolerance);
-        double rounded = CanonicalizeZero(Math.Round(scaled));
-        return (long)rounded;
-    }
-
-    private static MeshData BuildWeldedMesh(List<Vec3> verts, int[] idx)
-    {
-        // Drop triangles that collapsed to a line/point during welding.
-        var keep = new List<int>(idx.Length);
-        for (int t = 0; t < idx.Length; t += 3)
+        if (!double.IsFinite(scaled) || scaled < -4.5e18 || scaled > 4.5e18)
         {
-            int a = idx[t], b = idx[t + 1], c = idx[t + 2];
-            if (a == b || b == c || a == c) continue;
-            keep.Add(a); keep.Add(b); keep.Add(c);
+            quantized = 0;
+            return false;
         }
-        return new MeshData { Vertices = verts.ToArray(), Indices = keep.ToArray() };
+        double rounded = CanonicalizeZero(Math.Round(scaled));
+        quantized = (long)rounded;
+        return true;
     }
 }

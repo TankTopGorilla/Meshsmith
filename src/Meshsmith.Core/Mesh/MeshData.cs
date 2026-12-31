@@ -40,10 +40,13 @@ public sealed class MeshData
 
         double minX = double.MaxValue, minY = double.MaxValue, minZ = double.MaxValue;
         double maxX = double.MinValue, maxY = double.MinValue, maxZ = double.MinValue;
+        bool anyFinite = false;
         var verts = Vertices;
         for (int i = 0; i < verts.Length; i++)
         {
             var v = verts[i];
+            if (!v.IsFinite) continue;
+            anyFinite = true;
             if (v.X < minX) minX = v.X;
             if (v.Y < minY) minY = v.Y;
             if (v.Z < minZ) minZ = v.Z;
@@ -51,7 +54,9 @@ public sealed class MeshData
             if (v.Y > maxY) maxY = v.Y;
             if (v.Z > maxZ) maxZ = v.Z;
         }
-        var bounds = (new Vec3(minX, minY, minZ), new Vec3(maxX, maxY, maxZ));
+        var bounds = anyFinite
+            ? (new Vec3(minX, minY, minZ), new Vec3(maxX, maxY, maxZ))
+            : (Vec3.Zero, Vec3.Zero);
         _cachedBounds = bounds;
         return bounds;
     }
@@ -61,7 +66,8 @@ public sealed class MeshData
     private double ComputeDiagonal()
     {
         var (mn, mx) = Bounds();
-        return (mx - mn).Length;
+        double d = (mx - mn).Length;
+        return double.IsFinite(d) ? d : 0.0;
     }
 
     public double SignedVolume()

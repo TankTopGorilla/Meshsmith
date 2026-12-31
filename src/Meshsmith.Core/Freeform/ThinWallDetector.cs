@@ -42,7 +42,7 @@ public static class ThinWallDetector
 
         double absVol = Math.Abs(mesh.SignedVolume());
         double diag = mesh.Diagonal;
-        if (diag <= 1e-6 || absVol <= 0) return null;
+        if (diag <= 1e-9 || absVol <= 0) return null;
 
         // For a thin plate of area A_one_side and thickness h, total surface area ~ 2*A_one_side and
         // volume ~ A_one_side * h, so h ~ 2 * Vol / TotalArea.
@@ -122,7 +122,8 @@ public static class ThinWallDetector
             normalDots.Add(Vec3.Dot(nA, hit.Normal));
             var sep = cA - hit.Point;
             double sepLen = sep.Length;
-            if (sepLen > 1e-9)
+            double sepEps = Math.Min(1e-9, Math.Max(1e-15, diag * 1e-9));
+            if (sepLen > sepEps)
                 outwardDots.Add(Vec3.Dot(sep / sepLen, nA));
         }
 

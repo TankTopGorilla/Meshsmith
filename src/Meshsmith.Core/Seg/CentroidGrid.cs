@@ -36,13 +36,22 @@ public sealed class CentroidGrid
 
         var size = hi - lo;
         double longest = Math.Max(size.X, Math.Max(size.Y, size.Z));
-        _cell = Math.Max(longest / divisions, 1e-9);
+        _cell = double.IsFinite(longest) ? Math.Max(longest / divisions, 1e-9) : 1.0;
 
         // +1 because a centroid exactly on the far face must still land inside a cell, and the
         // clamp in CellOf would otherwise pile the whole far slab into the last cell.
-        _nx = Math.Max(1, (int)Math.Ceiling(size.X / _cell) + 1);
-        _ny = Math.Max(1, (int)Math.Ceiling(size.Y / _cell) + 1);
-        _nz = Math.Max(1, (int)Math.Ceiling(size.Z / _cell) + 1);
+        static int SafeDim(double span, double cell, int maxDim)
+        {
+            if (!double.IsFinite(span) || span <= 0.0) return 1;
+            double ratio = span / cell;
+            if (!double.IsFinite(ratio)) return maxDim;
+            return Math.Clamp((int)Math.Ceiling(ratio) + 1, 1, maxDim);
+        }
+
+        int maxDim = Math.Max(divisions + 2, 2);
+        _nx = SafeDim(size.X, _cell, maxDim);
+        _ny = SafeDim(size.Y, _cell, maxDim);
+        _nz = SafeDim(size.Z, _cell, maxDim);
 
         _cells = new List<int>?[_nx * _ny * _nz];
         _cellCentre = new Vec3[_cells.Length];
@@ -55,7 +64,9 @@ public sealed class CentroidGrid
         var occupied = new List<int>();
         for (int t = 0; t < mesh.TriangleCount; t++)
         {
-            int id = CellOf(mesh.Centroid(t));
+            var c = mesh.Centroid(t);
+            if (!c.IsFinite) continue;
+            int id = CellOf(c);
             if (_cells[id] is null)
             {
                 _cells[id] = new List<int>();
@@ -83,10 +94,19 @@ public sealed class CentroidGrid
     /// past the array.</summary>
     public int CellOf(Vec3 p)
     {
+        if (!p.IsFinite) return 0;
         var d = p - _min;
-        int x = Math.Clamp((int)(d.X / _cell), 0, _nx - 1);
-        int y = Math.Clamp((int)(d.Y / _cell), 0, _ny - 1);
-        int z = Math.Clamp((int)(d.Z / _cell), 0, _nz - 1);
+        static int ClampCoord(double delta, double cell, int maxExclusive)
+        {
+            double scaled = delta / cell;
+            if (!double.IsFinite(scaled)) return scaled > 0 ? maxExclusive - 1 : 0;
+            if (scaled <= 0.0) return 0;
+            if (scaled >= maxExclusive - 1) return maxExclusive - 1;
+            return (int)scaled;
+        }
+        int x = ClampCoord(d.X, _cell, _nx);
+        int y = ClampCoord(d.Y, _cell, _ny);
+        int z = ClampCoord(d.Z, _cell, _nz);
         return Index(x, y, z);
     }
 
@@ -127,12 +147,15 @@ public sealed class CentroidGrid
 
         var min = new Vec3(double.MaxValue, double.MaxValue, double.MaxValue);
         var max = new Vec3(double.MinValue, double.MinValue, double.MinValue);
+        bool anyFinite = false;
         for (int t = 0; t < mesh.TriangleCount; t++)
         {
             var c = mesh.Centroid(t);
+            if (!c.IsFinite) continue;
+            anyFinite = true;
             min = new Vec3(Math.Min(min.X, c.X), Math.Min(min.Y, c.Y), Math.Min(min.Z, c.Z));
             max = new Vec3(Math.Max(max.X, c.X), Math.Max(max.Y, c.Y), Math.Max(max.Z, c.Z));
         }
-        return (min, max);
+        return anyFinite ? (min, max) : (Vec3.Zero, Vec3.Zero);
     }
 }

@@ -1,3 +1,5 @@
+using Meshsmith.Core.Pipeline;
+
 namespace Meshsmith.Core.Freeform;
 
 /// <summary>
@@ -10,7 +12,15 @@ public sealed record ScanCleanOptions(
     int MaxHoleEdges = 256,
     int DenoiseIterations = 1,
     double CreaseAngleDeg = 30.0,
-    bool AutoAlign = false);
+    bool AutoAlign = false,
+    bool PreserveMountingHoles = true,
+    AlignmentMode Alignment = AlignmentMode.None,
+    double[]? DatumNormalOverride = null,
+    IReadOnlyList<double[]>? LockedHoleCenters = null)
+{
+    public AlignmentMode ResolvedAlignment =>
+        Alignment != AlignmentMode.None ? Alignment : (AutoAlign ? AlignmentMode.Pca : AlignmentMode.None);
+}
 
 /// <summary>Structured summary of every cleanup operation performed on a 3D scan.</summary>
 public sealed record ScanCleanReport(
@@ -29,7 +39,9 @@ public sealed record ScanCleanReport(
     int OpenEdgesRemaining,
     int DenoiseIterationsApplied,
     bool Aligned,
-    double[]? AlignmentMatrix4x4)
+    double[]? AlignmentMatrix4x4,
+    int MountingHolesPreserved = 0,
+    string? AlignmentDescription = null)
 {
     public string Describe()
     {
@@ -42,9 +54,10 @@ public sealed record ScanCleanReport(
         if (BowtieVerticesSplit > 0) parts.Add($"{BowtieVerticesSplit} bowtie vertex(es) split");
         if (FlippedTriangles > 0) parts.Add($"{FlippedTriangles} triangle(s) re-oriented");
         if (HolesFilled > 0) parts.Add($"{HolesFilled} small pinhole(s) filled");
+        if (MountingHolesPreserved > 0) parts.Add($"{MountingHolesPreserved} mounting hole(s) preserved");
         if (OpenLoopsPreserved > 0) parts.Add($"{OpenLoopsPreserved} feature boundary loop(s) preserved");
         if (DenoiseIterationsApplied > 0) parts.Add($"{DenoiseIterationsApplied} bilateral denoise pass(es)");
-        if (Aligned) parts.Add("canonical PCA alignment applied");
+        if (Aligned) parts.Add(string.IsNullOrWhiteSpace(AlignmentDescription) ? "canonical PCA alignment applied" : AlignmentDescription);
         return parts.Count == 0
             ? $"scan clean ({CleanedTriangles} tris, {OpenEdgesRemaining} open edges)"
             : $"scan cleaned ({OriginalTriangles} -> {CleanedTriangles} tris): " + string.Join(", ", parts);

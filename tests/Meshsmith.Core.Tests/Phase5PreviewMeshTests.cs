@@ -205,12 +205,12 @@ public class Phase5PreviewMeshTests
             using (var br = new BinaryReader(fs))
             {
                 Assert.Equal(0x5048534Du, br.ReadUInt32());
-                Assert.Equal(2, br.ReadInt32());
+                Assert.Equal(PreviewMeshCodec.CurrentVersion, br.ReadInt32());
             }
 
             var read = PreviewMeshCodec.Read(path);
 
-            Assert.Equal(2, PreviewMeshCodec.CurrentVersion);
+            Assert.True(PreviewMeshCodec.CurrentVersion >= 2);
             Assert.Equal(2, read.Buckets.Count);
             Assert.Equal(original.Buckets[0].Normals, read.Buckets[0].Normals);
             Assert.Equal(original.Buckets[0].MeanCurvature, read.Buckets[0].MeanCurvature);

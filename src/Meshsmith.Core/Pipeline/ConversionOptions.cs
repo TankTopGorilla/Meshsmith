@@ -60,6 +60,35 @@ public sealed class ConversionOptions
     /// the only override a unit-less format needs.</summary>
     public bool? TreatNumbersAsMillimetres { get; init; }
 
+    /// <summary>Explicit input coordinate unit override (<c>Auto</c>, <c>Millimetres</c>,
+    /// <c>Centimetres</c>, <c>Metres</c>, <c>Inches</c>). When set, takes precedence over
+    /// <see cref="TreatNumbersAsMillimetres"/>; when null, falls back to
+    /// <see cref="TreatNumbersAsMillimetres"/> for backwards compatibility.</summary>
+    public Import.InputUnitMode? InputUnits { get; init; }
+
+    /// <summary>STEP Application Protocol schema written by <c>StepExporter</c>. Defaults to
+    /// <see cref="Export.StepSchema.Ap242"/> (<c>AP242DIS</c>).</summary>
+    public Export.StepSchema StepSchema { get; init; } = Export.StepSchema.Ap242;
+
+    /// <summary>Coordinate-frame alignment applied prior to surfacing (<c>None</c>, <c>Pca</c>, or
+    /// <c>Datum321</c>). In Freeform mode, <see cref="Freeform.FreeformOptions.AutoAlign"/> remains
+    /// a backwards-compatible shorthand for <see cref="AlignmentMode.Pca"/> when this is <c>None</c>.</summary>
+    public AlignmentMode Alignment { get; init; } = AlignmentMode.None;
+
+    /// <summary>Optional user-selected primary datum plane normal (unit 3-vector [nx, ny, nz])
+    /// overriding automatic largest-plane selection in 3-2-1 Datum alignment.</summary>
+    public double[]? DatumNormalOverride { get; init; }
+
+    /// <summary>Optional user-locked hole center positions ([x, y, z] in mm) that scan cleanup
+    /// must never fill.</summary>
+    public IReadOnlyList<double[]>? LockedHoleCenters { get; init; }
+
+    /// <summary>Optional output directory for orthogonal XY/XZ/YZ 2D cross-section sketches (DXF + SVG).</summary>
+    public string? CrossSectionsDirectory { get; init; }
+
+    /// <summary>Optional output file path for a standalone offline HTML metrology inspection report.</summary>
+    public string? HtmlReportPath { get; init; }
+
     /// <summary>Byte-level read progress, 0..1. Separate from <see cref="Progress"/>, which is the
     /// stage percentage: a 386 k STL and a 12-triangle one differ hugely here and not at all there.</summary>
     public IProgress<double>? ByteProgress { get; init; }
@@ -91,12 +120,28 @@ public sealed class ConversionOptions
 
     /// <summary>Surfacing engine mode: <see cref="ConversionMode.Prismatic"/> (analytic CAD
     /// primitives, byte-identical default), <see cref="ConversionMode.Freeform"/> (packed bicubic
-    /// NURBS auto-surfacing for 3D scans), or <see cref="ConversionMode.Auto"/> (classifies the
-    /// mesh automatically).</summary>
+    /// NURBS auto-surfacing for 3D scans), <see cref="ConversionMode.Hybrid"/> (locked analytic
+    /// primitives + boundary-constrained C² NURBS transitions), or <see cref="ConversionMode.Auto"/>
+    /// (classifies the mesh automatically across all three modes).</summary>
     public ConversionMode Mode { get; init; } = ConversionMode.Prismatic;
 
-    /// <summary>Options for <see cref="ConversionMode.Freeform"/> / <see cref="ConversionMode.Auto"/>.
-    /// Null uses <see cref="Freeform.FreeformOptions"/> defaults.</summary>
+    /// <summary>Controls Scan-Aware Prismatic preprocessing (bilateral normal smoothing,
+    /// feature-preserving decimation, noise-scaled fit tolerance, and FastRansac residual recovery).
+    /// <c>null</c> (default) activates automatically only when <c>MeshDnaProfiler</c> detects a noisy
+    /// 3D scan and stays completely off on clean CAD meshes; <c>true</c> forces scan-aware mode;
+    /// <c>false</c> forces classic clean-CAD mode.</summary>
+    public bool? ScanAwarePrismatic { get; init; }
+
+    /// <summary>Attempts cylindrical/toroidal fillet and smooth NURBS blend-strip bridging across
+    /// narrow faceted transition strips separating adjacent analytic regions. On by default.</summary>
+    public bool EnableFilletBridging { get; init; } = true;
+
+    /// <summary>Uses minimal per-cluster seam salvage before whole-region fallback when sewing
+    /// leaves free edges. On by default.</summary>
+    public bool EnableClusterSalvage { get; init; } = true;
+
+    /// <summary>Options for <see cref="ConversionMode.Freeform"/> / <see cref="ConversionMode.Hybrid"/>
+    /// / <see cref="ConversionMode.Auto"/>. Null uses <see cref="Freeform.FreeformOptions"/> defaults.</summary>
     public Freeform.FreeformOptions? Freeform { get; init; }
 
     public Action<string, double>? Progress { get; init; }
@@ -104,14 +149,17 @@ public sealed class ConversionOptions
 
 public enum ConversionMode
 {
-    /// <summary>Analytic CAD primitives (plane / cylinder / cone / torus / sphere) — existing default.</summary>
-    Prismatic,
+    /// <summary>Analytic CAD primitives (plane / cylinder / cone / torus / sphere) — existing default. Wire ordinal 0 preserved.</summary>
+    Prismatic = 0,
 
-    /// <summary>Freeform / 3D-scan auto-surfacing: ScanCleaner -> Quad Remesh -> Shrinkwrap -> Packed Bicubic NURBS.</summary>
-    Freeform,
+    /// <summary>Freeform / 3D-scan auto-surfacing: ScanCleaner -> Quad Remesh -> Shrinkwrap -> Packed Bicubic NURBS. Wire ordinal 1 preserved.</summary>
+    Freeform = 1,
 
-    /// <summary>Automatically selects Prismatic for sharp/developable CAD parts or Freeform for doubly-curved 3D scans.</summary>
-    Auto
+    /// <summary>Automatically selects Prismatic, Hybrid, or Freeform via MeshDnaProfiler. Wire ordinal 2 preserved.</summary>
+    Auto = 2,
+
+    /// <summary>True Hybrid CAD surfacing: locked analytic core (planes/cylinders/cones/spheres/tori) + boundary-constrained C² NURBS remainder. Wire ordinal 3.</summary>
+    Hybrid = 3
 }
 
 /// <summary>

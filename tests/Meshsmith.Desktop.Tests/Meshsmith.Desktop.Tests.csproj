@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Headless.XUnit" Version="11.3.10" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Meshsmith.Desktop/Meshsmith.Desktop.csproj" />
+    <ProjectReference Include="../../src/Meshsmith.Core/Meshsmith.Core.csproj" />
+    <ProjectReference Include="../../src/Meshsmith.Worker/Meshsmith.Worker.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <Target Name="CopyConversionWorker" AfterTargets="Build">
+    <ItemGroup>
+      <WorkerPayload Include="../../src/Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker.dll"
+                     Condition="Exists('../../src/Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker.dll')" />
+      <WorkerPayload Include="../../src/Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker.runtimeconfig.json"
+                     Condition="Exists('../../src/Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker.runtimeconfig.json')" />
+      <WorkerPayload Include="../../src/Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker.deps.json"
+                     Condition="Exists('../../src/Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker.deps.json')" />
+      <WorkerPayload Include="../../src/Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker.exe"
+                     Condition="Exists('../../src/Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker.exe')" />
+      <WorkerPayload Include="../../src/Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker"
+                     Condition="Exists('../../src/Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(WorkerPayload)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

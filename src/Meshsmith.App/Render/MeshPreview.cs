@@ -17,12 +17,17 @@ using OCC.Core.TopoDS;
 namespace Meshsmith.App;
 
 /// <summary>Worker-tessellated CAD surface group plus its topological boundary edges, optional
-/// NURBS U/V isoparametric curve segments, and optional signed mean-curvature heatmap surface.</summary>
+/// NURBS U/V isoparametric curve segments, and optional Class-A inspection surfaces (mean-curvature
+/// heatmap, signed ±mm deviation heatmap, and zebra reflection stripes).</summary>
 public sealed record StepPreviewScene(
     Model3DGroup Surface,
     Point3DCollection Edges,
     Point3DCollection? IsoEdges = null,
-    Model3DGroup? CurvatureSurface = null);
+    Model3DGroup? CurvatureSurface = null,
+    Model3DGroup? DeviationSurface = null,
+    Model3DGroup? ZebraSurface = null,
+    double DeviationScaleMm = 0,
+    PreviewDeviationSummary? DeviationSummary = null);
 
 /// <summary>Builds the WPF 3D scene. Every group is frozen so it can cross threads.</summary>
 public static class MeshPreview
@@ -39,6 +44,11 @@ public static class MeshPreview
 
     private static readonly Material CurvatureFrontMaterial = BuildCurvatureMaterial(darkenFactor: 1.0, specularPower: 22);
     private static readonly Material CurvatureBackMaterial = BuildCurvatureMaterial(darkenFactor: 0.65, specularPower: 12);
+    private static readonly Material DeviationFrontMaterial = BuildDeviationMaterial(darkenFactor: 1.0, specularPower: 22);
+    private static readonly Material DeviationBackMaterial = BuildDeviationMaterial(darkenFactor: 0.65, specularPower: 12);
+    private static readonly Material ZebraFrontMaterial = BuildZebraMaterial(darkenFactor: 1.0, emissiveFactor: 0.35, specularPower: 28);
+    private static readonly Material ZebraBackMaterial = BuildZebraMaterial(darkenFactor: 0.65, emissiveFactor: 0.20, specularPower: 12);
+    private static readonly Vector3D ZebraReflectionAxis = NormalizeVector(0.35, -0.45, 0.82);
 
     /// <summary>Builds the source mesh preview directly from cached probe data without touching
     /// disk a second time or welding the mesh.</summary>
@@ -72,10 +82,15 @@ public static class MeshPreview
 
     /// <summary>Loads the worker-tessellated <c>part-preview.bin</c> in pure managed code (zero
     /// OCCT calls in the WPF UI process) and builds the shaded B-Rep surfaces, CAD boundary edges,
-    /// NURBS U/V iso-curves, and signed mean-curvature heatmap.</summary>
-    public static StepPreviewScene FromPreviewFile(string previewPath)
+    /// NURBS U/V iso-curves, mean-curvature heatmap, signed ±mm deviation heatmap, and zebra
+    /// reflection stripes.</summary>
+    public static StepPreviewScene FromPreviewFile(string previewPath) =>
+        FromPreviewData(PreviewMeshCodec.Read(previewPath));
+
+    /// <summary>Builds all frozen WPF 3D inspection scenes directly from decoded
+    /// <see cref="PreviewMeshData"/> without touching disk.</summary>
+    public static StepPreviewScene FromPreviewData(PreviewMeshData data)
     {
-        var data = PreviewMeshCodec.Read(previewPath);
         var group = new Model3DGroup();
 
         foreach (var bucket in data.Buckets)
@@ -96,8 +111,18 @@ public static class MeshPreview
         var edges = BuildLinePoints(data.EdgeSegments);
         var isoEdges = BuildLinePoints(data.IsoSegments);
         var curvatureSurface = BuildCurvatureSurface(data);
+        var deviationSurface = BuildDeviationSurface(data, out double deviationScaleMm);
+        var zebraSurface = BuildZebraSurface(data);
 
-        return new StepPreviewScene(group, edges, isoEdges, curvatureSurface);
+        return new StepPreviewScene(
+            group,
+            edges,
+            isoEdges,
+            curvatureSurface,
+            deviationSurface,
+            zebraSurface,
+            deviationScaleMm,
+            data.DeviationSummary);
     }
 
     /// <summary>Fallback path when no <c>part-preview.bin</c> exists: tessellates the exported
@@ -310,10 +335,224 @@ public static class MeshPreview
         return material;
     }
 
+    private static Model3DGroup? BuildDeviationSurface(PreviewMeshData data, out double scaleMm)
+    {
+        var absDeviations = new List<double>();
+        bool hasAnyDeviation = false;
+
+        foreach (var bucket in data.Buckets)
+        {
+            if (bucket.Indices.Length == 0 || bucket.Positions.Length == 0) continue;
+            if (bucket.SignedDeviation is { Length: > 0 } sd && sd.Length == bucket.Positions.Length / 3)
+            {
+                hasAnyDeviation = true;
+                for (int i = 0; i < sd.Length; i++)
+                {
+                    float d = sd[i];
+                    if (float.IsFinite(d))
+                        absDeviations.Add(Math.Abs(d));
+                }
+            }
+        }
+
+        if (!hasAnyDeviation)
+        {
+            scaleMm = 0;
+            return null;
+        }
+
+        double vertexP95 = 0.0;
+        if (absDeviations.Count > 0)
+        {
+            absDeviations.Sort();
+            int p95Idx = Math.Clamp((int)Math.Floor(0.95 * (absDeviations.Count - 1)), 0, absDeviations.Count - 1);
+            vertexP95 = absDeviations[p95Idx];
+        }
+
+        if (data.DeviationSummary is { } summary)
+        {
+            double tolPart = float.IsFinite(summary.ToleranceMm) && summary.ToleranceMm > 0
+                ? summary.ToleranceMm * 2.0
+                : 0.0;
+            double p95Part = float.IsFinite(summary.P95Mm) && summary.P95Mm > 0
+                ? summary.P95Mm
+                : vertexP95;
+            scaleMm = Math.Max(Math.Max(tolPart, p95Part), 1e-4);
+        }
+        else
+        {
+            scaleMm = Math.Max(vertexP95, 1e-4);
+        }
+
+        var deviationGroup = new Model3DGroup();
+        foreach (var bucket in data.Buckets)
+        {
+            if (bucket.Indices.Length == 0 || bucket.Positions.Length == 0) continue;
+
+            int vertexCount = bucket.Positions.Length / 3;
+            var sd = bucket.SignedDeviation;
+            var texCoords = new PointCollection(vertexCount);
+            for (int v = 0; v < vertexCount; v++)
+            {
+                float d = sd is not null && v < sd.Length && float.IsFinite(sd[v]) ? sd[v] : 0f;
+                double t = Math.Clamp(0.5 + 0.5 * (d / scaleMm), 0.02, 0.98);
+                texCoords.Add(new Point(t, 0.5));
+            }
+            texCoords.Freeze();
+
+            var geometry = BuildGeometry(bucket.Positions, bucket.Indices, bucket.Normals, texCoords);
+            var model = new GeometryModel3D(geometry, DeviationFrontMaterial)
+            {
+                BackMaterial = DeviationBackMaterial
+            };
+            model.Freeze();
+            deviationGroup.Children.Add(model);
+        }
+
+        deviationGroup.Freeze();
+        return deviationGroup;
+    }
+
+    private static Material BuildDeviationMaterial(double darkenFactor, double specularPower)
+    {
+        Color Scale(byte r, byte g, byte b) =>
+            darkenFactor >= 0.999 ? Color.FromRgb(r, g, b) : Darken(Color.FromRgb(r, g, b), darkenFactor);
+
+        var gradient = new LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0.5),
+            EndPoint = new Point(1, 0.5),
+            SpreadMethod = GradientSpreadMethod.Pad
+        };
+        gradient.GradientStops.Add(new GradientStop(Scale(0x25, 0x63, 0xEB), 0.00)); // deep negative
+        gradient.GradientStops.Add(new GradientStop(Scale(0x06, 0xB6, 0xD4), 0.25)); // mild negative
+        gradient.GradientStops.Add(new GradientStop(Scale(0x10, 0xB9, 0x81), 0.50)); // zero / within tolerance
+        gradient.GradientStops.Add(new GradientStop(Scale(0xF5, 0x9E, 0x0B), 0.75)); // mild positive
+        gradient.GradientStops.Add(new GradientStop(Scale(0xEF, 0x44, 0x44), 1.00)); // high positive
+        gradient.Freeze();
+
+        var specularBrush = new SolidColorBrush(Scale(0x64, 0x70, 0x7E));
+        specularBrush.Freeze();
+
+        var material = new MaterialGroup();
+        material.Children.Add(new DiffuseMaterial(gradient));
+        material.Children.Add(new SpecularMaterial(specularBrush, specularPower));
+        material.Freeze();
+        return material;
+    }
+
+    private static Model3DGroup? BuildZebraSurface(PreviewMeshData data)
+    {
+        bool hasAnyGeometry = false;
+        foreach (var bucket in data.Buckets)
+        {
+            if (bucket.Indices.Length > 0 && bucket.Positions.Length > 0)
+            {
+                hasAnyGeometry = true;
+                break;
+            }
+        }
+
+        if (!hasAnyGeometry) return null;
+
+        var zebraGroup = new Model3DGroup();
+        var axis = ZebraReflectionAxis;
+
+        foreach (var bucket in data.Buckets)
+        {
+            if (bucket.Indices.Length == 0 || bucket.Positions.Length == 0) continue;
+
+            var nrms = ResolveVertexNormals(bucket.Positions, bucket.Indices, bucket.Normals);
+            int vertexCount = nrms.Count;
+            var texCoords = new PointCollection(vertexCount);
+            for (int v = 0; v < vertexCount; v++)
+            {
+                var n = nrms[v];
+                double dot = Math.Clamp(n.X * axis.X + n.Y * axis.Y + n.Z * axis.Z, -1.0, 1.0);
+                double u = Math.Clamp(Math.Acos(dot) / Math.PI, 0.005, 0.995);
+                texCoords.Add(new Point(u, 0.5));
+            }
+            texCoords.Freeze();
+
+            var geometry = BuildGeometryWithNormals(bucket.Positions, bucket.Indices, nrms, texCoords);
+            var model = new GeometryModel3D(geometry, ZebraFrontMaterial)
+            {
+                BackMaterial = ZebraBackMaterial
+            };
+            model.Freeze();
+            zebraGroup.Children.Add(model);
+        }
+
+        zebraGroup.Freeze();
+        return zebraGroup;
+    }
+
+    private static Material BuildZebraMaterial(double darkenFactor, double emissiveFactor, double specularPower)
+    {
+        static LinearGradientBrush CreateZebraGradient(double factor)
+        {
+            Color Scale(byte r, byte g, byte b) =>
+                factor >= 0.999 ? Color.FromRgb(r, g, b) : Darken(Color.FromRgb(r, g, b), factor);
+
+            var dark = Scale(0x10, 0x15, 0x1C);
+            var light = Scale(0xF4, 0xF7, 0xFB);
+
+            var gradient = new LinearGradientBrush
+            {
+                StartPoint = new Point(0, 0.5),
+                EndPoint = new Point(1, 0.5),
+                SpreadMethod = GradientSpreadMethod.Pad
+            };
+
+            const int bandCount = 12;
+            const double feather = 0.004;
+            for (int i = 0; i < bandCount; i++)
+            {
+                double start = i / (double)bandCount;
+                double end = (i + 1) / (double)bandCount;
+                double p0 = i == 0 ? 0.0 : start + feather;
+                double p1 = i == bandCount - 1 ? 1.0 : end - feather;
+                var colour = (i & 1) == 0 ? dark : light;
+                gradient.GradientStops.Add(new GradientStop(colour, p0));
+                gradient.GradientStops.Add(new GradientStop(colour, p1));
+            }
+            gradient.Freeze();
+            return gradient;
+        }
+
+        var diffuseGradient = CreateZebraGradient(darkenFactor);
+        var emissiveGradient = CreateZebraGradient(darkenFactor * emissiveFactor);
+        var specularBrush = new SolidColorBrush(Darken(Color.FromRgb(0x90, 0x9C, 0xAA), darkenFactor));
+        specularBrush.Freeze();
+
+        var material = new MaterialGroup();
+        material.Children.Add(new DiffuseMaterial(diffuseGradient));
+        material.Children.Add(new EmissiveMaterial(emissiveGradient));
+        material.Children.Add(new SpecularMaterial(specularBrush, specularPower));
+        material.Freeze();
+        return material;
+    }
+
+    private static Vector3D NormalizeVector(double x, double y, double z)
+    {
+        double len = Math.Sqrt(x * x + y * y + z * z);
+        return len > 1e-12 ? new Vector3D(x / len, y / len, z / len) : new Vector3D(0, 0, 1);
+    }
+
     private static MeshGeometry3D BuildGeometry(
         float[] positions,
         int[] indices,
         float[]? normals = null,
+        PointCollection? textureCoordinates = null)
+    {
+        var nrms = ResolveVertexNormals(positions, indices, normals);
+        return BuildGeometryWithNormals(positions, indices, nrms, textureCoordinates);
+    }
+
+    private static MeshGeometry3D BuildGeometryWithNormals(
+        float[] positions,
+        int[] indices,
+        Vector3DCollection normals,
         PointCollection? textureCoordinates = null)
     {
         var geometry = new MeshGeometry3D();
@@ -326,10 +565,21 @@ public static class MeshPreview
         for (int i = 0; i < indices.Length; i++)
             idx.Add(indices[i]);
 
-        Vector3DCollection nrms;
+        geometry.Positions = pts;
+        geometry.TriangleIndices = idx;
+        geometry.Normals = normals;
+        if (textureCoordinates is not null)
+            geometry.TextureCoordinates = textureCoordinates;
+        geometry.Freeze();
+        return geometry;
+    }
+
+    private static Vector3DCollection ResolveVertexNormals(float[] positions, int[] indices, float[]? normals)
+    {
+        int vertexCount = positions.Length / 3;
         if (normals is not null && normals.Length == positions.Length)
         {
-            nrms = new Vector3DCollection(vertexCount);
+            var nrms = new Vector3DCollection(vertexCount);
             for (int i = 0; i + 2 < normals.Length; i += 3)
             {
                 double nx = normals[i], ny = normals[i + 1], nz = normals[i + 2];
@@ -339,19 +589,10 @@ public static class MeshPreview
                 else
                     nrms.Add(new Vector3D(0, 0, 1));
             }
-        }
-        else
-        {
-            nrms = ComputeSmoothVertexNormals(positions, indices);
+            return nrms;
         }
 
-        geometry.Positions = pts;
-        geometry.TriangleIndices = idx;
-        geometry.Normals = nrms;
-        if (textureCoordinates is not null)
-            geometry.TextureCoordinates = textureCoordinates;
-        geometry.Freeze();
-        return geometry;
+        return ComputeSmoothVertexNormals(positions, indices);
     }
 
     private static Vector3DCollection ComputeSmoothVertexNormals(float[] positions, int[] indices)

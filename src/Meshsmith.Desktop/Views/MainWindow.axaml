@@ -1,0 +1,605 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:Meshsmith.Desktop.ViewModels"
+        xmlns:controls="clr-namespace:Meshsmith.Desktop.Controls"
+        x:Class="Meshsmith.Desktop.Views.MainWindow"
+        x:DataType="vm:MainViewModel"
+        Title="Meshsmith — Cross-Platform CAD Surfacing"
+        Width="1420"
+        Height="880"
+        MinWidth="1040"
+        MinHeight="680"
+        DragDrop.AllowDrop="True"
+        Background="{StaticResource ViewportCanvasBrush}">
+
+  <Grid RowDefinitions="Auto,*,Auto">
+
+    <!-- ══ TOP BAR ═════════════════════════════════════════════════════ -->
+    <Border Grid.Row="0"
+            Background="{StaticResource PanelBgBrush}"
+            BorderBrush="{StaticResource HairlineBorderBrush}"
+            BorderThickness="0,0,0,1"
+            Padding="12,8">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Border Background="{StaticResource AccentBrush}" CornerRadius="5" Padding="7,4">
+            <TextBlock Text="MS" FontWeight="Bold" Foreground="#FFFFFF" FontSize="12" />
+          </Border>
+          <StackPanel Spacing="0" VerticalAlignment="Center">
+            <TextBlock Text="Meshsmith" FontWeight="SemiBold" FontSize="13.5" Foreground="{StaticResource TextPrimaryBrush}" />
+            <TextBlock Text="Cross-Platform CAD Surfacing" FontSize="10" Foreground="{StaticResource TextSecondaryBrush}" />
+          </StackPanel>
+        </StackPanel>
+
+        <WrapPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="14,0">
+          <Button Classes="toolbar" Content="Open Mesh" Command="{Binding OpenMeshCommand}" Margin="0,0,6,0"
+                  ToolTip.Tip="Open .stl, .obj, .ply, .glb, .gltf, .fbx, or .3mf" />
+          <Button Classes="primary" Content="Convert" Command="{Binding ConvertCommand}" Margin="0,0,6,0" />
+          <Button Classes="danger" Content="Cancel" Command="{Binding CancelCommand}" IsVisible="{Binding IsBusy}" Margin="0,0,10,0" />
+
+          <Border Width="1" Background="{StaticResource HairlineBorderBrush}" Margin="2,4,8,4" />
+
+          <Button Classes="toolbar" Content="Save STEP" Command="{Binding SaveStepCommand}" Margin="0,0,6,0" />
+          <Button Classes="toolbar" Content="Save IGES" Command="{Binding SaveIgesCommand}" Margin="0,0,6,0" />
+          <Button Classes="toolbar" Content="2D Sections" Command="{Binding ExportSectionsCommand}" Margin="0,0,6,0" />
+          <Button Classes="toolbar" Content="HTML Report" Command="{Binding ExportHtmlReportCommand}" Margin="0,0,6,0" />
+          <Button Classes="toolbar" Content="Diagnostics" Command="{Binding ExportDiagnosticsCommand}" />
+        </WrapPanel>
+
+        <Button Grid.Column="2" Classes="toolbar" Content="Clear" Command="{Binding ClearCommand}"
+                VerticalAlignment="Center" />
+      </Grid>
+    </Border>
+
+    <!-- ══ MAIN WORKSPACE (LEFT SOURCE | CENTER 3D | RIGHT INSPECTOR) ══ -->
+    <Grid Grid.Row="1" ColumnDefinitions="310,*,330">
+
+      <!-- ── LEFT SOURCE PANEL ──────────────────────────────────────── -->
+      <Border Grid.Column="0"
+              Background="{StaticResource PanelBgBrush}"
+              BorderBrush="{StaticResource HairlineBorderBrush}"
+              BorderThickness="0,0,1,0">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Margin="12" Spacing="10">
+
+            <!-- Loaded File Card -->
+            <Border Classes="card">
+              <StackPanel Spacing="5">
+                <TextBlock Classes="section-title" Text="SOURCE MESH" />
+                <TextBlock Text="{Binding SourceFileName}" FontWeight="SemiBold" FontSize="13"
+                           TextTrimming="CharacterEllipsis" Foreground="{StaticResource TextPrimaryBrush}" />
+                <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" Margin="0,2,0,0">
+                  <TextBlock Grid.Row="0" Grid.Column="0" Text="{Binding SourceFormat}" FontSize="11.5"
+                             Foreground="{StaticResource InfoBrush}" FontWeight="SemiBold" />
+                  <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding SourceTrianglesText}" FontSize="11.5"
+                             HorizontalAlignment="Right" Foreground="{StaticResource TextSecondaryBrush}" />
+                  <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="{Binding SourceDimensionsText}" FontSize="11.5"
+                             Foreground="{StaticResource TextSecondaryBrush}" Margin="0,2,0,0" />
+                </Grid>
+              </StackPanel>
+            </Border>
+
+            <!-- Live Non-Blocking MeshUnitAdvisor Warning Banner -->
+            <Border IsVisible="{Binding ShowUnitAdvisoryBanner}"
+                    Background="{StaticResource WarningBgBrush}"
+                    BorderBrush="{StaticResource WarningBrush}"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="10">
+              <StackPanel Spacing="6">
+                <TextBlock Text="UNIT SCALE ADVISORY" FontSize="10.5" FontWeight="Bold"
+                           Foreground="{StaticResource WarningBrush}" LetterSpacing="0.7" />
+                <TextBlock Text="{Binding UnitAdvisoryMessage}" TextWrapping="Wrap" FontSize="11.5"
+                           Foreground="{StaticResource TextPrimaryBrush}" />
+                <WrapPanel Orientation="Horizontal">
+                  <Button Classes="toolbar" Content="Switch to Inches (in)"
+                          Command="{Binding SwitchToInchesCommand}"
+                          IsVisible="{Binding ShowSwitchToInchesButton}"
+                          Margin="0,0,6,4" />
+                  <Button Classes="toolbar" Content="Switch to Metres (m)"
+                          Command="{Binding SwitchToMetresCommand}"
+                          IsVisible="{Binding ShowSwitchToMetresButton}"
+                          Margin="0,0,6,4" />
+                  <Button Classes="toolbar" Content="Switch to Millimetres (mm)"
+                          Command="{Binding SwitchToMillimetresCommand}"
+                          IsVisible="{Binding ShowSwitchToMillimetresButton}"
+                          Margin="0,0,6,4" />
+                  <Button Classes="toolbar" Content="Dismiss"
+                          Command="{Binding DismissUnitAdvisoryCommand}"
+                          Margin="0,0,0,4" />
+                </WrapPanel>
+              </StackPanel>
+            </Border>
+
+            <!-- 4-Mode Selector -->
+            <Border Classes="card">
+              <StackPanel Spacing="6">
+                <TextBlock Classes="section-title" Text="CONVERSION MODE" />
+                <UniformGrid Columns="2" Rows="2">
+                  <RadioButton Classes="seg-pill" GroupName="ConvMode" Content="Prismatic" IsChecked="{Binding IsModePrismatic}" Margin="0,0,4,4" />
+                  <RadioButton Classes="seg-pill" GroupName="ConvMode" Content="Freeform" IsChecked="{Binding IsModeFreeform}" Margin="0,0,0,4" />
+                  <RadioButton Classes="seg-pill" GroupName="ConvMode" Content="Hybrid" IsChecked="{Binding IsModeHybrid}" Margin="0,0,4,0" />
+                  <RadioButton Classes="seg-pill" GroupName="ConvMode" Content="Auto" IsChecked="{Binding IsModeAuto}" />
+                </UniformGrid>
+              </StackPanel>
+            </Border>
+
+            <!-- Units, Alignment & STEP Schema -->
+            <Border Classes="card">
+              <StackPanel Spacing="8">
+                <TextBlock Classes="section-title" Text="UNITS, DATUM &amp; SCHEMA" />
+
+                <StackPanel Spacing="3">
+                  <TextBlock Text="Input Units" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" />
+                  <ComboBox Classes="cad-combo" ItemsSource="{Binding InputUnitItems}" SelectedItem="{Binding SelectedInputUnitItem}" />
+                </StackPanel>
+
+                <StackPanel Spacing="3">
+                  <TextBlock Text="Coordinate Alignment" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" />
+                  <ComboBox Classes="cad-combo" ItemsSource="{Binding AlignmentItems}" SelectedItem="{Binding SelectedAlignmentItem}" />
+                </StackPanel>
+
+                <Border IsVisible="{Binding HasCustomDatumNormal}"
+                        Background="{StaticResource InfoBgBrush}"
+                        BorderBrush="{StaticResource InfoBrush}"
+                        BorderThickness="1"
+                        CornerRadius="4"
+                        Padding="7,5">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Grid.Column="0" Text="{Binding CustomDatumLabel}" FontSize="11"
+                               Foreground="{StaticResource InfoBrush}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                    <Button Grid.Column="1" Content="Clear" Classes="toolbar" Padding="6,2" FontSize="10.5"
+                            Command="{Binding ClearCustomDatumCommand}" Margin="6,0,0,0" />
+                  </Grid>
+                </Border>
+
+                <StackPanel Spacing="3">
+                  <TextBlock Text="STEP Schema" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" />
+                  <UniformGrid Columns="2">
+                    <RadioButton Classes="seg-pill" GroupName="StepSchema" Content="AP242" IsChecked="{Binding IsStepAp242}" Margin="0,0,4,0" />
+                    <RadioButton Classes="seg-pill" GroupName="StepSchema" Content="AP214" IsChecked="{Binding IsStepAp214}" />
+                  </UniformGrid>
+                </StackPanel>
+              </StackPanel>
+            </Border>
+
+            <!-- Surfacing Options -->
+            <Border Classes="card">
+              <StackPanel Spacing="8">
+                <TextBlock Classes="section-title" Text="SURFACING OPTIONS" />
+
+                <StackPanel Spacing="3">
+                  <TextBlock Text="Freeform Detail Preset" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" />
+                  <ComboBox Classes="cad-combo" ItemsSource="{Binding DetailPresetItems}" SelectedItem="{Binding SelectedDetailPresetItem}" />
+                </StackPanel>
+
+                <StackPanel Spacing="2">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Grid.Column="0" Text="Crease Angle (°)" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" />
+                    <TextBlock Grid.Column="1" Text="{Binding CreaseAngleLabel}" FontSize="11" FontWeight="SemiBold"
+                               Foreground="{StaticResource TextPrimaryBrush}" />
+                  </Grid>
+                  <Slider Minimum="5" Maximum="175" Value="{Binding CreaseAngleDeg, Mode=TwoWay}" />
+                </StackPanel>
+
+                <CheckBox Content="Preserve Mounting Holes" IsChecked="{Binding PreserveMountingHoles}" FontSize="12" />
+                <CheckBox Content="Adaptive Local Refinement" IsChecked="{Binding AdaptiveRefinement}" FontSize="12" />
+
+                <StackPanel Spacing="3">
+                  <TextBlock Text="Symmetry" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" />
+                  <ComboBox Classes="cad-combo" ItemsSource="{Binding SymmetryItems}" SelectedItem="{Binding SelectedSymmetryItem}" />
+                </StackPanel>
+
+                <StackPanel Spacing="3">
+                  <TextBlock Text="Scan-Aware Prismatic" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" />
+                  <UniformGrid Columns="3">
+                    <RadioButton Classes="seg-pill" GroupName="ScanAware" Content="Auto" IsChecked="{Binding IsScanAwareAuto}" Margin="0,0,4,0" />
+                    <RadioButton Classes="seg-pill" GroupName="ScanAware" Content="On" IsChecked="{Binding IsScanAwareOn}" Margin="0,0,4,0" />
+                    <RadioButton Classes="seg-pill" GroupName="ScanAware" Content="Off" IsChecked="{Binding IsScanAwareOff}" />
+                  </UniformGrid>
+                </StackPanel>
+
+                <Grid ColumnDefinitions="*,8,*">
+                  <StackPanel Grid.Column="0" Spacing="3">
+                    <TextBlock Text="Thicken (mm)" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" />
+                    <TextBox Classes="cad-input" Text="{Binding ThickenInput}" Watermark="Auto" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="2" Spacing="3">
+                    <TextBlock Text="Tolerance (mm)" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" />
+                    <TextBox Classes="cad-input" Text="{Binding ToleranceInput}" Watermark="Auto" />
+                  </StackPanel>
+                </Grid>
+
+                <WrapPanel Orientation="Horizontal">
+                  <CheckBox Content="Write IGES" IsChecked="{Binding WriteIges}" FontSize="11.5" Margin="0,0,10,0" />
+                  <CheckBox Content="Repair" IsChecked="{Binding Repair}" FontSize="11.5" Margin="0,0,10,0" />
+                  <CheckBox Content="Verify" IsChecked="{Binding VerifyArtifacts}" FontSize="11.5" />
+                </WrapPanel>
+              </StackPanel>
+            </Border>
+
+            <!-- Surface Category Legend -->
+            <Border Classes="card">
+              <StackPanel Spacing="6">
+                <TextBlock Classes="section-title" Text="SURFACE CATEGORY LEGEND" />
+                <ItemsControl ItemsSource="{Binding SurfaceLegendItems}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:SurfaceLegendItem">
+                      <Grid ColumnDefinitions="14,72,*" Margin="0,2">
+                        <Border Grid.Column="0" Width="10" Height="10" CornerRadius="2"
+                                Background="{Binding SwatchBrush}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="11.5" FontWeight="SemiBold"
+                                   Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="2" Text="{Binding Description}" FontSize="11"
+                                   Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" />
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </Border>
+
+          </StackPanel>
+        </ScrollViewer>
+      </Border>
+
+      <!-- ── CENTER INTERACTIVE 3D VIEWPORT ─────────────────────────── -->
+      <Grid Grid.Column="1" Background="{StaticResource ViewportCanvasBrush}">
+        <controls:CadViewportControl x:Name="ViewportControl"
+                                     Scene="{Binding ViewportScene}"
+                                     DisplayMode="{Binding DisplayMode}"
+                                     ShowBoundaryEdges="{Binding ShowBoundaryEdges}"
+                                     ShowIsoCurves="{Binding ShowIsoCurves}"
+                                     ShowGrid="{Binding ShowGrid}"
+                                     ShowAxes="{Binding ShowAxes}"
+                                     IsOrthographic="{Binding IsOrthographic}" />
+
+        <!-- Empty Viewport Hint -->
+        <Border IsVisible="{Binding !HasViewportScene}"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                Background="#CC161B22"
+                BorderBrush="{StaticResource HairlineBorderBrush}"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="22,16"
+                IsHitTestVisible="False">
+          <StackPanel Spacing="6" HorizontalAlignment="Center">
+            <TextBlock Text="Drop a 3D Mesh or Click Open Mesh" FontSize="14" FontWeight="SemiBold"
+                       HorizontalAlignment="Center" Foreground="{StaticResource TextPrimaryBrush}" />
+            <TextBlock Text="Supports STL · OBJ · PLY · GLB · glTF · FBX · 3MF" FontSize="11.5"
+                       HorizontalAlignment="Center" Foreground="{StaticResource TextSecondaryBrush}" />
+            <TextBlock Text="Left-drag: Orbit · Right-drag: Pan · Wheel: Zoom · Shift+Click: Pick Datum Z" FontSize="11"
+                       HorizontalAlignment="Center" Foreground="{StaticResource TextSecondaryBrush}" />
+          </StackPanel>
+        </Border>
+
+        <!-- Floating Top Overlay Bar (Left Mode Strip | Right ViewCube Preset Strip) -->
+        <Grid x:Name="ViewportTopOverlayGrid"
+              ColumnDefinitions="*,Auto"
+              VerticalAlignment="Top"
+              Margin="12">
+          <!-- Floating Top-Left Display Modes & Overlay Strip -->
+          <StackPanel x:Name="DisplayModeOverlay"
+                      Grid.Column="0"
+                      HorizontalAlignment="Left"
+                      VerticalAlignment="Top"
+                      Margin="0,0,8,0"
+                      Spacing="8">
+            <Border Background="#D8161B22" BorderBrush="{StaticResource HairlineBorderBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="6">
+              <WrapPanel Orientation="Horizontal">
+                <RadioButton Classes="seg-pill" GroupName="DispMode" Content="CAD Solid"
+                             IsChecked="{Binding IsDisplaySolid}" IsEnabled="{Binding HasCadPreview}" Margin="0,0,4,0" />
+                <RadioButton Classes="seg-pill" GroupName="DispMode" Content="Source Mesh"
+                             IsChecked="{Binding IsDisplaySourceMesh}" IsEnabled="{Binding HasSource}" Margin="0,0,4,0" />
+                <RadioButton Classes="seg-pill" GroupName="DispMode" Content="±mm Deviation"
+                             IsChecked="{Binding IsDisplayDeviation}" IsEnabled="{Binding HasDeviationData}" Margin="0,0,4,0" />
+                <RadioButton Classes="seg-pill" GroupName="DispMode" Content="Zebra 12-Band"
+                             IsChecked="{Binding IsDisplayZebra}" IsEnabled="{Binding HasCadPreview}" Margin="0,0,4,0" />
+                <RadioButton Classes="seg-pill" GroupName="DispMode" Content="Curvature"
+                             IsChecked="{Binding IsDisplayCurvature}" IsEnabled="{Binding HasCurvatureData}" Margin="0,0,8,0" />
+
+                <ToggleButton Classes="mode-pill" Content="Edges" IsChecked="{Binding ShowBoundaryEdges}" Margin="0,0,4,0" />
+                <ToggleButton Classes="mode-pill" Content="Iso-Curves" IsChecked="{Binding ShowIsoCurves}"
+                              IsEnabled="{Binding HasIsoCurves}" Margin="0,0,4,0" />
+                <ToggleButton Classes="mode-pill" Content="Grid" IsChecked="{Binding ShowGrid}" Margin="0,0,4,0" />
+                <ToggleButton Classes="mode-pill" Content="Ortho" IsChecked="{Binding IsOrthographic}" />
+              </WrapPanel>
+            </Border>
+
+            <Border IsVisible="{Binding HasError}"
+                    Background="{StaticResource DangerBgBrush}"
+                    BorderBrush="{StaticResource DangerBrush}"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="10,7"
+                    MaxWidth="560">
+              <TextBlock Text="{Binding ErrorMessage}" FontSize="11.5"
+                         Foreground="{StaticResource DangerBrush}" TextWrapping="Wrap" />
+            </Border>
+          </StackPanel>
+
+          <!-- Floating Top-Right ViewCube Preset Strip -->
+          <Border x:Name="ViewCubeOverlay"
+                  Grid.Column="1"
+                  HorizontalAlignment="Right"
+                  VerticalAlignment="Top"
+                  Background="#D8161B22" BorderBrush="{StaticResource HairlineBorderBrush}"
+                  BorderThickness="1" CornerRadius="6" Padding="6">
+            <StackPanel Orientation="Horizontal" Spacing="4">
+              <Button Classes="viewport-btn" Content="Iso" Click="OnViewIsoClick" />
+              <Button Classes="viewport-btn" Content="Front" Click="OnViewFrontClick" />
+              <Button Classes="viewport-btn" Content="Top" Click="OnViewTopClick" />
+              <Button Classes="viewport-btn" Content="Right" Click="OnViewRightClick" />
+              <Button Classes="viewport-btn" Content="Reset" Click="OnViewResetClick" />
+            </StackPanel>
+          </Border>
+        </Grid>
+
+        <!-- Floating Bottom-Right 5-Stop ±mm Deviation Legend -->
+        <Border IsVisible="{Binding ShowDeviationLegend}"
+                HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="12"
+                Background="#E6161B22" BorderBrush="{StaticResource HairlineBorderBrush}"
+                BorderThickness="1" CornerRadius="6" Padding="10">
+          <StackPanel Spacing="6">
+            <TextBlock Text="DEVIATION (±mm)" FontSize="10" FontWeight="Bold"
+                       Foreground="{StaticResource TextSecondaryBrush}" LetterSpacing="0.7" />
+            <Grid ColumnDefinitions="16,Auto" Height="130">
+              <Border Grid.Column="0" Width="12" CornerRadius="3"
+                      Background="{StaticResource DeviationLegendGradient}"
+                      BorderBrush="{StaticResource HairlineBorderBrush}" BorderThickness="1" />
+              <Grid Grid.Column="1" RowDefinitions="*,*,*,*,*" Margin="8,0,0,0">
+                <TextBlock Grid.Row="0" Text="{Binding DeviationLegendMaxPos}" FontSize="10.5" VerticalAlignment="Top"
+                           Foreground="{StaticResource TextPrimaryBrush}" />
+                <TextBlock Grid.Row="1" Text="{Binding DeviationLegendMidPos}" FontSize="10.5" VerticalAlignment="Center"
+                           Foreground="{StaticResource TextSecondaryBrush}" />
+                <TextBlock Grid.Row="2" Text="{Binding DeviationLegendZero}" FontSize="10.5" VerticalAlignment="Center"
+                           Foreground="{StaticResource SuccessBrush}" FontWeight="SemiBold" />
+                <TextBlock Grid.Row="3" Text="{Binding DeviationLegendMidNeg}" FontSize="10.5" VerticalAlignment="Center"
+                           Foreground="{StaticResource TextSecondaryBrush}" />
+                <TextBlock Grid.Row="4" Text="{Binding DeviationLegendMaxNeg}" FontSize="10.5" VerticalAlignment="Bottom"
+                           Foreground="{StaticResource TextPrimaryBrush}" />
+              </Grid>
+            </Grid>
+          </StackPanel>
+        </Border>
+      </Grid>
+
+      <!-- ── RIGHT INSPECTOR PANEL ──────────────────────────────────── -->
+      <Border Grid.Column="2"
+              Background="{StaticResource PanelBgBrush}"
+              BorderBrush="{StaticResource HairlineBorderBrush}"
+              BorderThickness="1,0,0,0">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Margin="12" Spacing="10">
+
+            <!-- Verdict & ArtifactCheck Card -->
+            <Border Classes="card">
+              <StackPanel Spacing="8">
+                <TextBlock Classes="section-title" Text="INSPECTOR VERDICT" />
+                <WrapPanel Orientation="Horizontal">
+                  <Border IsVisible="{Binding IsVerdictSolid}" Background="{StaticResource SuccessBgBrush}"
+                          BorderBrush="{StaticResource SuccessBrush}" BorderThickness="1" CornerRadius="4" Padding="8,3" Margin="0,0,6,4">
+                    <TextBlock Text="{Binding VerdictLabel}" FontSize="11" FontWeight="Bold" Foreground="{StaticResource SuccessBrush}" />
+                  </Border>
+                  <Border IsVisible="{Binding IsVerdictOpenShell}" Background="{StaticResource WarningBgBrush}"
+                          BorderBrush="{StaticResource WarningBrush}" BorderThickness="1" CornerRadius="4" Padding="8,3" Margin="0,0,6,4">
+                    <TextBlock Text="{Binding VerdictLabel}" FontSize="11" FontWeight="Bold" Foreground="{StaticResource WarningBrush}" />
+                  </Border>
+                  <Border IsVisible="{Binding IsVerdictInvalid}" Background="{StaticResource DangerBgBrush}"
+                          BorderBrush="{StaticResource DangerBrush}" BorderThickness="1" CornerRadius="4" Padding="8,3" Margin="0,0,6,4">
+                    <TextBlock Text="{Binding VerdictLabel}" FontSize="11" FontWeight="Bold" Foreground="{StaticResource DangerBrush}" />
+                  </Border>
+                  <Border IsVisible="{Binding !HasResult}" Background="{StaticResource InputSurfaceBrush}"
+                          BorderBrush="{StaticResource HairlineBorderBrush}" BorderThickness="1" CornerRadius="4" Padding="8,3" Margin="0,0,6,4">
+                    <TextBlock Text="AWAITING RUN" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" />
+                  </Border>
+
+                  <Border IsVisible="{Binding HasResult}" Background="{StaticResource InfoBgBrush}"
+                          BorderBrush="{StaticResource InfoBrush}" BorderThickness="1" CornerRadius="4" Padding="8,3" Margin="0,0,0,4">
+                    <TextBlock Text="{Binding ArtifactBadgeLabel}" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource InfoBrush}" />
+                  </Border>
+                </WrapPanel>
+
+                <!-- Mode / Schema / Alignment / Scan-Aware Chips -->
+                <WrapPanel Orientation="Horizontal">
+                  <Border Classes="chip" Margin="0,0,5,4">
+                    <TextBlock Text="{Binding ResolvedModeChip}" FontSize="10.5" Foreground="{StaticResource TextPrimaryBrush}" />
+                  </Border>
+                  <Border Classes="chip" Margin="0,0,5,4">
+                    <TextBlock Text="{Binding StepSchemaChip}" FontSize="10.5" Foreground="{StaticResource TextSecondaryBrush}" />
+                  </Border>
+                  <Border Classes="chip" Margin="0,0,5,4">
+                    <TextBlock Text="{Binding AlignmentChip}" FontSize="10.5" Foreground="{StaticResource TextSecondaryBrush}" />
+                  </Border>
+                  <Border Classes="chip" IsVisible="{Binding ShowScanAwareChip}" Margin="0,0,0,4">
+                    <TextBlock Text="{Binding ScanAwareChip}" FontSize="10.5" Foreground="{StaticResource InfoBrush}" />
+                  </Border>
+                </WrapPanel>
+
+                <TextBlock IsVisible="{Binding HasResult}" Text="{Binding ArtifactDetail}" FontSize="11"
+                           Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" />
+              </StackPanel>
+            </Border>
+
+            <!-- Metrology KPIs -->
+            <Border Classes="card">
+              <StackPanel Spacing="6">
+                <TextBlock Classes="section-title" Text="METROLOGY KPIs" />
+                <UniformGrid Columns="2">
+                  <Border Classes="kpi-card" Margin="0,0,4,6">
+                    <StackPanel>
+                      <TextBlock Classes="kpi-label" Text="FACES" />
+                      <TextBlock Classes="kpi-value" Text="{Binding FacesText}" />
+                    </StackPanel>
+                  </Border>
+                  <Border Classes="kpi-card" Margin="4,0,0,6">
+                    <StackPanel>
+                      <TextBlock Classes="kpi-label" Text="SOLIDS" />
+                      <TextBlock Classes="kpi-value" Text="{Binding SolidsText}" />
+                    </StackPanel>
+                  </Border>
+                  <Border Classes="kpi-card" Margin="0,0,4,6">
+                    <StackPanel>
+                      <TextBlock Classes="kpi-label" Text="VOLUME" />
+                      <TextBlock Classes="kpi-value" Text="{Binding VolumeText}" FontSize="12" />
+                    </StackPanel>
+                  </Border>
+                  <Border Classes="kpi-card" Margin="4,0,0,6">
+                    <StackPanel>
+                      <TextBlock Classes="kpi-label" Text="ELAPSED" />
+                      <TextBlock Classes="kpi-value" Text="{Binding ElapsedText}" />
+                    </StackPanel>
+                  </Border>
+                  <Border Classes="kpi-card" Margin="0,0,4,6">
+                    <StackPanel>
+                      <TextBlock Classes="kpi-label" Text="P50 (MEDIAN)" />
+                      <TextBlock Classes="kpi-value" Text="{Binding P50Text}" />
+                    </StackPanel>
+                  </Border>
+                  <Border Classes="kpi-card" Margin="4,0,0,6">
+                    <StackPanel>
+                      <TextBlock Classes="kpi-label" Text="P95" />
+                      <TextBlock Classes="kpi-value" Text="{Binding P95Text}" />
+                    </StackPanel>
+                  </Border>
+                  <Border Classes="kpi-card" Margin="0,0,4,6">
+                    <StackPanel>
+                      <TextBlock Classes="kpi-label" Text="P99" />
+                      <TextBlock Classes="kpi-value" Text="{Binding P99Text}" />
+                    </StackPanel>
+                  </Border>
+                  <Border Classes="kpi-card" Margin="4,0,0,6">
+                    <StackPanel>
+                      <TextBlock Classes="kpi-label" Text="RMS" />
+                      <TextBlock Classes="kpi-value" Text="{Binding RmsText}" />
+                    </StackPanel>
+                  </Border>
+                  <Border Classes="kpi-card" Margin="0,0,4,0">
+                    <StackPanel>
+                      <TextBlock Classes="kpi-label" Text="WITHIN ±TOL" />
+                      <TextBlock Classes="kpi-value" Text="{Binding WithinToleranceText}" Foreground="{StaticResource SuccessBrush}" />
+                    </StackPanel>
+                  </Border>
+                  <Border Classes="kpi-card" Margin="4,0,0,0">
+                    <StackPanel>
+                      <TextBlock Classes="kpi-label" Text="BLEND STRIPS" />
+                      <TextBlock Classes="kpi-value" Text="{Binding BlendStripsText}" />
+                    </StackPanel>
+                  </Border>
+                </UniformGrid>
+
+                <Border Classes="kpi-card" Margin="0,2,0,0">
+                  <StackPanel>
+                    <TextBlock Classes="kpi-label" Text="SIGNED DEVIATION RANGE [MIN, MAX]" />
+                    <TextBlock Classes="kpi-value" Text="{Binding SignedRangeText}" FontSize="12" />
+                  </StackPanel>
+                </Border>
+              </StackPanel>
+            </Border>
+
+            <!-- Surface Mix Breakdown -->
+            <Border Classes="card">
+              <StackPanel Spacing="6">
+                <TextBlock Classes="section-title" Text="SURFACE MIX BREAKDOWN" />
+                <TextBlock IsVisible="{Binding !HasSurfaceMix}" Text="Convert a mesh to inspect surface composition."
+                           FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" />
+                <ItemsControl ItemsSource="{Binding SurfaceMixItems}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:SurfaceCategoryItem">
+                      <StackPanel Spacing="2" Margin="0,3">
+                        <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+                          <Border Grid.Column="0" Width="9" Height="9" CornerRadius="2"
+                                  Background="{Binding SwatchBrush}" VerticalAlignment="Center" Margin="0,0,6,0" />
+                          <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="11.5"
+                                     Foreground="{StaticResource TextPrimaryBrush}" />
+                          <TextBlock Grid.Column="2" Text="{Binding CountText}" FontSize="11.5" FontWeight="SemiBold"
+                                     Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,6,0" />
+                          <TextBlock Grid.Column="3" Text="{Binding ShareText}" FontSize="11"
+                                     Foreground="{StaticResource TextSecondaryBrush}" />
+                        </Grid>
+                        <Border Background="{StaticResource InputSurfaceBrush}" Height="5" CornerRadius="3" HorizontalAlignment="Stretch">
+                          <Border Background="{Binding SwatchBrush}" Height="5" CornerRadius="3"
+                                  HorizontalAlignment="Left" Width="{Binding BarWidth}" />
+                        </Border>
+                      </StackPanel>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </Border>
+
+            <!-- Warnings & Import Warnings -->
+            <Border Classes="card">
+              <StackPanel Spacing="6">
+                <TextBlock Classes="section-title" Text="WARNINGS &amp; IMPORT NOTES" />
+                <TextBlock IsVisible="{Binding HasNoWarnings}" Text="No warnings recorded."
+                           FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" />
+
+                <StackPanel IsVisible="{Binding HasImportWarnings}" Spacing="3">
+                  <TextBlock Text="Import Warnings" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource WarningBrush}" />
+                  <ItemsControl ItemsSource="{Binding ImportWarnings}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="x:String">
+                        <TextBlock Text="{Binding}" FontSize="11" Foreground="{StaticResource TextPrimaryBrush}"
+                                   TextWrapping="Wrap" Margin="0,1" />
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+
+                <StackPanel IsVisible="{Binding HasWarnings}" Spacing="3" Margin="0,4,0,0">
+                  <TextBlock Text="Conversion Warnings" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource WarningBrush}" />
+                  <ItemsControl ItemsSource="{Binding Warnings}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="x:String">
+                        <TextBlock Text="{Binding}" FontSize="11" Foreground="{StaticResource TextPrimaryBrush}"
+                                   TextWrapping="Wrap" Margin="0,1" />
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+              </StackPanel>
+            </Border>
+
+          </StackPanel>
+        </ScrollViewer>
+      </Border>
+    </Grid>
+
+    <!-- ══ BOTTOM STATUS BAR ═══════════════════════════════════════════ -->
+    <Border Grid.Row="2"
+            Background="{StaticResource PanelBgBrush}"
+            BorderBrush="{StaticResource HairlineBorderBrush}"
+            BorderThickness="0,1,0,0"
+            Padding="12,6">
+      <Grid ColumnDefinitions="Auto,160,Auto,*,Auto">
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <TextBlock Text="{Binding StageText}" FontWeight="SemiBold" FontSize="11.5"
+                     Foreground="{StaticResource TextPrimaryBrush}" />
+          <TextBlock Text="{Binding StageDetailText}" FontSize="11.5"
+                     Foreground="{StaticResource TextSecondaryBrush}" />
+        </StackPanel>
+
+        <ProgressBar Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding ProgressPercent}"
+                     Height="6" Margin="12,0" VerticalAlignment="Center" />
+
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" Margin="0,0,12,0">
+          <TextBlock Text="{Binding EtaText}" FontSize="11.5" Foreground="{StaticResource InfoBrush}" />
+          <TextBlock Text="{Binding ActivityText}" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" />
+        </StackPanel>
+
+        <TextBlock Grid.Column="3" Text="{Binding StatusMessage}" FontSize="11.5"
+                   Foreground="{StaticResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis"
+                   VerticalAlignment="Center" />
+
+        <TextBlock Grid.Column="4" IsVisible="{Binding HasLastDiagnosticPath}"
+                   Text="{Binding LastDiagnosticPath, StringFormat='Diag: {0}'}"
+                   FontSize="11" Foreground="{StaticResource InfoBrush}" Margin="12,0,0,0"
+                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="360" />
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

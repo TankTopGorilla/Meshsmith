@@ -1,0 +1,73 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <ApplicationManifest Condition="Exists('app.manifest')">app.manifest</ApplicationManifest>
+    <Product>Meshsmith</Product>
+    <Company>Berke Altay</Company>
+    <AssemblyTitle>Meshsmith Cross-Platform Desktop</AssemblyTitle>
+    <Description>Mesh to solid conversion for CAD (Cross-Platform Avalonia Desktop)</Description>
+    <Version>0.3.0</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.3.10" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.10" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.10" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="11.3.10" />
+    <ProjectReference Include="../Meshsmith.Core/Meshsmith.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Meshsmith.Worker/Meshsmith.Worker.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <Target Name="CopyConversionWorker" AfterTargets="Build">
+    <PropertyGroup>
+      <_WorkerRidDir Condition="'$(RuntimeIdentifier)' != ''">../Meshsmith.Worker/bin/$(Configuration)/net8.0/$(RuntimeIdentifier)/</_WorkerRidDir>
+      <_WorkerAgnosticDir>../Meshsmith.Worker/bin/$(Configuration)/net8.0/</_WorkerAgnosticDir>
+      <_WorkerSourceDir Condition="'$(RuntimeIdentifier)' != '' and Exists('$(_WorkerRidDir)Meshsmith.Worker.dll')">$(_WorkerRidDir)</_WorkerSourceDir>
+      <_WorkerSourceDir Condition="'$(_WorkerSourceDir)' == ''">$(_WorkerAgnosticDir)</_WorkerSourceDir>
+    </PropertyGroup>
+    <ItemGroup>
+      <WorkerPayload Include="$(_WorkerSourceDir)Meshsmith.Worker.dll" />
+      <WorkerPayload Include="$(_WorkerSourceDir)Meshsmith.Worker.runtimeconfig.json" />
+      <WorkerPayload Include="$(_WorkerSourceDir)Meshsmith.Worker.deps.json" />
+      <WorkerPayload Include="$(_WorkerSourceDir)Meshsmith.Worker.exe"
+                     Condition="Exists('$(_WorkerSourceDir)Meshsmith.Worker.exe')" />
+      <WorkerPayload Include="$(_WorkerSourceDir)Meshsmith.Worker"
+                     Condition="Exists('$(_WorkerSourceDir)Meshsmith.Worker')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(WorkerPayload)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="PublishConversionWorker" AfterTargets="Publish" Condition="'$(SkipWorkerPublishCopy)' != 'true'">
+    <PropertyGroup>
+      <_WorkerRidDir Condition="'$(RuntimeIdentifier)' != ''">../Meshsmith.Worker/bin/$(Configuration)/net8.0/$(RuntimeIdentifier)/</_WorkerRidDir>
+      <_WorkerAgnosticDir>../Meshsmith.Worker/bin/$(Configuration)/net8.0/</_WorkerAgnosticDir>
+    </PropertyGroup>
+    <MSBuild Condition="'$(RuntimeIdentifier)' != '' and !Exists('$(_WorkerRidDir)Meshsmith.Worker.dll')"
+             Projects="../Meshsmith.Worker/Meshsmith.Worker.csproj"
+             Targets="Build"
+             Properties="Configuration=$(Configuration);RuntimeIdentifier=$(RuntimeIdentifier);SelfContained=false" />
+    <PropertyGroup>
+      <_WorkerSourceDir Condition="'$(RuntimeIdentifier)' != '' and Exists('$(_WorkerRidDir)Meshsmith.Worker.dll')">$(_WorkerRidDir)</_WorkerSourceDir>
+      <_WorkerSourceDir Condition="'$(_WorkerSourceDir)' == ''">$(_WorkerAgnosticDir)</_WorkerSourceDir>
+    </PropertyGroup>
+    <ItemGroup>
+      <WorkerPublish Include="$(_WorkerSourceDir)Meshsmith.Worker.dll" />
+      <WorkerPublish Include="$(_WorkerSourceDir)Meshsmith.Worker.runtimeconfig.json" />
+      <WorkerPublish Include="$(_WorkerSourceDir)Meshsmith.Worker.deps.json" />
+      <WorkerPublish Include="$(_WorkerSourceDir)Meshsmith.Worker.exe"
+                     Condition="Exists('$(_WorkerSourceDir)Meshsmith.Worker.exe') and $(_MeshsmithTargetRid.StartsWith('win-'))" />
+      <WorkerPublish Include="$(_WorkerSourceDir)Meshsmith.Worker"
+                     Condition="Exists('$(_WorkerSourceDir)Meshsmith.Worker') and !$(_MeshsmithTargetRid.StartsWith('win-'))" />
+    </ItemGroup>
+    <Copy SourceFiles="@(WorkerPublish)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

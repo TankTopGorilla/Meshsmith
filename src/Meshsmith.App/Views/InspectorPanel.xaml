@@ -16,40 +16,65 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
           </Grid.RowDefinitions>
 
           <!-- header -->
-          <Grid>
-            <TextBlock Style="{StaticResource SectionLabel}" Text="RESULT" VerticalAlignment="Center" />
-            <Border CornerRadius="9" Padding="8,3" HorizontalAlignment="Right">
-              <Border.Style>
-                <Style TargetType="Border">
-                  <Setter Property="Background" Value="{StaticResource Bg3}" />
-                  <Style.Triggers>
-                    <DataTrigger Binding="{Binding IsValid}" Value="True">
-                      <Setter Property="Background" Value="{StaticResource SuccessSoft}" />
-                    </DataTrigger>
-                  </Style.Triggers>
-                </Style>
-              </Border.Style>
-              <StackPanel Orientation="Horizontal">
-                <Ellipse Width="6" Height="6" VerticalAlignment="Center">
-                  <Ellipse.Style>
-                    <Style TargetType="Ellipse">
-                      <Setter Property="Fill" Value="{StaticResource TextMuted}" />
-                      <Style.Triggers>
-                        <DataTrigger Binding="{Binding IsValid}" Value="True">
-                          <Setter Property="Fill" Value="{StaticResource Success}" />
-                        </DataTrigger>
-                      </Style.Triggers>
-                    </Style>
-                  </Ellipse.Style>
-                </Ellipse>
-                <TextBlock Text="{Binding ValidityText}" FontSize="9.5" FontWeight="SemiBold"
-                           Margin="6,0,0,0" Foreground="{StaticResource TextSecondary}" />
-              </StackPanel>
-            </Border>
-          </Grid>
+          <StackPanel>
+            <Grid>
+              <TextBlock Style="{StaticResource SectionLabel}" Text="RESULT" VerticalAlignment="Center" />
+              <Border CornerRadius="9" Padding="8,3" HorizontalAlignment="Right">
+                <Border.Style>
+                  <Style TargetType="Border">
+                    <Setter Property="Background" Value="{StaticResource Bg3}" />
+                    <Style.Triggers>
+                      <DataTrigger Binding="{Binding IsValid}" Value="True">
+                        <Setter Property="Background" Value="{StaticResource SuccessSoft}" />
+                      </DataTrigger>
+                    </Style.Triggers>
+                  </Style>
+                </Border.Style>
+                <StackPanel Orientation="Horizontal">
+                  <Ellipse Width="6" Height="6" VerticalAlignment="Center">
+                    <Ellipse.Style>
+                      <Style TargetType="Ellipse">
+                        <Setter Property="Fill" Value="{StaticResource TextMuted}" />
+                        <Style.Triggers>
+                          <DataTrigger Binding="{Binding IsValid}" Value="True">
+                            <Setter Property="Fill" Value="{StaticResource Success}" />
+                          </DataTrigger>
+                        </Style.Triggers>
+                      </Style>
+                    </Ellipse.Style>
+                  </Ellipse>
+                  <TextBlock Text="{Binding ValidityText}" FontSize="9.5" FontWeight="SemiBold"
+                             Margin="6,0,0,0" Foreground="{StaticResource TextSecondary}" />
+                </StackPanel>
+              </Border>
+            </Grid>
+
+            <!-- Wave 2 status badges: Hybrid CAD & Scan-Aware indicator -->
+            <WrapPanel Margin="0,8,0,0" Visibility="{Binding HasResult, Converter={StaticResource BoolToVis}}">
+              <Border CornerRadius="9" Padding="8,2.5" Margin="0,0,6,0"
+                      Background="{StaticResource AccentSoft}" BorderBrush="{StaticResource Accent}" BorderThickness="1"
+                      Visibility="{Binding ShowHybridBadge, Converter={StaticResource BoolToVis}}">
+                <StackPanel Orientation="Horizontal">
+                  <Ellipse Width="5" Height="5" Fill="{StaticResource Accent}" VerticalAlignment="Center" />
+                  <TextBlock Text="{Binding HybridBadgeText}" FontSize="9.5" FontWeight="SemiBold"
+                             Margin="5,0,0,0" Foreground="{StaticResource TextPrimary}" />
+                </StackPanel>
+              </Border>
+              <Border CornerRadius="9" Padding="8,2.5"
+                      Background="{StaticResource SuccessSoft}" BorderBrush="{StaticResource Success}" BorderThickness="1"
+                      Visibility="{Binding IsScanAwareApplied, Converter={StaticResource BoolToVis}}">
+                <StackPanel Orientation="Horizontal">
+                  <Ellipse Width="5" Height="5" Fill="{StaticResource Success}" VerticalAlignment="Center" />
+                  <TextBlock Text="{Binding ScanAwareBadgeText}" FontSize="9.5" FontWeight="SemiBold"
+                             Margin="5,0,0,0" Foreground="{StaticResource TextSecondary}" />
+                </StackPanel>
+              </Border>
+            </WrapPanel>
+          </StackPanel>
 
           <!-- empty state -->
           <Border Grid.Row="1" Margin="0,20,0,0" Padding="0,26" Visibility="{Binding HasResult, Converter={StaticResource BoolToVisInverse}}">
@@ -104,7 +129,12 @@
 
           <!-- surface mix -->
           <StackPanel Grid.Row="2" Margin="0,20,0,0" Visibility="{Binding HasResult, Converter={StaticResource BoolToVis}}">
-            <TextBlock Style="{StaticResource SectionLabel}" Text="SURFACE MIX" Margin="0,0,0,10" />
+            <Grid Margin="0,0,0,10">
+              <TextBlock Style="{StaticResource SectionLabel}" Text="SURFACE MIX" VerticalAlignment="Center" />
+              <TextBlock Text="{Binding HybridMixSummaryText}" FontSize="10.5" HorizontalAlignment="Right"
+                         Foreground="{StaticResource Accent}" VerticalAlignment="Center"
+                         Visibility="{Binding HasHybridMixSummary, Converter={StaticResource BoolToVis}}" />
+            </Grid>
             <Border Height="8" CornerRadius="4" Background="{StaticResource Bg3}" ClipToBounds="True"
                     Visibility="{Binding HasMix, Converter={StaticResource BoolToVis}}">
               <StackPanel Orientation="Horizontal">
@@ -244,8 +274,98 @@
             </Border>
           </StackPanel>
 
-          <!-- details -->
+          <!-- interactive datum face selection -->
           <StackPanel Grid.Row="3" Margin="0,20,0,0" Visibility="{Binding HasResult, Converter={StaticResource BoolToVis}}">
+            <TextBlock Style="{StaticResource SectionLabel}" Text="DATUM FACE" Margin="0,0,0,8" />
+
+            <ListBox ItemsSource="{Binding InspectedFaces}"
+                     SelectedItem="{Binding SelectedFace, Mode=TwoWay}"
+                     MaxHeight="104" Padding="2"
+                     Background="{StaticResource Bg2}" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     AutomationProperties.Name="Converted faces list"
+                     Visibility="{Binding HasInspectedFaces, Converter={StaticResource BoolToVis}}">
+              <ListBox.ItemContainerStyle>
+                <Style TargetType="ListBoxItem">
+                  <Setter Property="Foreground" Value="{StaticResource TextSecondary}" />
+                  <Setter Property="Background" Value="Transparent" />
+                  <Setter Property="Padding" Value="6,4" />
+                  <Setter Property="Cursor" Value="Hand" />
+                  <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+                  <Setter Property="Template">
+                    <Setter.Value>
+                      <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="ItemRoot" Background="{TemplateBinding Background}"
+                                CornerRadius="3" Padding="{TemplateBinding Padding}"
+                                BorderThickness="1" BorderBrush="Transparent">
+                          <ContentPresenter />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                          <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="ItemRoot" Property="Background" Value="{StaticResource Bg3}" />
+                            <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+                          </Trigger>
+                          <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="ItemRoot" Property="Background" Value="{StaticResource AccentSoft}" />
+                            <Setter TargetName="ItemRoot" Property="BorderBrush" Value="{StaticResource Accent}" />
+                            <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+                          </Trigger>
+                        </ControlTemplate.Triggers>
+                      </ControlTemplate>
+                    </Setter.Value>
+                  </Setter>
+                </Style>
+              </ListBox.ItemContainerStyle>
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <TextBlock Text="{Binding DisplayLabel}" FontSize="10.5"
+                             TextTrimming="CharacterEllipsis" Typography.NumeralAlignment="Tabular" />
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+
+            <TextBlock Text="{Binding SelectedFaceLabel}" FontSize="11" Margin="0,7,0,0"
+                       Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis"
+                       ToolTip="{Binding SelectedFaceLabel}"
+                       Visibility="{Binding HasSelectedFace, Converter={StaticResource BoolToVis}}" />
+            <TextBlock Text="Click any converted face in the 3D viewport or list to pick Datum Z."
+                       FontSize="10.5" Margin="0,6,0,0" Foreground="{StaticResource TextMuted}"
+                       TextWrapping="Wrap"
+                       Visibility="{Binding HasSelectedFace, Converter={StaticResource BoolToVisInverse}}" />
+
+            <Button Style="{StaticResource GhostButton}" Margin="0,8,0,0" Height="26" Padding="10,0"
+                    HorizontalAlignment="Stretch"
+                    Command="{Binding UseSelectedFaceAsDatumCommand}"
+                    AutomationProperties.Name="Use Selected Face as Datum Z"
+                    ToolTip="Set the selected face normal as the 3-2-1 Datum +Z axis and switch Alignment to 3-2-1 Datum">
+              <TextBlock Text="Use Selected Face as Datum Z" FontSize="11" />
+            </Button>
+
+            <Border Margin="0,8,0,0" Padding="8,5" CornerRadius="5"
+                    Background="{StaticResource AccentSoft}" BorderBrush="{StaticResource Accent}"
+                    BorderThickness="1"
+                    Visibility="{Binding HasCustomDatumNormal, Converter={StaticResource BoolToVis}}">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{Binding CustomDatumLabel}" FontSize="10.5" FontWeight="SemiBold"
+                           Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" ToolTip="{Binding CustomDatumLabel}" />
+                <Button Grid.Column="1" Style="{StaticResource IconButton}" Width="18" Height="18"
+                        Margin="6,0,0,0" Command="{Binding ClearCustomDatumCommand}"
+                        AutomationProperties.Name="Clear custom datum normal"
+                        ToolTip="Clear custom Datum Z override">
+                  <Path Data="M4,4 L12,12 M12,4 L4,12" Stroke="{StaticResource TextPrimary}" StrokeThickness="1.3"
+                        StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="9" Height="9" Stretch="Uniform" />
+                </Button>
+              </Grid>
+            </Border>
+          </StackPanel>
+
+          <!-- details -->
+          <StackPanel Grid.Row="4" Margin="0,20,0,0" Visibility="{Binding HasResult, Converter={StaticResource BoolToVis}}">
             <TextBlock Style="{StaticResource SectionLabel}" Text="DETAILS" Margin="0,0,0,8" />
             <Grid Height="24" Visibility="{Binding HasFormatUnits, Converter={StaticResource BoolToVis}}">
               <TextBlock Text="Units" FontSize="11.5" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" />
@@ -258,9 +378,19 @@
               <TextBlock Text="{Binding CoverageText}" FontSize="11.5" HorizontalAlignment="Right"
                          Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
             </Grid>
-            <Grid Height="24" Visibility="{Binding IsFreeformResult, Converter={StaticResource BoolToVis}}">
+            <Grid Height="24" Visibility="{Binding ShowNurbsFitDetail, Converter={StaticResource BoolToVis}}">
               <TextBlock Text="NURBS fit" FontSize="11.5" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" />
               <TextBlock Text="{Binding FreeformDeviationDetailText}" FontSize="11.5" HorizontalAlignment="Right"
+                         Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+            </Grid>
+            <Grid Height="24" Visibility="{Binding IsScanAwareApplied, Converter={StaticResource BoolToVis}}">
+              <TextBlock Text="Scan-aware" FontSize="11.5" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" />
+              <TextBlock Text="{Binding ScanAwareDetailText}" FontSize="11.5" HorizontalAlignment="Right"
+                         Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+            </Grid>
+            <Grid Height="24" Visibility="{Binding HasBlendStripsBridged, Converter={StaticResource BoolToVis}}">
+              <TextBlock Text="Blend strips" FontSize="11.5" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" />
+              <TextBlock Text="{Binding BlendStripsBridgedText}" FontSize="11.5" HorizontalAlignment="Right"
                          Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
             </Grid>
             <Grid Height="24" Visibility="{Binding HasWallThickness, Converter={StaticResource BoolToVis}}">
@@ -268,6 +398,33 @@
               <TextBlock Text="{Binding WallThicknessText}" FontSize="11.5" HorizontalAlignment="Right"
                          Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
             </Grid>
+            <StackPanel Visibility="{Binding HasMetrologyStats, Converter={StaticResource BoolToVis}}">
+              <Grid Height="24">
+                <TextBlock Text="RMS deviation" FontSize="11.5" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding RmsDeviationText}" FontSize="11.5" HorizontalAlignment="Right"
+                           Foreground="{StaticResource TextSecondary}" Typography.NumeralAlignment="Tabular"
+                           VerticalAlignment="Center" />
+              </Grid>
+              <Grid Height="24">
+                <TextBlock Text="P95 deviation" FontSize="11.5" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding P95DeviationText}" FontSize="11.5" HorizontalAlignment="Right"
+                           Foreground="{StaticResource TextSecondary}" Typography.NumeralAlignment="Tabular"
+                           VerticalAlignment="Center" />
+              </Grid>
+              <Grid Height="24">
+                <TextBlock Text="Signed range" FontSize="11.5" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding SignedRangeText}" FontSize="11.5" HorizontalAlignment="Right"
+                           Foreground="{StaticResource TextSecondary}" Typography.NumeralAlignment="Tabular"
+                           TextTrimming="CharacterEllipsis" MaxWidth="210" ToolTip="{Binding SignedRangeText}"
+                           VerticalAlignment="Center" />
+              </Grid>
+              <Grid Height="24">
+                <TextBlock Text="Within ±tol" FontSize="11.5" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding WithinToleranceText}" FontSize="11.5" HorizontalAlignment="Right"
+                           Foreground="{StaticResource TextSecondary}" Typography.NumeralAlignment="Tabular"
+                           VerticalAlignment="Center" />
+              </Grid>
+            </StackPanel>
             <Grid Height="24">
               <TextBlock Text="Fit tolerance" FontSize="11.5" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" />
               <TextBlock Text="{Binding ToleranceText}" FontSize="11.5" HorizontalAlignment="Right"
@@ -293,10 +450,20 @@
               <TextBlock Text="{Binding KindText}" FontSize="11.5" HorizontalAlignment="Right"
                          Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
             </Grid>
+            <Grid Height="24">
+              <TextBlock Text="STEP schema" FontSize="11.5" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" />
+              <TextBlock Text="{Binding StepSchemaText}" FontSize="11.5" HorizontalAlignment="Right"
+                         Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+            </Grid>
+            <Grid Height="24" Visibility="{Binding HasAlignmentApplied, Converter={StaticResource BoolToVis}}">
+              <TextBlock Text="Alignment" FontSize="11.5" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" />
+              <TextBlock Text="{Binding AlignmentAppliedText}" FontSize="11.5" HorizontalAlignment="Right"
+                         Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+            </Grid>
           </StackPanel>
 
           <!-- warnings -->
-          <StackPanel Grid.Row="4" Margin="0,20,0,0" Visibility="{Binding HasResult, Converter={StaticResource BoolToVis}}">
+          <StackPanel Grid.Row="5" Margin="0,20,0,0" Visibility="{Binding HasResult, Converter={StaticResource BoolToVis}}">
             <TextBlock Style="{StaticResource SectionLabel}" Text="WARNINGS" Margin="0,0,0,8" />
             <ItemsControl ItemsSource="{Binding Warnings}">
               <ItemsControl.ItemTemplate>
@@ -316,6 +483,37 @@
             </ItemsControl>
             <TextBlock Text="None" FontSize="11.5" Foreground="{StaticResource TextMuted}"
                        Visibility="{Binding HasWarnings, Converter={StaticResource BoolToVisInverse}}" />
+          </StackPanel>
+
+          <!-- export actions -->
+          <StackPanel Grid.Row="6" Margin="0,20,0,0" Visibility="{Binding HasResult, Converter={StaticResource BoolToVis}}">
+            <TextBlock Style="{StaticResource SectionLabel}" Text="EXPORT" Margin="0,0,0,8" />
+            <UniformGrid Columns="2">
+              <Button Style="{StaticResource GhostButton}" Margin="0,0,4,6" Height="28" Padding="8,0"
+                      Command="{Binding SaveStepCommand}"
+                      AutomationProperties.Name="Export STEP"
+                      ToolTip="Save STEP file (Ctrl+S)">
+                <TextBlock Text="Save STEP" FontSize="11" />
+              </Button>
+              <Button Style="{StaticResource GhostButton}" Margin="4,0,0,6" Height="28" Padding="8,0"
+                      Command="{Binding SaveIgesCommand}"
+                      AutomationProperties.Name="Export IGES"
+                      ToolTip="Save IGES file (Ctrl+Shift+S)">
+                <TextBlock Text="Save IGES" FontSize="11" />
+              </Button>
+              <Button Style="{StaticResource GhostButton}" Margin="0,0,4,0" Height="28" Padding="8,0"
+                      Command="{Binding ExportSectionsCommand}"
+                      AutomationProperties.Name="Export 2D Sections"
+                      ToolTip="Slice XY, XZ, and YZ cross-sections to CAD DXF R12 and engineering SVG files">
+                <TextBlock Text="Export 2D Sections" FontSize="11" />
+              </Button>
+              <Button Style="{StaticResource GhostButton}" Margin="4,0,0,0" Height="28" Padding="8,0"
+                      Command="{Binding ExportHtmlReportCommand}"
+                      AutomationProperties.Name="Export Report"
+                      ToolTip="Save standalone offline HTML metrology and inspection report">
+                <TextBlock Text="Export Report" FontSize="11" />
+              </Button>
+            </UniformGrid>
           </StackPanel>
         </Grid>
       </ScrollViewer>

@@ -2,6 +2,7 @@ using System.IO;
 using Meshsmith.App.Services;
 using Meshsmith.App.ViewModels;
 using Meshsmith.Core.Export;
+using Meshsmith.Core.Import;
 using Meshsmith.Core.Pipeline;
 using Xunit;
 

@@ -1,5 +1,9 @@
+using System.Runtime.InteropServices;
 using Meshsmith.Core.Brep;
+using Meshsmith.Core.Geometry;
+using Meshsmith.Core.Mesh;
 using Meshsmith.Core.Report;
+using Meshsmith.Core.Validation;
 using OCC.Core.BRep;
 using OCC.Core.BRepAdaptor;
 using OCC.Core.BRepTopAdaptor;
@@ -34,7 +38,15 @@ public static class PreviewMeshWriter
     public static double AdaptiveDeflection(double diagonalMm) =>
         Math.Clamp(diagonalMm > 1e-6 ? diagonalMm * 0.001 : 0.2, 0.02, 1.5);
 
-    public static PreviewMeshData BuildFromShape(TopoDS_Shape shape, double diagonalMm, CancellationToken cancellationToken = default)
+    public static PreviewMeshData BuildFromShape(TopoDS_Shape shape, double diagonalMm, CancellationToken cancellationToken = default) =>
+        BuildFromShape(shape, diagonalMm, sourceMesh: null, toleranceMm: 0.0, cancellationToken);
+
+    public static PreviewMeshData BuildFromShape(
+        TopoDS_Shape shape,
+        double diagonalMm,
+        MeshData? sourceMesh,
+        double toleranceMm,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(shape);
 
@@ -111,16 +123,91 @@ public static class PreviewMeshWriter
             faceExplorer.Next();
         }
 
+        TriangleGrid? grid = sourceMesh is not null && sourceMesh.TriangleCount > 0
+            ? new TriangleGrid(sourceMesh)
+            : null;
+        List<double>? allSignedSamples = grid is not null ? new List<double>() : null;
+
         var buckets = new List<PreviewSurfaceBucket>(kindCount);
         for (int k = 0; k < kindCount; k++)
         {
-            if (idxByKind[k].Count > 0)
-                buckets.Add(new PreviewSurfaceBucket(
-                    (PreviewSurfaceKind)k,
-                    posByKind[k].ToArray(),
-                    idxByKind[k].ToArray(),
-                    nrmByKind[k].ToArray(),
-                    curvByKind[k].ToArray()));
+            if (idxByKind[k].Count == 0) continue;
+
+            var positionsArr = posByKind[k].ToArray();
+            var normalsArr = nrmByKind[k].ToArray();
+            var curvaturesArr = curvByKind[k].ToArray();
+            var indicesArr = idxByKind[k].ToArray();
+            float[]? signedDeviations = null;
+
+            if (grid is not null)
+            {
+                int vertexCount = positionsArr.Length / 3;
+                signedDeviations = new float[vertexCount];
+                var rawSamples = new double[vertexCount];
+                if (vertexCount >= 512)
+                {
+                    var localSigned = signedDeviations;
+                    Parallel.For(0, vertexCount, new ParallelOptions { CancellationToken = cancellationToken }, v =>
+                    {
+                        int o = v * 3;
+                        var pos = new Vec3(positionsArr[o], positionsArr[o + 1], positionsArr[o + 2]);
+                        var nrm = new Vec3(normalsArr[o], normalsArr[o + 1], normalsArr[o + 2]);
+                        double d = grid.SignedDistanceToSurface(pos, nrm);
+                        if (!double.IsFinite(d)) d = 0.0;
+
+                        float df = (float)d;
+                        if (!float.IsFinite(df)) df = 0f;
+                        localSigned[v] = df;
+                        rawSamples[v] = d;
+                    });
+                }
+                else
+                {
+                    for (int v = 0; v < vertexCount; v++)
+                    {
+                        if ((v & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
+                        int o = v * 3;
+                        var pos = new Vec3(positionsArr[o], positionsArr[o + 1], positionsArr[o + 2]);
+                        var nrm = new Vec3(normalsArr[o], normalsArr[o + 1], normalsArr[o + 2]);
+                        double d = grid.SignedDistanceToSurface(pos, nrm);
+                        if (!double.IsFinite(d)) d = 0.0;
+
+                        float df = (float)d;
+                        if (!float.IsFinite(df)) df = 0f;
+                        signedDeviations[v] = df;
+                        rawSamples[v] = d;
+                    }
+                }
+                allSignedSamples!.AddRange(rawSamples);
+            }
+
+            buckets.Add(new PreviewSurfaceBucket(
+                (PreviewSurfaceKind)k,
+                positionsArr,
+                indicesArr,
+                normalsArr,
+                curvaturesArr,
+                signedDeviations));
+        }
+
+        PreviewDeviationSummary? deviationSummary = null;
+        if (allSignedSamples is not null && allSignedSamples.Count > 0)
+        {
+            var stats = DeviationStats.FromSignedSamples(CollectionsMarshal.AsSpan(allSignedSamples), toleranceMm);
+            if (stats.SampleCount > 0)
+            {
+                deviationSummary = new PreviewDeviationSummary(
+                    MinSignedMm: SanitizeFloat((float)stats.MinSigned),
+                    MaxSignedMm: SanitizeFloat((float)stats.MaxSigned),
+                    MaxAbsMm: SanitizeFloat((float)stats.MaxAbs),
+                    RmsMm: SanitizeFloat((float)stats.Rms),
+                    P50Mm: SanitizeFloat((float)stats.P50),
+                    P95Mm: SanitizeFloat((float)stats.P95),
+                    P99Mm: SanitizeFloat((float)stats.P99),
+                    WithinToleranceShare: SanitizeFloat((float)stats.WithinToleranceShare),
+                    ToleranceMm: SanitizeFloat((float)stats.ToleranceMm),
+                    SampleCount: stats.SampleCount);
+            }
         }
 
         var edgeSegments = ExtractEdgeSegments(shape, cancellationToken);
@@ -128,14 +215,25 @@ public static class PreviewMeshWriter
         GC.KeepAlive(meshed);
         GC.KeepAlive(shape);
 
-        return new PreviewMeshData(buckets, edgeSegments, isoSegments);
+        return new PreviewMeshData(buckets, edgeSegments, isoSegments, deviationSummary);
     }
 
-    public static void WriteFromShape(TopoDS_Shape shape, string path, double diagonalMm, CancellationToken cancellationToken = default)
+    public static void WriteFromShape(TopoDS_Shape shape, string path, double diagonalMm, CancellationToken cancellationToken = default) =>
+        WriteFromShape(shape, path, diagonalMm, sourceMesh: null, toleranceMm: 0.0, cancellationToken);
+
+    public static void WriteFromShape(
+        TopoDS_Shape shape,
+        string path,
+        double diagonalMm,
+        MeshData? sourceMesh,
+        double toleranceMm,
+        CancellationToken cancellationToken = default)
     {
-        var data = BuildFromShape(shape, diagonalMm, cancellationToken);
+        var data = BuildFromShape(shape, diagonalMm, sourceMesh, toleranceMm, cancellationToken);
         PreviewMeshCodec.Write(path, data);
     }
+
+    private static float SanitizeFloat(float value) => float.IsFinite(value) ? value : 0f;
 
     private static BRepAdaptor_Surface? TryCreateAdaptor(TopoDS_Face face)
     {

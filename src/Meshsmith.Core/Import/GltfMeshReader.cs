@@ -63,16 +63,23 @@ public sealed class GltfMeshReader : IMeshReader
         if (scene is null)
             throw new MeshFormatException($"'{name}' holds no scene to read", "no scene");
 
-        double scale = options.TreatNumbersAsMillimetres == true ? 1.0 : 1000.0;
-        string note = options.TreatNumbersAsMillimetres == true
-            ? "glTF · metres · ×1 (treated as mm)"
-            : "glTF · metres · ×1000";
+        var resolved = (options ?? new MeshReadOptions()).ResolveScale(formatDefaultIsMetres: true);
+        double scale = resolved.ScaleToMillimetres;
+        string note = resolved.ResolvedMode switch
+        {
+            InputUnitMode.Millimetres => "glTF · metres · ×1 (treated as mm)",
+            InputUnitMode.Centimetres => "glTF · centimetres (user override) · ×10",
+            InputUnitMode.Metres => "glTF · metres · ×1000",
+            InputUnitMode.Inches => "glTF · inches (user override) · ×25.4",
+            _ => $"glTF · custom scale · ×{MeshReadOptions.FormatCustomScaleToken(scale)}"
+        };
 
         var points = new List<Vec3>();
         var warnings = new List<string>();
         var skipped = new SortedDictionary<string, int>(StringComparer.Ordinal);
         var meshes = new HashSet<SharpGLTF.Schema2.Mesh>();
         int meshNodes = 0;
+        int skippedNonFiniteTris = 0;
 
         void Walk(Node node)
         {
@@ -105,9 +112,17 @@ public sealed class GltfMeshReader : IMeshReader
                     // primitives, so this is the only triangulation path the reader needs.
                     foreach (var (a, b, c) in primitive.GetTriangleIndices())
                     {
-                        points.Add(Emit(positions[a], world, scale));
-                        points.Add(Emit(positions[b], world, scale));
-                        points.Add(Emit(positions[c], world, scale));
+                        var p0 = Emit(positions[a], world, scale);
+                        var p1 = Emit(positions[b], world, scale);
+                        var p2 = Emit(positions[c], world, scale);
+                        if (!p0.IsFinite || !p1.IsFinite || !p2.IsFinite)
+                        {
+                            skippedNonFiniteTris++;
+                            continue;
+                        }
+                        points.Add(p0);
+                        points.Add(p1);
+                        points.Add(p2);
                     }
                 }
             }
@@ -120,6 +135,9 @@ public sealed class GltfMeshReader : IMeshReader
         foreach (var (mode, count) in skipped)
             warnings.Add($"{count} {mode} primitive(s) were skipped: only triangles can become a solid");
 
+        if (skippedNonFiniteTris > 0)
+            warnings.Add($"glTF skipped {skippedNonFiniteTris} triangle(s) with non-finite coordinates");
+
         int instances = meshNodes - meshes.Count;
         if (instances > 0)
             warnings.Add($"the scene uses {meshes.Count} mesh(es) across {meshNodes} node instances; " +
@@ -127,8 +145,9 @@ public sealed class GltfMeshReader : IMeshReader
 
         if (points.Count == 0)
             throw new MeshFormatException(
-                $"'{name}' holds no triangle geometry ({meshNodes} mesh node(s)" +
+                $"'{name}' holds no valid finite triangle geometry ({meshNodes} mesh node(s)" +
                 (skipped.Count > 0 ? $"; skipped {string.Join(", ", skipped.Select(kv => $"{kv.Value} {kv.Key}"))}" : "") +
+                (skippedNonFiniteTris > 0 ? $"; skipped {skippedNonFiniteTris} non-finite triangle(s)" : "") +
                 ")", "no triangle geometry");
 
         byteProgress?.Report(1.0);

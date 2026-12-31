@@ -3,10 +3,13 @@
     <Project Path="src/Meshsmith.App/Meshsmith.App.csproj" />
     <Project Path="src/Meshsmith.Cli/Meshsmith.Cli.csproj" />
     <Project Path="src/Meshsmith.Core/Meshsmith.Core.csproj" />
+    <Project Path="src/Meshsmith.Desktop/Meshsmith.Desktop.csproj" />
+    <Project Path="src/Meshsmith.Mcp/Meshsmith.Mcp.csproj" />
     <Project Path="src/Meshsmith.Worker/Meshsmith.Worker.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Meshsmith.App.Tests/Meshsmith.App.Tests.csproj" />
     <Project Path="tests/Meshsmith.Core.Tests/Meshsmith.Core.Tests.csproj" />
+    <Project Path="tests/Meshsmith.Desktop.Tests/Meshsmith.Desktop.Tests.csproj" />
   </Folder>
 </Solution>

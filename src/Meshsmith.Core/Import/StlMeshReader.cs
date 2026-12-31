@@ -22,24 +22,56 @@ public sealed class StlMeshReader : IMeshReader
     {
         byteProgress?.Report(0.0);
 
-        var soup = StlReader.Read(path, byteProgress, token);
-        bool asMetres = options.TreatNumbersAsMillimetres == false;
-        double scale = asMetres ? 1000.0 : 1.0;
+        var (soup, skippedNonFinite) = StlReader.ReadWithDiagnostics(path, byteProgress, token);
+        var resolved = (options ?? new MeshReadOptions()).ResolveScale(formatDefaultIsMetres: false);
+        double scale = resolved.ScaleToMillimetres;
 
-        if (asMetres)
+        if (Math.Abs(scale - 1.0) > 1e-12)
         {
-            var scaled = new Geometry.Vec3[soup.Points.Length];
-            for (int i = 0; i < soup.Points.Length; i++)
-                scaled[i] = soup.Points[i] * scale;
-            soup = new TriangleSoup { Points = scaled };
+            int srcPoints = soup.Points.Length;
+            var scaled = new List<Geometry.Vec3>(srcPoints);
+            for (int t = 0; t + 2 < srcPoints; t += 3)
+            {
+                var p0 = soup.Points[t] * scale;
+                var p1 = soup.Points[t + 1] * scale;
+                var p2 = soup.Points[t + 2] * scale;
+                if (p0.IsFinite && p1.IsFinite && p2.IsFinite)
+                {
+                    scaled.Add(p0);
+                    scaled.Add(p1);
+                    scaled.Add(p2);
+                }
+                else
+                {
+                    skippedNonFinite++;
+                }
+            }
+            if (srcPoints > 0 && scaled.Count == 0)
+                throw new StlFormatException(
+                    $"STL '{Path.GetFileName(path)}' contains no valid finite triangles after scaling ({skippedNonFinite} skipped)");
+            soup = new TriangleSoup { Points = scaled.ToArray() };
         }
+
+        string unitNote = resolved.ResolvedMode switch
+        {
+            InputUnitMode.Millimetres => "STL · millimetres",
+            InputUnitMode.Centimetres => "STL · centimetres (user override) · ×10",
+            InputUnitMode.Metres => "STL · metres (user override) · ×1000",
+            InputUnitMode.Inches => "STL · inches (user override) · ×25.4",
+            _ => $"STL · custom scale · ×{MeshReadOptions.FormatCustomScaleToken(scale)}"
+        };
+
+        var warnings = new List<string>();
+        if (skippedNonFinite > 0)
+            warnings.Add($"STL skipped {skippedNonFinite} triangle(s) with non-finite coordinates");
 
         return new MeshReadResult
         {
             Soup = soup,
             Format = Format,
-            UnitNote = asMetres ? "STL · metres (user override) · ×1000" : "STL · millimetres",
-            AppliedScale = scale
+            UnitNote = unitNote,
+            AppliedScale = scale,
+            Warnings = warnings
         };
     }
 }

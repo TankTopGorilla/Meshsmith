@@ -34,10 +34,16 @@ public sealed class PlyMeshReader : IMeshReader
         token.ThrowIfCancellationRequested();
         byteProgress?.Report(0.0);
 
-        double scale = options.TreatNumbersAsMillimetres == false ? 1000.0 : 1.0;
-        string unitNote = scale == 1000.0
-            ? "PLY · metres (user override) · ×1000"
-            : "PLY · millimetres (assumed)";
+        var resolved = (options ?? new MeshReadOptions()).ResolveScale(formatDefaultIsMetres: false);
+        double scale = resolved.ScaleToMillimetres;
+        string unitNote = resolved.ResolvedMode switch
+        {
+            InputUnitMode.Millimetres => "PLY · millimetres (assumed)",
+            InputUnitMode.Centimetres => "PLY · centimetres (user override) · ×10",
+            InputUnitMode.Metres => "PLY · metres (user override) · ×1000",
+            InputUnitMode.Inches => "PLY · inches (user override) · ×25.4",
+            _ => $"PLY · custom scale · ×{MeshReadOptions.FormatCustomScaleToken(scale)}"
+        };
 
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
         var (format, elements, dataOffset) = ParseHeader(fs, path);
@@ -47,13 +53,14 @@ public sealed class PlyMeshReader : IMeshReader
 
         Vec3[] verts = [];
         var pts = new List<Vec3>();
+        int skippedNonFiniteTris = 0;
 
         try
         {
             if (format == PlyFormat.Ascii)
-                ReadAsciiBody(fs, elements, scale, ref verts, pts, totalBytes, byteProgress, token);
+                ReadAsciiBody(fs, elements, scale, ref verts, pts, ref skippedNonFiniteTris, totalBytes, byteProgress, token);
             else
-                ReadBinaryBody(fs, elements, format == PlyFormat.BinaryBigEndian, scale, ref verts, pts, totalBytes, byteProgress, token);
+                ReadBinaryBody(fs, elements, format == PlyFormat.BinaryBigEndian, scale, ref verts, pts, ref skippedNonFiniteTris, totalBytes, byteProgress, token);
         }
         catch (Exception ex) when (ex is FormatException or OverflowException or IndexOutOfRangeException or EndOfStreamException)
         {
@@ -61,7 +68,15 @@ public sealed class PlyMeshReader : IMeshReader
         }
 
         if (pts.Count == 0)
-            throw new MeshFormatException($"PLY file '{Path.GetFileName(path)}' contains no triangle faces.", "no triangle geometry");
+            throw new MeshFormatException(
+                skippedNonFiniteTris > 0
+                    ? $"PLY file '{Path.GetFileName(path)}' contains no valid finite triangle faces ({skippedNonFiniteTris} non-finite triangle(s) skipped)."
+                    : $"PLY file '{Path.GetFileName(path)}' contains no triangle faces.",
+                "no triangle geometry");
+
+        var warnings = new List<string>();
+        if (skippedNonFiniteTris > 0)
+            warnings.Add($"PLY skipped {skippedNonFiniteTris} triangle(s) with non-finite coordinates");
 
         byteProgress?.Report(1.0);
         return new MeshReadResult
@@ -69,7 +84,8 @@ public sealed class PlyMeshReader : IMeshReader
             Soup = new TriangleSoup { Points = pts.ToArray() },
             Format = Format,
             UnitNote = unitNote,
-            AppliedScale = scale
+            AppliedScale = scale,
+            Warnings = warnings
         };
     }
 
@@ -150,7 +166,7 @@ public sealed class PlyMeshReader : IMeshReader
 
     private static void ReadAsciiBody(
         FileStream fs, List<PlyElement> elements, double scale,
-        ref Vec3[] verts, List<Vec3> pts, long totalBytes,
+        ref Vec3[] verts, List<Vec3> pts, ref int skippedNonFiniteTris, long totalBytes,
         IProgress<double>? byteProgress, CancellationToken token)
     {
         using var sr = new StreamReader(fs, Encoding.ASCII, detectEncodingFromByteOrderMarks: false, bufferSize: 1 << 16, leaveOpen: true);
@@ -175,9 +191,9 @@ public sealed class PlyMeshReader : IMeshReader
                         ?? throw new MeshFormatException("Unexpected EOF in PLY vertex section.", "truncated ply");
                     var tok = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
                     verts[i] = new Vec3(
-                        double.Parse(tok[ix], CultureInfo.InvariantCulture) * scale,
-                        double.Parse(tok[iy], CultureInfo.InvariantCulture) * scale,
-                        double.Parse(tok[iz], CultureInfo.InvariantCulture) * scale);
+                        ParsePlyDouble(tok[ix]) * scale,
+                        ParsePlyDouble(tok[iy]) * scale,
+                        ParsePlyDouble(tok[iz]) * scale);
                 }
             }
             else if (elem.Name == "face")
@@ -218,9 +234,16 @@ public sealed class PlyMeshReader : IMeshReader
                                     int i2 = int.Parse(tok[cursor + k + 1], CultureInfo.InvariantCulture);
                                     if (i1 >= 0 && i1 < verts.Length && i2 >= 0 && i2 < verts.Length)
                                     {
+                                        var v1 = verts[i1];
+                                        var v2 = verts[i2];
+                                        if (!v0.IsFinite || !v1.IsFinite || !v2.IsFinite)
+                                        {
+                                            skippedNonFiniteTris++;
+                                            continue;
+                                        }
                                         pts.Add(v0);
-                                        pts.Add(verts[i1]);
-                                        pts.Add(verts[i2]);
+                                        pts.Add(v1);
+                                        pts.Add(v2);
                                     }
                                 }
                             }
@@ -236,6 +259,21 @@ public sealed class PlyMeshReader : IMeshReader
         }
     }
 
+    private static double ParsePlyDouble(string tok)
+    {
+        if (double.TryParse(tok, NumberStyles.Float, CultureInfo.InvariantCulture, out double d))
+            return d;
+        if (tok.Equals("inf", StringComparison.OrdinalIgnoreCase) ||
+            tok.Equals("+inf", StringComparison.OrdinalIgnoreCase))
+            return double.PositiveInfinity;
+        if (tok.Equals("-inf", StringComparison.OrdinalIgnoreCase))
+            return double.NegativeInfinity;
+        if (tok.Equals("-nan", StringComparison.OrdinalIgnoreCase) ||
+            tok.Equals("+nan", StringComparison.OrdinalIgnoreCase))
+            return double.NaN;
+        return double.Parse(tok, NumberStyles.Float, CultureInfo.InvariantCulture);
+    }
+
     private static string? NextNonEmptyLine(StreamReader sr)
     {
         string? line;
@@ -246,7 +284,7 @@ public sealed class PlyMeshReader : IMeshReader
 
     private static void ReadBinaryBody(
         FileStream fs, List<PlyElement> elements, bool bigEndian, double scale,
-        ref Vec3[] verts, List<Vec3> pts, long totalBytes,
+        ref Vec3[] verts, List<Vec3> pts, ref int skippedNonFiniteTris, long totalBytes,
         IProgress<double>? byteProgress, CancellationToken token)
     {
         using var br = new BinaryReader(fs, Encoding.ASCII, leaveOpen: true);
@@ -327,9 +365,16 @@ public sealed class PlyMeshReader : IMeshReader
                                     int i1 = idxBuf[k], i2 = idxBuf[k + 1];
                                     if (i1 >= 0 && i1 < verts.Length && i2 >= 0 && i2 < verts.Length)
                                     {
+                                        var v1 = verts[i1];
+                                        var v2 = verts[i2];
+                                        if (!v0.IsFinite || !v1.IsFinite || !v2.IsFinite)
+                                        {
+                                            skippedNonFiniteTris++;
+                                            continue;
+                                        }
                                         pts.Add(v0);
-                                        pts.Add(verts[i1]);
-                                        pts.Add(verts[i2]);
+                                        pts.Add(v1);
+                                        pts.Add(v2);
                                     }
                                 }
                             }

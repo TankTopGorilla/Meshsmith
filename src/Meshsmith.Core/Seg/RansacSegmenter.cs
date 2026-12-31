@@ -110,6 +110,14 @@ public static class RansacSegmenter
 
         /// <summary>Normal continuity for that patch, in degrees.</summary>
         public double TorusPatchDihedralDeg { get; init; } = 25;
+
+        /// <summary>
+        /// Optional normal-consistency gate in degrees. When <c>null</c> (default), only point-to-surface
+        /// distance is checked so existing segmentation behavior is unchanged. When set, triangles must
+        /// also satisfy <c>|dot(triNormal, model.NormalAt(centroid))| &gt;= cos(NormalAngleToleranceDeg)</c>
+        /// during local screening and global scoring.
+        /// </summary>
+        public double? NormalAngleToleranceDeg { get; init; }
     }
 
     public static List<ClassifiedRegion> Classify(MeshData mesh, Options options,
@@ -136,6 +144,7 @@ public static class RansacSegmenter
         private readonly CentroidGrid _grid;
         private readonly Vec3[] _centroid;
         private readonly Vec3[] _normal;
+        private readonly double? _cosNormalTol;
 
         private readonly bool[] _assigned;      // true = some region owns this triangle
         private readonly bool[] _tried;         // tier B termination proof: this seed produced nothing
@@ -161,6 +170,9 @@ public static class RansacSegmenter
 
             _topo = MeshTopology.Build(mesh);
             _grid = new CentroidGrid(mesh, options.GridDivisions);
+            _cosNormalTol = options.NormalAngleToleranceDeg is { } deg && double.IsFinite(deg)
+                ? Math.Cos(Math.Clamp(deg, 0.0, 180.0) * Math.PI / 180.0)
+                : null;
             _assigned = new bool[n];
             _tried = new bool[n];
             _order = Shuffled(n, options.Seed);
@@ -368,7 +380,7 @@ public static class RansacSegmenter
                 double tol = RefitTol(model);
                 int inliers = 0;
                 foreach (int t in block)
-                    if (Math.Abs(model.DistanceTo(_centroid[t])) <= tol) inliers++;
+                    if (IsInlier(model, t, tol)) inliers++;
 
                 // Two screens: the absolute floor, then the block share. A model that explains only a
                 // corner of its own block is a artefact of the block, not a surface.
@@ -397,14 +409,14 @@ public static class RansacSegmenter
                 var plane = new PlanePrimitive { Point = a, Normal = normal };
                 int inliers = 0;
                 foreach (int t in block)
-                    if (Math.Abs(plane.DistanceTo(_centroid[t])) <= _o.Tolerance) inliers++;
+                    if (IsInlier(plane, t, _o.Tolerance)) inliers++;
                 if (inliers > bestPlaneInliers) { bestPlaneInliers = inliers; bestPlane = plane; }
             }
             if (bestPlane is not null && bestPlaneInliers >= 3)
             {
                 var inlierPoints = new List<Vec3>(bestPlaneInliers);
                 foreach (int t in block)
-                    if (Math.Abs(bestPlane.DistanceTo(_centroid[t])) <= _o.Tolerance)
+                    if (IsInlier(bestPlane, t, _o.Tolerance))
                         inlierPoints.Add(_centroid[t]);
                 if (inlierPoints.Count >= 3)
                     bestPlane = Fitters.FitPlane(inlierPoints, _o.Tolerance) ?? bestPlane;
@@ -487,7 +499,7 @@ public static class RansacSegmenter
                 foreach (int t in cell)
                 {
                     if (_assigned[t]) continue;
-                    if (Math.Abs(model.DistanceTo(_centroid[t])) <= tol) hits.Add(t);
+                    if (IsInlier(model, t, tol)) hits.Add(t);
                 }
             }
 
@@ -625,7 +637,7 @@ public static class RansacSegmenter
                     double tol = RefitTol(model);
                     int inliers = 0;
                     foreach (int t in piece)
-                        if (Math.Abs(model.DistanceTo(_centroid[t])) <= tol) inliers++;
+                        if (IsInlier(model, t, tol)) inliers++;
                     if (inliers < piece.Length * 0.95) return;      // must explain its own patch
                     if (model.FitMax < bestFitMax) { best = model; bestFitMax = model.FitMax; }
                 }
@@ -672,6 +684,22 @@ public static class RansacSegmenter
 
         private double RefitTol(Primitive model) =>
             model is TorusPrimitive ? 2 * _o.Tolerance : _o.Tolerance;
+
+        private bool IsInlier(Primitive model, int t, double tol)
+        {
+            var c = _centroid[t];
+            if (!c.IsFinite) return false;
+            double dist = Math.Abs(model.DistanceTo(c));
+            if (!double.IsFinite(dist) || dist > tol) return false;
+            if (_cosNormalTol is { } cosMin)
+            {
+                var surfNormal = model.NormalAt(c);
+                if (!surfNormal.IsFinite) return false;
+                if (surfNormal.Length > 0.5 && Math.Abs(Vec3.Dot(_normal[t], surfNormal)) < cosMin)
+                    return false;
+            }
+            return true;
+        }
 
         /// <summary>Type rank: a specific surface beats a generic one on an exact score tie (plane 0,
         /// cylinder 1, cone 2, torus 3, sphere 4), the reverse of FitRegion's attempt order because a

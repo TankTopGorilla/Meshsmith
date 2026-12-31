@@ -5,6 +5,7 @@ using System.IO.Pipes;
 using System.Text;
 using Meshsmith.App.Services;
 using Meshsmith.App.ViewModels;
+using Meshsmith.Core.Report;
 
 namespace Meshsmith.App.Tests;
 
@@ -26,18 +27,82 @@ public class WorkerConversionTests
     public async Task A_conversion_runs_in_a_child_process_and_returns_its_result()
     {
         var stages = new List<string>();
+        var logs = new List<string>();
         var progress = new InlineProgress(p => { lock (stages) stages.Add(p.Stage); });
+        var workRoot = Path.Combine(Path.GetTempPath(), $"meshsmith-worker-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(workRoot);
 
-        var result = await new WorkerConversionService().ConvertAsync(
-            Path.Combine(RepoRoot.Path, "fixtures", "cube_10.stl"), ConversionSettings.Default, progress,
-            CancellationToken.None);
+        try
+        {
+            var result = await new WorkerConversionService(
+                workRoot: workRoot,
+                log: line => { lock (logs) logs.Add(line); })
+                .ConvertAsync(
+                    Path.Combine(RepoRoot.Path, "fixtures", "cube_10.stl"),
+                    ConversionSettings.Default,
+                    progress,
+                    CancellationToken.None);
 
-        Assert.Equal(6, result.FaceCount);
-        Assert.True(result.IsValidSolid);
-        Assert.True(File.Exists(result.StepPath));
-        Assert.True(File.Exists(result.FacesPath));
-        Assert.Contains("reading", stages);
-        Assert.Contains("building", stages);
+            Assert.Equal(6, result.FaceCount);
+            Assert.True(result.IsValidSolid);
+            Assert.True(File.Exists(result.StepPath));
+            Assert.True(File.Exists(result.FacesPath));
+            Assert.Contains("reading", stages);
+            Assert.Contains("building", stages);
+
+            // Real child-process IPC must preserve DeviationStats over the named pipe.
+            Assert.NotNull(result.Deviation);
+            var dev = result.Deviation!;
+            Assert.True(dev.SampleCount > 0);
+            Assert.True(double.IsFinite(dev.MinSigned) && double.IsFinite(dev.MaxSigned));
+            Assert.True(dev.MinSigned <= dev.MaxSigned + 1e-12);
+            Assert.True(double.IsFinite(dev.MaxAbs) && dev.MaxAbs >= 0.0);
+            Assert.True(double.IsFinite(dev.MeanAbs) && dev.MeanAbs >= 0.0);
+            Assert.True(double.IsFinite(dev.Rms) && dev.Rms >= 0.0);
+            Assert.True(double.IsFinite(dev.P50) && double.IsFinite(dev.P95) && double.IsFinite(dev.P99));
+            Assert.True(dev.P50 >= 0.0 && dev.P50 <= dev.P95 + 1e-12);
+            Assert.True(dev.P95 <= dev.P99 + 1e-12);
+            Assert.True(dev.P99 <= dev.MaxAbs + 1e-12);
+            Assert.True(double.IsFinite(dev.WithinToleranceShare));
+            Assert.InRange(dev.WithinToleranceShare, 0.0, 1.0);
+            Assert.True(dev.WithinToleranceShare > 0.99,
+                $"Expected cube within-tolerance share > 0.99, got {dev.WithinToleranceShare}");
+            Assert.Equal(dev.MaxAbs, result.SurfaceDeviation, 6);
+            Assert.Equal(dev.P50, result.MedianDeviation, 6);
+            Assert.Equal(dev.P95, result.P95Deviation, 6);
+
+            // Child process must also produce an existing v3 part-preview.bin carrying signed deviations.
+            Assert.False(string.IsNullOrWhiteSpace(result.PreviewPath));
+            Assert.True(File.Exists(result.PreviewPath));
+            using (var fs = File.OpenRead(result.PreviewPath!))
+            using (var br = new BinaryReader(fs))
+            {
+                Assert.Equal(0x5048534Du, br.ReadUInt32());
+                Assert.Equal(PreviewMeshCodec.CurrentVersion, br.ReadInt32());
+            }
+
+            var preview = PreviewMeshCodec.Read(result.PreviewPath!);
+            Assert.NotEmpty(preview.Buckets);
+            Assert.NotNull(preview.DeviationSummary);
+            Assert.True(preview.DeviationSummary!.SampleCount > 0);
+            Assert.All(preview.Buckets, b =>
+            {
+                Assert.NotNull(b.SignedDeviation);
+                Assert.Equal(b.Positions.Length / 3, b.SignedDeviation!.Length);
+                Assert.All(b.SignedDeviation, d => Assert.True(float.IsFinite(d)));
+            });
+
+            // Parent completion log carries invariant-culture metrology summary.
+            Assert.Contains(logs, l =>
+                l.Contains("finished", StringComparison.Ordinal)
+                && l.Contains("rms=", StringComparison.Ordinal)
+                && l.Contains("p95=", StringComparison.Ordinal)
+                && l.Contains("within_tol=", StringComparison.Ordinal));
+        }
+        finally
+        {
+            try { if (Directory.Exists(workRoot)) Directory.Delete(workRoot, recursive: true); } catch { /* a held handle */ }
+        }
     }
 
     [Fact]
@@ -123,11 +188,12 @@ public class WorkerConversionTests
         var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
                                              PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
         using var worker = Process.Start(start) ?? throw new InvalidOperationException("no worker");
+        StreamReader? reader = null;
 
         try
         {
             await pipe.WaitForConnectionAsync().WaitAsync(TimeSpan.FromSeconds(30));
-            using var reader = new StreamReader(pipe, new UTF8Encoding(false));
+            reader = new StreamReader(pipe, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false, leaveOpen: true);
 
             // Wait until the worker is inside the sew stage: past the cheap checkpoints, so the
             // only thing that can end it is the watchdog rather than a cooperative check.
@@ -149,6 +215,8 @@ public class WorkerConversionTests
         }
         finally
         {
+            QuietDispose(reader);
+            QuietDispose(pipe);
             if (!worker.HasExited)
             {
                 worker.Kill(entireProcessTree: true);
@@ -224,12 +292,14 @@ public class WorkerConversionTests
         var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
                                              PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
         using var worker = Process.Start(start) ?? throw new InvalidOperationException("no worker");
+        StreamReader? reader = null;
+        StreamWriter? writer = null;
 
         try
         {
             await pipe.WaitForConnectionAsync().WaitAsync(TimeSpan.FromSeconds(30));
-            using var reader = new StreamReader(pipe, new UTF8Encoding(false));
-            using var writer = new StreamWriter(pipe, new UTF8Encoding(false)) { AutoFlush = true };
+            reader = new StreamReader(pipe, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+            writer = new StreamWriter(pipe, new UTF8Encoding(false), bufferSize: 1024, leaveOpen: true) { AutoFlush = true };
 
             // `reading` is announced before the file is opened, so the cancel goes down the pipe
             // while the worker is inside the read, which is the stage this test is about. Keep
@@ -255,9 +325,26 @@ public class WorkerConversionTests
         finally
         {
             if (!worker.HasExited) worker.Kill(entireProcessTree: true);
-            pipe.Dispose();
+            // The worker already closed its end of the pipe after cancelling; flushing/disposing a
+            // StreamWriter over a broken pipe throws IOException unless guarded, just like WorkerConversionService.Quiet.
+            QuietDispose(writer);
+            QuietDispose(reader);
+            QuietDispose(pipe);
             try { if (Directory.Exists(work)) Directory.Delete(work, recursive: true); } catch { /* held */ }
             File.Delete(dense);
+        }
+    }
+
+    private static void QuietDispose(IDisposable? disposable)
+    {
+        if (disposable is null) return;
+        try
+        {
+            disposable.Dispose();
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
+        {
+            // The other end of the named pipe already closed.
         }
     }
 

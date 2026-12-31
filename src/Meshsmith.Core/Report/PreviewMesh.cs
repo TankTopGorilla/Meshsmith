@@ -15,33 +15,51 @@ public enum PreviewSurfaceKind : byte
     Faceted = 6
 }
 
+/// <summary>Compact pure-managed metrology deviation summary embedded in <c>part-preview.bin</c> v3.</summary>
+public sealed record PreviewDeviationSummary(
+    float MinSignedMm,
+    float MaxSignedMm,
+    float MaxAbsMm,
+    float RmsMm,
+    float P50Mm,
+    float P95Mm,
+    float P99Mm,
+    float WithinToleranceShare,
+    float ToleranceMm,
+    int SampleCount);
+
 /// <summary>One material bucket of pre-tessellated triangles (positions as x,y,z float triples),
-/// optionally carrying analytical vertex normals (x,y,z float triples) and signed mean curvature
-/// per vertex.</summary>
+/// optionally carrying analytical vertex normals (x,y,z float triples), signed mean curvature
+/// per vertex, and signed surface deviation (mm) per vertex.</summary>
 public sealed record PreviewSurfaceBucket(
     PreviewSurfaceKind Kind,
     float[] Positions,
     int[] Indices,
     float[]? Normals = null,
-    float[]? MeanCurvature = null);
+    float[]? MeanCurvature = null,
+    float[]? SignedDeviation = null);
 
 /// <summary>Complete worker-tessellated CAD preview: shaded surface buckets, topological CAD
-/// boundary edge segments (pairs of x,y,z float triples), and optional NURBS U/V isoparametric
-/// curve segments (pairs of x,y,z float triples).</summary>
+/// boundary edge segments (pairs of x,y,z float triples), optional NURBS U/V isoparametric
+/// curve segments (pairs of x,y,z float triples), and optional metrology deviation summary.</summary>
 public sealed record PreviewMeshData(
     IReadOnlyList<PreviewSurfaceBucket> Buckets,
     float[] EdgeSegments,
-    float[]? IsoSegments = null);
+    float[]? IsoSegments = null,
+    PreviewDeviationSummary? DeviationSummary = null);
 
 /// <summary>Pure-managed binary reader and writer for <c>part-preview.bin</c> (zero OCCT dependency).</summary>
 public static class PreviewMeshCodec
 {
     private const uint Magic = 0x5048534D; // 'M','S','H','P' in little-endian
     private const int Version1 = 1;
-    public const int CurrentVersion = 2;
+    private const int Version2 = 2;
+    public const int CurrentVersion = 3;
 
     public static void Write(string path, PreviewMeshData data)
     {
+        ArgumentNullException.ThrowIfNull(data);
+
         var dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
@@ -66,6 +84,10 @@ public static class PreviewMeshCodec
             if (hasCurvature && bucket.MeanCurvature!.Length != vertexCount)
                 throw new ArgumentException("Bucket mean curvature length must match vertex count.");
 
+            bool hasSignedDeviation = bucket.SignedDeviation is not null;
+            if (hasSignedDeviation && bucket.SignedDeviation!.Length != vertexCount)
+                throw new ArgumentException("Bucket signed deviation length must match vertex count.");
+
             writer.Write((byte)bucket.Kind);
             writer.Write(vertexCount);
             WriteFloatArray(writer, bucket.Positions);
@@ -73,6 +95,8 @@ public static class PreviewMeshCodec
             if (hasNormals) WriteFloatArray(writer, bucket.Normals!);
             writer.Write(hasCurvature ? (byte)1 : (byte)0);
             if (hasCurvature) WriteFloatArray(writer, bucket.MeanCurvature!);
+            writer.Write(hasSignedDeviation ? (byte)1 : (byte)0);
+            if (hasSignedDeviation) WriteSanitizedFloatArray(writer, bucket.SignedDeviation!);
             writer.Write(bucket.Indices.Length);
             WriteIntArray(writer, bucket.Indices);
         }
@@ -89,6 +113,23 @@ public static class PreviewMeshCodec
 
         writer.Write(isoSegments.Length / 3);
         WriteFloatArray(writer, isoSegments);
+
+        bool hasSummary = data.DeviationSummary is not null;
+        writer.Write(hasSummary ? (byte)1 : (byte)0);
+        if (hasSummary)
+        {
+            var s = data.DeviationSummary!;
+            writer.Write(SanitizeFloat(s.MinSignedMm));
+            writer.Write(SanitizeFloat(s.MaxSignedMm));
+            writer.Write(SanitizeFloat(s.MaxAbsMm));
+            writer.Write(SanitizeFloat(s.RmsMm));
+            writer.Write(SanitizeFloat(s.P50Mm));
+            writer.Write(SanitizeFloat(s.P95Mm));
+            writer.Write(SanitizeFloat(s.P99Mm));
+            writer.Write(SanitizeFloat(s.WithinToleranceShare));
+            writer.Write(SanitizeFloat(s.ToleranceMm));
+            writer.Write(Math.Max(0, s.SampleCount));
+        }
     }
 
     public static PreviewMeshData Read(string path)
@@ -101,7 +142,7 @@ public static class PreviewMeshCodec
             throw new InvalidDataException($"Invalid preview mesh header in '{Path.GetFileName(path)}'.");
 
         int version = reader.ReadInt32();
-        if (version != Version1 && version != CurrentVersion)
+        if (version != Version1 && version != Version2 && version != CurrentVersion)
             throw new InvalidDataException($"Unsupported preview mesh version {version}.");
 
         int bucketCount = reader.ReadInt32();
@@ -119,8 +160,9 @@ public static class PreviewMeshCodec
             var positions = ReadFloatArray(reader, checked(vertexCount * 3));
             float[]? normals = null;
             float[]? meanCurvature = null;
+            float[]? signedDeviation = null;
 
-            if (version >= 2)
+            if (version >= Version2)
             {
                 byte hasNormals = reader.ReadByte();
                 if (hasNormals > 1)
@@ -135,12 +177,24 @@ public static class PreviewMeshCodec
                     meanCurvature = ReadFloatArray(reader, vertexCount);
             }
 
+            if (version >= CurrentVersion)
+            {
+                byte hasSignedDeviation = reader.ReadByte();
+                if (hasSignedDeviation > 1)
+                    throw new InvalidDataException($"Invalid signed deviation flag {hasSignedDeviation}.");
+                if (hasSignedDeviation == 1)
+                {
+                    signedDeviation = ReadFloatArray(reader, vertexCount);
+                    SanitizeFloatArrayInPlace(signedDeviation);
+                }
+            }
+
             int indexCount = reader.ReadInt32();
             if (indexCount < 0 || indexCount > 150_000_000)
                 throw new InvalidDataException($"Invalid index count {indexCount}.");
 
             var indices = ReadIntArray(reader, indexCount);
-            buckets.Add(new PreviewSurfaceBucket(kind, positions, indices, normals, meanCurvature));
+            buckets.Add(new PreviewSurfaceBucket(kind, positions, indices, normals, meanCurvature, signedDeviation));
         }
 
         int edgePointCount = reader.ReadInt32();
@@ -150,7 +204,7 @@ public static class PreviewMeshCodec
         var edges = ReadFloatArray(reader, checked(edgePointCount * 3));
 
         float[] isoSegments = Array.Empty<float>();
-        if (version >= 2)
+        if (version >= Version2)
         {
             int isoPointCount = reader.ReadInt32();
             if (isoPointCount < 0 || (isoPointCount & 1) != 0 || isoPointCount > 50_000_000)
@@ -159,7 +213,79 @@ public static class PreviewMeshCodec
             isoSegments = ReadFloatArray(reader, checked(isoPointCount * 3));
         }
 
-        return new PreviewMeshData(buckets, edges, isoSegments);
+        PreviewDeviationSummary? deviationSummary = null;
+        if (version >= CurrentVersion)
+        {
+            byte hasSummary = reader.ReadByte();
+            if (hasSummary > 1)
+                throw new InvalidDataException($"Invalid deviation summary flag {hasSummary}.");
+            if (hasSummary == 1)
+            {
+                float minSignedMm = SanitizeFloat(reader.ReadSingle());
+                float maxSignedMm = SanitizeFloat(reader.ReadSingle());
+                float maxAbsMm = SanitizeFloat(reader.ReadSingle());
+                float rmsMm = SanitizeFloat(reader.ReadSingle());
+                float p50Mm = SanitizeFloat(reader.ReadSingle());
+                float p95Mm = SanitizeFloat(reader.ReadSingle());
+                float p99Mm = SanitizeFloat(reader.ReadSingle());
+                float withinToleranceShare = SanitizeFloat(reader.ReadSingle());
+                float toleranceMm = SanitizeFloat(reader.ReadSingle());
+                int sampleCount = reader.ReadInt32();
+                if (sampleCount < 0)
+                    throw new InvalidDataException($"Invalid deviation sample count {sampleCount}.");
+
+                deviationSummary = new PreviewDeviationSummary(
+                    minSignedMm,
+                    maxSignedMm,
+                    maxAbsMm,
+                    rmsMm,
+                    p50Mm,
+                    p95Mm,
+                    p99Mm,
+                    withinToleranceShare,
+                    toleranceMm,
+                    sampleCount);
+            }
+        }
+
+        return new PreviewMeshData(buckets, edges, isoSegments, deviationSummary);
+    }
+
+    private static float SanitizeFloat(float value) => float.IsFinite(value) ? value : 0f;
+
+    private static void SanitizeFloatArrayInPlace(float[] values)
+    {
+        for (int i = 0; i < values.Length; i++)
+        {
+            if (!float.IsFinite(values[i]))
+                values[i] = 0f;
+        }
+    }
+
+    private static void WriteSanitizedFloatArray(BinaryWriter writer, float[] values)
+    {
+        if (values.Length == 0) return;
+
+        bool hasNonFinite = false;
+        for (int i = 0; i < values.Length; i++)
+        {
+            if (!float.IsFinite(values[i]))
+            {
+                hasNonFinite = true;
+                break;
+            }
+        }
+
+        if (!hasNonFinite)
+        {
+            writer.Write(MemoryMarshal.AsBytes(values.AsSpan()));
+            return;
+        }
+
+        var sanitized = new float[values.Length];
+        for (int i = 0; i < values.Length; i++)
+            sanitized[i] = SanitizeFloat(values[i]);
+        writer.Write(MemoryMarshal.AsBytes(sanitized.AsSpan()));
     }
 
     private static void WriteFloatArray(BinaryWriter writer, float[] values)

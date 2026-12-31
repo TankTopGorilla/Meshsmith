@@ -6,324 +6,455 @@
              mc:Ignorable="d" d:DesignWidth="288" d:DesignHeight="820">
 
   <Border Background="{StaticResource Bg1}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,1,0">
-    <Grid Margin="16">
-      <Grid.RowDefinitions>
-        <RowDefinition Height="Auto" />
-        <RowDefinition Height="Auto" />
-        <RowDefinition Height="Auto" />
-        <RowDefinition Height="Auto" />
-        <RowDefinition Height="*" />
-        <RowDefinition Height="Auto" />
-        <RowDefinition Height="Auto" />
-      </Grid.RowDefinitions>
+    <ScrollViewer Style="{StaticResource PaneScroll}">
+      <Grid Margin="16">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="*" />
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
 
-      <!-- header -->
-      <Grid>
-        <TextBlock Style="{StaticResource SectionLabel}" Text="SOURCE" VerticalAlignment="Center" />
-        <Button Style="{StaticResource IconButton}" HorizontalAlignment="Right" Height="20" Width="20"
-                Command="{Binding ClearCommand}"
-                AutomationProperties.Name="Clear the current model" ToolTip="Clear the current model">
-          <Path Data="M4,4 L12,12 M12,4 L4,12" Stroke="{StaticResource TextMuted}" StrokeThickness="1.3"
-                StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="10" Height="10"
-                Stretch="Uniform" />
-        </Button>
-      </Grid>
-
-      <!-- drop card -->
-      <Border Grid.Row="1" Height="138" Padding="12"
-              Margin="0,10,0,0" Background="{StaticResource Bg1}"
-              MouseLeftButtonUp="OnBrowse">
-        <Border.Style>
-          <Style TargetType="Border" BasedOn="{StaticResource Card}">
-            <Setter Property="Cursor" Value="Hand" />
-            <Style.Triggers>
-              <!-- Loaded: the card shows the file, and "Open" is how you replace it. -->
-              <DataTrigger Binding="{Binding HasSource}" Value="True">
-                <Setter Property="Cursor" Value="Arrow" />
-              </DataTrigger>
-            </Style.Triggers>
-          </Style>
-        </Border.Style>
+        <!-- header -->
         <Grid>
-          <Rectangle Stroke="{StaticResource LineStrong}" StrokeDashArray="4 3" StrokeThickness="1"
-                     RadiusX="5" RadiusY="5" />
-          <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center"
-                      Visibility="{Binding HasSource, Converter={StaticResource BoolToVisInverse}}">
-            <Path Data="{StaticResource IconDrop}" Stroke="{StaticResource TextMuted}" StrokeThickness="1.3"
-                  StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                  Width="20" Height="20" Stretch="Uniform" HorizontalAlignment="Center" />
-            <TextBlock Text="Drop a mesh file" FontSize="12.5" Margin="0,10,0,0"
-                       Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Center" />
-            <TextBlock Text="STL, OBJ, PLY, GLB, glTF, FBX" FontSize="11" Margin="0,3,0,0"
-                       Foreground="{StaticResource TextMuted}" HorizontalAlignment="Center" />
-          </StackPanel>
+          <TextBlock Style="{StaticResource SectionLabel}" Text="SOURCE" VerticalAlignment="Center" />
+          <Button Style="{StaticResource IconButton}" HorizontalAlignment="Right" Height="20" Width="20"
+                  Command="{Binding ClearCommand}"
+                  AutomationProperties.Name="Clear the current model" ToolTip="Clear the current model">
+            <Path Data="M4,4 L12,12 M12,4 L4,12" Stroke="{StaticResource TextMuted}" StrokeThickness="1.3"
+                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="10" Height="10"
+                  Stretch="Uniform" />
+          </Button>
+        </Grid>
 
-          <StackPanel VerticalAlignment="Center" Margin="2,0"
-                      Visibility="{Binding HasSource, Converter={StaticResource BoolToVis}}">
-            <TextBlock Text="{Binding SourceName}" FontSize="13" FontWeight="SemiBold"
-                       Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis" />
-            <TextBlock Text="{Binding DimensionsText}" FontSize="11.5" Margin="0,5,0,0"
-                       Foreground="{StaticResource TextSecondary}" />
-            <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
-              <TextBlock Text="{Binding TrianglesText}" FontSize="11.5"
-                         Foreground="{StaticResource TextMuted}" />
-              <TextBlock Text=" triangles" FontSize="11.5" Foreground="{StaticResource TextMuted}" />
+        <!-- drop card -->
+        <Border Grid.Row="1" Height="128" Padding="12"
+                Margin="0,10,0,0" Background="{StaticResource Bg1}"
+                MouseLeftButtonUp="OnBrowse">
+          <Border.Style>
+            <Style TargetType="Border" BasedOn="{StaticResource Card}">
+              <Setter Property="Cursor" Value="Hand" />
+              <Style.Triggers>
+                <!-- Loaded: the card shows the file, and "Open" is how you replace it. -->
+                <DataTrigger Binding="{Binding HasSource}" Value="True">
+                  <Setter Property="Cursor" Value="Arrow" />
+                </DataTrigger>
+              </Style.Triggers>
+            </Style>
+          </Border.Style>
+          <Grid>
+            <Rectangle Stroke="{StaticResource LineStrong}" StrokeDashArray="4 3" StrokeThickness="1"
+                       RadiusX="5" RadiusY="5" />
+            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center"
+                        Visibility="{Binding HasSource, Converter={StaticResource BoolToVisInverse}}">
+              <Path Data="{StaticResource IconDrop}" Stroke="{StaticResource TextMuted}" StrokeThickness="1.3"
+                    StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                    Width="20" Height="20" Stretch="Uniform" HorizontalAlignment="Center" />
+              <TextBlock Text="Drop a mesh file" FontSize="12.5" Margin="0,10,0,0"
+                         Foreground="{StaticResource TextSecondary}" HorizontalAlignment="Center" />
+              <TextBlock Text="STL, OBJ, PLY, GLB, glTF, FBX, 3MF" FontSize="11" Margin="0,3,0,0"
+                         Foreground="{StaticResource TextMuted}" HorizontalAlignment="Center" />
             </StackPanel>
-            <TextBlock Text="{Binding SourcePath}" FontSize="11" Margin="0,8,0,0"
-                       Foreground="{StaticResource TextMuted}" TextTrimming="CharacterEllipsis"
-                       ToolTip="{Binding SourcePath}" />
-          </StackPanel>
-        </Grid>
-      </Border>
 
-      <!-- conversion mode -->
-      <StackPanel Grid.Row="2" Margin="0,16,0,0">
-        <TextBlock Style="{StaticResource SectionLabel}" Text="SURFACING MODE" Margin="0,0,0,8" />
-        <UniformGrid Columns="3">
-          <RadioButton Style="{StaticResource SegmentRadio}" GroupName="ConvMode" Content="Prismatic"
-                       IsChecked="{Binding IsPrismaticMode}" Margin="0,0,4,0"
-                       AutomationProperties.Name="Prismatic analytic CAD mode"
-                       ToolTip="Analytic planes, cylinders, cones, toruses and spheres for machined parts" />
-          <RadioButton Style="{StaticResource SegmentRadio}" GroupName="ConvMode" Content="Freeform"
-                       IsChecked="{Binding IsFreeformMode}" Margin="2,0,2,0"
-                       AutomationProperties.Name="Freeform NURBS 3D scan mode"
-                       ToolTip="Packed bicubic NURBS auto-surfacing for 3D-scanned bumpers and organic shapes" />
-          <RadioButton Style="{StaticResource SegmentRadio}" GroupName="ConvMode" Content="Auto"
-                       IsChecked="{Binding IsAutoMode}" Margin="4,0,0,0"
-                       AutomationProperties.Name="Automatic surfacing mode detection"
-                       ToolTip="Automatically chooses Prismatic or Freeform NURBS from mesh curvature" />
-        </UniformGrid>
-
-        <Grid Height="26" Margin="0,8,0,0"
-              Visibility="{Binding ShowPrismaticOptions, Converter={StaticResource BoolToVis}}">
-          <TextBlock Text="Tolerance · mm" FontSize="11.5" Foreground="{StaticResource TextMuted}"
-                     VerticalAlignment="Center" />
-          <TextBox Style="{StaticResource FieldBox}" Width="82" HorizontalAlignment="Right"
-                   Text="{Binding ToleranceInput, UpdateSourceTrigger=PropertyChanged}"
-                   AutomationProperties.Name="Tolerance override in millimetres"
-                   ToolTip="Leave empty to derive analytic fit tolerance from model size" />
-        </Grid>
-
-        <StackPanel Margin="0,8,0,0"
-                    Visibility="{Binding ShowFreeformOptions, Converter={StaticResource BoolToVis}}">
-          <UniformGrid Columns="3">
-            <RadioButton Style="{StaticResource SegmentRadio}" GroupName="FfDetail" Content="Coarse"
-                         IsChecked="{Binding IsCoarseDetail}" Margin="0,0,4,0"
-                         AutomationProperties.Name="Coarse NURBS detail" />
-            <RadioButton Style="{StaticResource SegmentRadio}" GroupName="FfDetail" Content="Medium"
-                         IsChecked="{Binding IsMediumDetail}" Margin="2,0,2,0"
-                         AutomationProperties.Name="Medium NURBS detail" />
-            <RadioButton Style="{StaticResource SegmentRadio}" GroupName="FfDetail" Content="Fine"
-                         IsChecked="{Binding IsFineDetail}" Margin="4,0,0,0"
-                         AutomationProperties.Name="Fine NURBS detail" />
-          </UniformGrid>
-          <Grid Height="26" Margin="0,8,0,0">
-            <TextBlock Text="Thicken open · mm" FontSize="11.5" Foreground="{StaticResource TextMuted}"
-                       VerticalAlignment="Center" />
-            <TextBox Style="{StaticResource FieldBox}" Width="82" HorizontalAlignment="Right"
-                     Text="{Binding ThickenInput, UpdateSourceTrigger=PropertyChanged}"
-                     AutomationProperties.Name="Wall thickness in millimetres for open scans"
-                     ToolTip="Leave empty for a knitted surface body; enter e.g. 3.0 for a closed solid" />
+            <StackPanel VerticalAlignment="Center" Margin="2,0"
+                        Visibility="{Binding HasSource, Converter={StaticResource BoolToVis}}">
+              <TextBlock Text="{Binding SourceName}" FontSize="13" FontWeight="SemiBold"
+                         Foreground="{StaticResource TextPrimary}" TextTrimming="CharacterEllipsis" />
+              <TextBlock Text="{Binding DimensionsText}" FontSize="11.5" Margin="0,5,0,0"
+                         Foreground="{StaticResource TextSecondary}" />
+              <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                <TextBlock Text="{Binding TrianglesText}" FontSize="11.5"
+                           Foreground="{StaticResource TextMuted}" />
+                <TextBlock Text=" triangles" FontSize="11.5" Foreground="{StaticResource TextMuted}" />
+              </StackPanel>
+              <TextBlock Text="{Binding SourcePath}" FontSize="11" Margin="0,8,0,0"
+                         Foreground="{StaticResource TextMuted}" TextTrimming="CharacterEllipsis"
+                         ToolTip="{Binding SourcePath}" />
+            </StackPanel>
           </Grid>
-          <CheckBox Style="{StaticResource CheckSwitch}" Margin="0,7,0,0" FontSize="11.5"
-                    IsChecked="{Binding AutoAlign}"
-                    AutomationProperties.Name="Canonical PCA alignment"
-                    Content="Auto-align scan axes (PCA)"
-                    ToolTip="Aligns raw 3D scans to principal axes before NURBS surfacing" />
-          <CheckBox Style="{StaticResource CheckSwitch}" Margin="0,6,0,0" FontSize="11.5"
-                    IsChecked="{Binding StrictSymmetry}"
-                    AutomationProperties.Name="Symmetrize geometry"
-                    Content="Symmetrize geometry"
-                    ToolTip="Strictly mirror fitted NURBS control-cage positions across the detected bilateral symmetry plane" />
-        </StackPanel>
+        </Border>
 
-        <TextBlock Style="{StaticResource SectionLabel}" Text="SURFACE LEGEND"
-                   Margin="0,14,0,6" />
-      </StackPanel>
-
-      <StackPanel Grid.Row="3">
-        <Grid Height="22">
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="Auto" />
-          </Grid.ColumnDefinitions>
-          <Border Width="10" Height="10" CornerRadius="2" Background="{StaticResource KindPlane}"
-                  VerticalAlignment="Center" />
-          <TextBlock Grid.Column="1" Text="Plane" FontSize="11.5" Margin="9,0,0,0"
-                     Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
-          <TextBlock Grid.Column="2" Text="{Binding PlaneCount}" FontSize="11.5"
-                     Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
-        </Grid>
-
-        <Grid Height="22">
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="Auto" />
-          </Grid.ColumnDefinitions>
-          <Border Width="10" Height="10" CornerRadius="2" Background="{StaticResource KindCylinder}"
-                  VerticalAlignment="Center" />
-          <TextBlock Grid.Column="1" Text="Cylinder" FontSize="11.5" Margin="9,0,0,0"
-                     Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
-          <TextBlock Grid.Column="2" Text="{Binding CylinderCount}" FontSize="11.5"
-                     Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
-        </Grid>
-
-        <Grid Height="22">
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="Auto" />
-          </Grid.ColumnDefinitions>
-          <Border Width="10" Height="10" CornerRadius="2" Background="{StaticResource KindCone}"
-                  VerticalAlignment="Center" />
-          <TextBlock Grid.Column="1" Text="Cone" FontSize="11.5" Margin="9,0,0,0"
-                     Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
-          <TextBlock Grid.Column="2" Text="{Binding ConeCount}" FontSize="11.5"
-                     Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
-        </Grid>
-
-        <Grid Height="22">
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="Auto" />
-          </Grid.ColumnDefinitions>
-          <Border Width="10" Height="10" CornerRadius="2" Background="{StaticResource KindTorus}"
-                  VerticalAlignment="Center" />
-          <TextBlock Grid.Column="1" Text="Torus" FontSize="11.5" Margin="9,0,0,0"
-                     Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
-          <TextBlock Grid.Column="2" Text="{Binding TorusCount}" FontSize="11.5"
-                     Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
-        </Grid>
-
-        <Grid Height="22">
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="Auto" />
-          </Grid.ColumnDefinitions>
-          <Border Width="10" Height="10" CornerRadius="2" Background="{StaticResource KindSphere}"
-                  VerticalAlignment="Center" />
-          <TextBlock Grid.Column="1" Text="Sphere" FontSize="11.5" Margin="9,0,0,0"
-                     Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
-          <TextBlock Grid.Column="2" Text="{Binding SphereCount}" FontSize="11.5"
-                     Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
-        </Grid>
-
-        <Grid Height="22">
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="Auto" />
-          </Grid.ColumnDefinitions>
-          <Border Width="10" Height="10" CornerRadius="2" Background="{StaticResource KindNurbs}"
-                  VerticalAlignment="Center" />
-          <TextBlock Grid.Column="1" Text="NURBS" FontSize="11.5" Margin="9,0,0,0"
-                     Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
-          <TextBlock Grid.Column="2" Text="{Binding NurbsCount}" FontSize="11.5"
-                     Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
-        </Grid>
-
-        <Grid Height="22">
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="Auto" />
-            <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="Auto" />
-          </Grid.ColumnDefinitions>
-          <Border Width="10" Height="10" CornerRadius="2" Background="{StaticResource KindFaceted}"
-                  VerticalAlignment="Center" />
-          <TextBlock Grid.Column="1" Text="Faceted" FontSize="11.5" Margin="9,0,0,0"
-                     Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
-          <TextBlock Grid.Column="2" Text="{Binding FacetedTriangles}" FontSize="11.5"
-                     Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
-        </Grid>
-      </StackPanel>
-
-      <!-- pipeline checklist, anchored to the bottom so the rail reads as input → process -->
-      <StackPanel Grid.Row="5">
-        <Border Height="1" Background="{StaticResource Line}" Margin="0,0,0,14" />
-        <TextBlock Style="{StaticResource SectionLabel}" Text="PIPELINE" Margin="0,0,0,10" />
-
-        <ItemsControl ItemsSource="{Binding Stages}">
-        <ItemsControl.ItemTemplate>
-          <DataTemplate>
-            <Grid Height="26">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="16" />
-                <ColumnDefinition Width="*" />
-              </Grid.ColumnDefinitions>
-              <Ellipse Width="7" Height="7" HorizontalAlignment="Left" VerticalAlignment="Center">
-                <Ellipse.Style>
-                  <Style TargetType="Ellipse">
-                    <Setter Property="Fill" Value="{StaticResource LineStrong}" />
-                    <Style.Triggers>
-                      <DataTrigger Binding="{Binding State}" Value="Done">
-                        <Setter Property="Fill" Value="{StaticResource Success}" />
-                      </DataTrigger>
-                      <DataTrigger Binding="{Binding State}" Value="Active">
-                        <Setter Property="Fill" Value="{StaticResource Accent}" />
-                      </DataTrigger>
-                      <DataTrigger Binding="{Binding State}" Value="Failed">
-                        <Setter Property="Fill" Value="{StaticResource Danger}" />
-                      </DataTrigger>
-                    </Style.Triggers>
-                  </Style>
-                </Ellipse.Style>
-              </Ellipse>
-              <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="12" VerticalAlignment="Center">
-                <TextBlock.Style>
-                  <Style TargetType="TextBlock">
-                    <Setter Property="Foreground" Value="{StaticResource TextMuted}" />
-                    <Style.Triggers>
-                      <DataTrigger Binding="{Binding State}" Value="Active">
-                        <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
-                      </DataTrigger>
-                      <DataTrigger Binding="{Binding State}" Value="Done">
-                        <Setter Property="Foreground" Value="{StaticResource TextSecondary}" />
-                      </DataTrigger>
-                      <DataTrigger Binding="{Binding State}" Value="Failed">
-                        <Setter Property="Foreground" Value="{StaticResource Danger}" />
-                      </DataTrigger>
-                    </Style.Triggers>
-                  </Style>
-                </TextBlock.Style>
-              </TextBlock>
+        <!-- pre-run unit advisor non-blocking warning banner -->
+        <Border Grid.Row="2" Margin="0,10,0,0" Padding="10,8" CornerRadius="5"
+                Background="{StaticResource WarningSoft}" BorderBrush="{StaticResource Warning}"
+                BorderThickness="1"
+                Visibility="{Binding ShowUnitAdvisoryBanner, Converter={StaticResource BoolToVis}}">
+          <StackPanel>
+            <Grid>
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Path Data="{StaticResource IconWarning}" Stroke="{StaticResource Warning}" StrokeThickness="1.3"
+                      Width="11" Height="11" Stretch="Uniform" VerticalAlignment="Center" />
+                <TextBlock Text="UNIT SCALE ADVISORY" FontSize="9.5" FontWeight="SemiBold" Margin="6,0,0,0"
+                           Foreground="{StaticResource Warning}" VerticalAlignment="Center" />
+              </StackPanel>
+              <Button Style="{StaticResource IconButton}" HorizontalAlignment="Right" Width="18" Height="18"
+                      Command="{Binding DismissUnitAdvisoryCommand}"
+                      AutomationProperties.Name="Dismiss unit scale advisory" ToolTip="Dismiss unit warning">
+                <Path Data="M4,4 L12,12 M12,4 L4,12" Stroke="{StaticResource TextMuted}" StrokeThickness="1.3"
+                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="9" Height="9" Stretch="Uniform" />
+              </Button>
             </Grid>
-          </DataTemplate>
-        </ItemsControl.ItemTemplate>
-        </ItemsControl>
-      </StackPanel>
+            <TextBlock Text="{Binding UnitAdvisoryMessage}" FontSize="11" Margin="0,5,0,0"
+                       Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" />
+            <WrapPanel Margin="0,7,0,0">
+              <Button Content="Inches (in)" Style="{StaticResource GhostButton}" Height="22" Padding="8,0"
+                      FontSize="10.5" Margin="0,0,6,0"
+                      Command="{Binding SwitchToInchesCommand}"
+                      AutomationProperties.Name="Switch input units to Inches"
+                      Visibility="{Binding ShowSwitchToInchesAction, Converter={StaticResource BoolToVis}}" />
+              <Button Content="Metres (m)" Style="{StaticResource GhostButton}" Height="22" Padding="8,0"
+                      FontSize="10.5" Margin="0,0,6,0"
+                      Command="{Binding SwitchToMetresCommand}"
+                      AutomationProperties.Name="Switch input units to Metres"
+                      Visibility="{Binding ShowSwitchToMetresAction, Converter={StaticResource BoolToVis}}" />
+              <Button Content="Millimetres (mm)" Style="{StaticResource GhostButton}" Height="22" Padding="8,0"
+                      FontSize="10.5" Margin="0,0,6,0"
+                      Command="{Binding SwitchToMillimetresCommand}"
+                      AutomationProperties.Name="Switch input units to Millimetres"
+                      Visibility="{Binding ShowSwitchToMillimetresAction, Converter={StaticResource BoolToVis}}" />
+            </WrapPanel>
+          </StackPanel>
+        </Border>
 
-      <!-- error -->
-      <Border Grid.Row="6" VerticalAlignment="Bottom" Padding="10,8" CornerRadius="5"
-              Background="{StaticResource DangerSoft}" BorderBrush="{StaticResource Danger}"
-              BorderThickness="1" Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}">
-        <StackPanel>
-          <StackPanel Orientation="Horizontal">
-            <Path Data="{StaticResource IconWarning}" Stroke="{StaticResource Danger}" StrokeThickness="1.3"
-                  Width="11" Height="11" Stretch="Uniform" VerticalAlignment="Center" />
-            <TextBlock Text="{Binding ErrorTitle}" FontSize="9.5" FontWeight="SemiBold" Margin="6,0,0,0"
-                       Foreground="{StaticResource Danger}" VerticalAlignment="Center" />
+        <!-- conversion options -->
+        <StackPanel Grid.Row="3" Margin="0,14,0,0">
+          <TextBlock Style="{StaticResource SectionLabel}" Text="INPUT UNITS" Margin="0,0,0,6" />
+          <UniformGrid Columns="5">
+            <RadioButton Style="{StaticResource SegmentRadio}" GroupName="SourceUnits" Content="Auto"
+                         IsChecked="{Binding IsUnitsAuto}" Margin="0,0,2,0" Padding="2,0" FontSize="10.5"
+                         AutomationProperties.Name="Automatic input units"
+                         ToolTip="Follow file format default (glTF metres ×1000; STL/OBJ/PLY/FBX/3MF millimetres)" />
+            <RadioButton Style="{StaticResource SegmentRadio}" GroupName="SourceUnits" Content="mm"
+                         IsChecked="{Binding IsUnitsMillimetres}" Margin="1,0" Padding="2,0" FontSize="10.5"
+                         AutomationProperties.Name="Input units millimetres" ToolTip="Millimetres (×1)" />
+            <RadioButton Style="{StaticResource SegmentRadio}" GroupName="SourceUnits" Content="cm"
+                         IsChecked="{Binding IsUnitsCentimetres}" Margin="1,0" Padding="2,0" FontSize="10.5"
+                         AutomationProperties.Name="Input units centimetres" ToolTip="Centimetres (×10)" />
+            <RadioButton Style="{StaticResource SegmentRadio}" GroupName="SourceUnits" Content="m"
+                         IsChecked="{Binding IsUnitsMetres}" Margin="1,0" Padding="2,0" FontSize="10.5"
+                         AutomationProperties.Name="Input units metres" ToolTip="Metres (×1000)" />
+            <RadioButton Style="{StaticResource SegmentRadio}" GroupName="SourceUnits" Content="in"
+                         IsChecked="{Binding IsUnitsInches}" Margin="2,0,0,0" Padding="2,0" FontSize="10.5"
+                         AutomationProperties.Name="Input units inches" ToolTip="Inches (×25.4)" />
+          </UniformGrid>
+
+          <TextBlock Style="{StaticResource SectionLabel}" Text="SURFACING MODE" Margin="0,14,0,6" />
+          <UniformGrid Columns="4">
+            <RadioButton Style="{StaticResource SegmentRadio}" GroupName="ConvMode" Content="Prismatic"
+                         IsChecked="{Binding IsModePrismatic}" Margin="0,0,2,0" Padding="2,0" FontSize="10.5"
+                         AutomationProperties.Name="Prismatic analytic CAD mode"
+                         ToolTip="Analytic planes, cylinders, cones, toruses and spheres for machined parts" />
+            <RadioButton Style="{StaticResource SegmentRadio}" GroupName="ConvMode" Content="Freeform"
+                         IsChecked="{Binding IsModeFreeform}" Margin="1,0" Padding="2,0" FontSize="10.5"
+                         AutomationProperties.Name="Freeform NURBS 3D scan mode"
+                         ToolTip="Packed bicubic NURBS auto-surfacing for 3D-scanned bumpers and organic shapes" />
+            <RadioButton Style="{StaticResource SegmentRadio}" GroupName="ConvMode" Content="Hybrid"
+                         IsChecked="{Binding IsModeHybrid}" Margin="1,0" Padding="2,0" FontSize="10.5"
+                         AutomationProperties.Name="Hybrid analytic plus NURBS mode"
+                         ToolTip="Locks exact analytic primitives and fills smooth organic transitions with C² NURBS patches" />
+            <RadioButton Style="{StaticResource SegmentRadio}" GroupName="ConvMode" Content="Auto"
+                         IsChecked="{Binding IsModeAuto}" Margin="2,0,0,0" Padding="2,0" FontSize="10.5"
+                         AutomationProperties.Name="Automatic surfacing mode detection"
+                         ToolTip="Automatically routes between Prismatic, Hybrid, and Freeform via MeshDnaProfiler" />
+          </UniformGrid>
+
+          <TextBlock Style="{StaticResource SectionLabel}" Text="ALIGNMENT" Margin="0,12,0,6" />
+          <UniformGrid Columns="3">
+            <RadioButton Style="{StaticResource SegmentRadio}" GroupName="AlignMode" Content="None"
+                         IsChecked="{Binding IsAlignNone}" Margin="0,0,3,0"
+                         AutomationProperties.Name="No coordinate alignment"
+                         ToolTip="Keep original input mesh coordinates" />
+            <RadioButton Style="{StaticResource SegmentRadio}" GroupName="AlignMode" Content="PCA"
+                         IsChecked="{Binding AutoAlign}" Margin="1.5,0"
+                         AutomationProperties.Name="Canonical PCA alignment"
+                         ToolTip="Align part to principal axes centered at centroid" />
+            <RadioButton Style="{StaticResource SegmentRadio}" GroupName="AlignMode" Content="3-2-1 Datum"
+                         IsChecked="{Binding IsAlignDatum321}" Margin="3,0,0,0" Padding="3,0"
+                         AutomationProperties.Name="Engineering 3-2-1 datum alignment"
+                         ToolTip="Primary plane to +Z at Z=0, secondary datum to +X, bore/corner origin to (0,0,0)" />
+          </UniformGrid>
+
+          <!-- active custom datum normal chip -->
+          <Border Margin="0,7,0,0" Padding="8,5" CornerRadius="5"
+                  Background="{StaticResource AccentSoft}" BorderBrush="{StaticResource Accent}"
+                  BorderThickness="1"
+                  Visibility="{Binding HasCustomDatumNormal, Converter={StaticResource BoolToVis}}">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+              <TextBlock Text="{Binding CustomDatumLabel}" FontSize="10.5" FontWeight="SemiBold"
+                         Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center"
+                         TextTrimming="CharacterEllipsis" ToolTip="{Binding CustomDatumLabel}" />
+              <Button Grid.Column="1" Style="{StaticResource IconButton}" Width="18" Height="18"
+                      Margin="6,0,0,0" Command="{Binding ClearCustomDatumCommand}"
+                      AutomationProperties.Name="Clear custom datum normal"
+                      ToolTip="Clear custom Datum Z override">
+                <Path Data="M4,4 L12,12 M12,4 L4,12" Stroke="{StaticResource TextPrimary}" StrokeThickness="1.3"
+                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="9" Height="9" Stretch="Uniform" />
+              </Button>
+            </Grid>
+          </Border>
+
+          <StackPanel Margin="0,10,0,0"
+                      Visibility="{Binding ShowPrismaticOptions, Converter={StaticResource BoolToVis}}">
+            <Grid Height="26">
+              <TextBlock Text="Tolerance · mm" FontSize="11.5" Foreground="{StaticResource TextMuted}"
+                         VerticalAlignment="Center" />
+              <TextBox Style="{StaticResource FieldBox}" Width="82" HorizontalAlignment="Right"
+                       Text="{Binding ToleranceInput, UpdateSourceTrigger=PropertyChanged}"
+                       AutomationProperties.Name="Tolerance override in millimetres"
+                       ToolTip="Leave empty to derive analytic fit tolerance from model size" />
+            </Grid>
+            <CheckBox Style="{StaticResource CheckSwitch}" Margin="0,7,0,0" FontSize="11.5"
+                      IsChecked="{Binding ForceScanAwarePrismatic}"
+                      AutomationProperties.Name="Force scan-aware Prismatic preprocessing"
+                      Content="Scan-aware cleanup (force)"
+                      ToolTip="Force bilateral normal smoothing and noise-scaled analytic fitting (when unchecked, Auto activates automatically on noisy 3D scans)" />
           </StackPanel>
-          <TextBlock Text="{Binding ErrorText}" FontSize="11" Margin="0,5,0,0"
-                     Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" />
-          <StackPanel Orientation="Horizontal" Margin="0,7,0,0">
-            <Button Content="Copy diagnostics" Style="{StaticResource GhostButton}"
-                    Command="{Binding CopyDiagnosticsCommand}" Height="20" Padding="8,0"
-                    FontSize="10" ToolTip="Copy the version, the failure and the path to the evidence" />
-            <Button Content="Save diagnostic bundle" Style="{StaticResource GhostButton}"
-                    Command="{Binding SaveDiagnosticBundleCommand}" Height="20" Padding="8,0"
-                    FontSize="10" Margin="6,0,0,0"
-                    Visibility="{Binding HasDiagnostic, Converter={StaticResource BoolToVis}}" />
-            <TextBlock Text="{Binding DiagnosticName}" FontSize="10" Margin="8,0,0,0"
-                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                       Foreground="{StaticResource TextMuted}" ToolTip="{Binding DiagnosticPath}"
-                       Visibility="{Binding HasDiagnostic, Converter={StaticResource BoolToVis}}" />
+
+          <StackPanel Margin="0,10,0,0"
+                      Visibility="{Binding ShowFreeformOptions, Converter={StaticResource BoolToVis}}">
+            <UniformGrid Columns="3">
+              <RadioButton Style="{StaticResource SegmentRadio}" GroupName="FfDetail" Content="Coarse"
+                           IsChecked="{Binding IsCoarseDetail}" Margin="0,0,4,0"
+                           AutomationProperties.Name="Coarse NURBS detail" />
+              <RadioButton Style="{StaticResource SegmentRadio}" GroupName="FfDetail" Content="Medium"
+                           IsChecked="{Binding IsMediumDetail}" Margin="2,0,2,0"
+                           AutomationProperties.Name="Medium NURBS detail" />
+              <RadioButton Style="{StaticResource SegmentRadio}" GroupName="FfDetail" Content="Fine"
+                           IsChecked="{Binding IsFineDetail}" Margin="4,0,0,0"
+                           AutomationProperties.Name="Fine NURBS detail" />
+            </UniformGrid>
+            <Grid Height="26" Margin="0,8,0,0">
+              <TextBlock Text="Thicken open · mm" FontSize="11.5" Foreground="{StaticResource TextMuted}"
+                         VerticalAlignment="Center" />
+              <TextBox Style="{StaticResource FieldBox}" Width="82" HorizontalAlignment="Right"
+                       Text="{Binding ThickenInput, UpdateSourceTrigger=PropertyChanged}"
+                       AutomationProperties.Name="Wall thickness in millimetres for open scans"
+                       ToolTip="Leave empty for a knitted surface body; enter e.g. 3.0 for a closed solid" />
+            </Grid>
+            <Grid Height="26" Margin="0,7,0,0">
+              <TextBlock Text="Crease angle · °" FontSize="11.5" Foreground="{StaticResource TextMuted}"
+                         VerticalAlignment="Center" />
+              <TextBox Style="{StaticResource FieldBox}" Width="82" HorizontalAlignment="Right"
+                       Text="{Binding CreaseAngleInput, UpdateSourceTrigger=PropertyChanged}"
+                       AutomationProperties.Name="Crease angle in degrees"
+                       ToolTip="Dihedral crease threshold in degrees (5–175, default 35) for preserving sharp styling ridges" />
+            </Grid>
+            <CheckBox Style="{StaticResource CheckSwitch}" Margin="0,7,0,0" FontSize="11.5"
+                      IsChecked="{Binding PreserveMountingHoles}"
+                      AutomationProperties.Name="Preserve mounting holes"
+                      Content="Preserve mounting holes"
+                      ToolTip="Keep deliberate bolt holes and mounting cutouts open while closing tiny scan noise pinholes" />
+            <CheckBox Style="{StaticResource CheckSwitch}" Margin="0,6,0,0" FontSize="11.5"
+                      IsChecked="{Binding AdaptiveRefinement}"
+                      AutomationProperties.Name="Adaptive NURBS refinement"
+                      Content="Adaptive refinement"
+                      ToolTip="Automatically refine outlier NURBS patches exceeding deviation tolerance after initial fitting" />
+            <CheckBox Style="{StaticResource CheckSwitch}" Margin="0,6,0,0" FontSize="11.5"
+                      IsChecked="{Binding StrictSymmetry}"
+                      AutomationProperties.Name="Symmetrize geometry"
+                      Content="Symmetrize geometry"
+                      ToolTip="Strictly mirror fitted NURBS control-cage positions across the detected bilateral symmetry plane" />
           </StackPanel>
+
+          <TextBlock Style="{StaticResource SectionLabel}" Text="SURFACE LEGEND"
+                     Margin="0,14,0,6" />
         </StackPanel>
-      </Border>
-    </Grid>
+
+        <StackPanel Grid.Row="4">
+          <Grid Height="22">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Border Width="10" Height="10" CornerRadius="2" Background="{StaticResource KindPlane}"
+                    VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1" Text="Plane" FontSize="11.5" Margin="9,0,0,0"
+                       Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="2" Text="{Binding PlaneCount}" FontSize="11.5"
+                       Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
+          </Grid>
+
+          <Grid Height="22">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Border Width="10" Height="10" CornerRadius="2" Background="{StaticResource KindCylinder}"
+                    VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1" Text="Cylinder" FontSize="11.5" Margin="9,0,0,0"
+                       Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="2" Text="{Binding CylinderCount}" FontSize="11.5"
+                       Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
+          </Grid>
+
+          <Grid Height="22">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Border Width="10" Height="10" CornerRadius="2" Background="{StaticResource KindCone}"
+                    VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1" Text="Cone" FontSize="11.5" Margin="9,0,0,0"
+                       Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="2" Text="{Binding ConeCount}" FontSize="11.5"
+                       Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
+          </Grid>
+
+          <Grid Height="22">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Border Width="10" Height="10" CornerRadius="2" Background="{StaticResource KindTorus}"
+                    VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1" Text="Torus" FontSize="11.5" Margin="9,0,0,0"
+                       Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="2" Text="{Binding TorusCount}" FontSize="11.5"
+                       Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
+          </Grid>
+
+          <Grid Height="22">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Border Width="10" Height="10" CornerRadius="2" Background="{StaticResource KindSphere}"
+                    VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1" Text="Sphere" FontSize="11.5" Margin="9,0,0,0"
+                       Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="2" Text="{Binding SphereCount}" FontSize="11.5"
+                       Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
+          </Grid>
+
+          <Grid Height="22">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Border Width="10" Height="10" CornerRadius="2" Background="{StaticResource KindNurbs}"
+                    VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1" Text="NURBS" FontSize="11.5" Margin="9,0,0,0"
+                       Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="2" Text="{Binding NurbsCount}" FontSize="11.5"
+                       Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
+          </Grid>
+
+          <Grid Height="22">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Border Width="10" Height="10" CornerRadius="2" Background="{StaticResource KindFaceted}"
+                    VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1" Text="Faceted" FontSize="11.5" Margin="9,0,0,0"
+                       Foreground="{StaticResource TextSecondary}" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="2" Text="{Binding FacetedTriangles}" FontSize="11.5"
+                       Foreground="{StaticResource TextPrimary}" VerticalAlignment="Center" />
+          </Grid>
+        </StackPanel>
+
+        <!-- pipeline checklist, anchored below the legend -->
+        <StackPanel Grid.Row="6" Margin="0,14,0,0">
+          <Border Height="1" Background="{StaticResource Line}" Margin="0,0,0,14" />
+          <TextBlock Style="{StaticResource SectionLabel}" Text="PIPELINE" Margin="0,0,0,10" />
+
+          <ItemsControl ItemsSource="{Binding Stages}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate>
+              <Grid Height="24">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="16" />
+                  <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Ellipse Width="7" Height="7" HorizontalAlignment="Left" VerticalAlignment="Center">
+                  <Ellipse.Style>
+                    <Style TargetType="Ellipse">
+                      <Setter Property="Fill" Value="{StaticResource LineStrong}" />
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding State}" Value="Done">
+                          <Setter Property="Fill" Value="{StaticResource Success}" />
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding State}" Value="Active">
+                          <Setter Property="Fill" Value="{StaticResource Accent}" />
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding State}" Value="Failed">
+                          <Setter Property="Fill" Value="{StaticResource Danger}" />
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </Ellipse.Style>
+                </Ellipse>
+                <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="12" VerticalAlignment="Center">
+                  <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                      <Setter Property="Foreground" Value="{StaticResource TextMuted}" />
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding State}" Value="Active">
+                          <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding State}" Value="Done">
+                          <Setter Property="Foreground" Value="{StaticResource TextSecondary}" />
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding State}" Value="Failed">
+                          <Setter Property="Foreground" Value="{StaticResource Danger}" />
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </TextBlock.Style>
+                </TextBlock>
+              </Grid>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+
+        <!-- error -->
+        <Border Grid.Row="7" Margin="0,10,0,0" VerticalAlignment="Bottom" Padding="10,8" CornerRadius="5"
+                Background="{StaticResource DangerSoft}" BorderBrush="{StaticResource Danger}"
+                BorderThickness="1" Visibility="{Binding HasError, Converter={StaticResource BoolToVis}}">
+          <StackPanel>
+            <StackPanel Orientation="Horizontal">
+              <Path Data="{StaticResource IconWarning}" Stroke="{StaticResource Danger}" StrokeThickness="1.3"
+                    Width="11" Height="11" Stretch="Uniform" VerticalAlignment="Center" />
+              <TextBlock Text="{Binding ErrorTitle}" FontSize="9.5" FontWeight="SemiBold" Margin="6,0,0,0"
+                         Foreground="{StaticResource Danger}" VerticalAlignment="Center" />
+            </StackPanel>
+            <TextBlock Text="{Binding ErrorText}" FontSize="11" Margin="0,5,0,0"
+                       Foreground="{StaticResource TextSecondary}" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding DiagnosticBannerText}" FontSize="10" Margin="0,5,0,0"
+                       Foreground="{StaticResource TextMuted}" TextWrapping="Wrap"
+                       ToolTip="{Binding LastDiagnosticPath}"
+                       Visibility="{Binding HasDiagnostic, Converter={StaticResource BoolToVis}}" />
+            <WrapPanel Margin="0,7,0,0">
+              <Button Content="Copy diagnostics" Style="{StaticResource GhostButton}"
+                      Command="{Binding CopyDiagnosticsCommand}" Height="20" Padding="8,0"
+                      FontSize="10" Margin="0,0,6,0"
+                      AutomationProperties.Name="Copy diagnostics"
+                      ToolTip="Copy the version, the failure and the path to the evidence" />
+              <Button Content="Save diagnostic bundle" Style="{StaticResource GhostButton}"
+                      Command="{Binding SaveDiagnosticBundleCommand}" Height="20" Padding="8,0"
+                      FontSize="10"
+                      AutomationProperties.Name="Save diagnostic bundle"
+                      Visibility="{Binding HasDiagnostic, Converter={StaticResource BoolToVis}}" />
+            </WrapPanel>
+          </StackPanel>
+        </Border>
+      </Grid>
+    </ScrollViewer>
   </Border>
 </UserControl>

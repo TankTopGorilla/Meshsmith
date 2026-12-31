@@ -156,6 +156,8 @@ public static class CageSolidifier
         var localThick = new double[nv];
         Array.Fill(localThick, thicknessMm);
         double minWallFloor = Math.Min(0.12, thicknessMm * 0.05);
+        double edgeEps = Math.Min(1e-6, thicknessMm * 1e-5);
+        double rayEps = Math.Min(1e-4, thicknessMm * 1e-3);
 
         for (int v = 0; v < nv; v++)
         {
@@ -171,7 +173,7 @@ public static class CageSolidifier
             {
                 var dp = outer.Vertices[nb] - p;
                 double elen = dp.Length;
-                if (elen < 1e-6) continue;
+                if (elen < edgeEps) continue;
                 double shrinkRate = -Vec3.Dot(dp, inwardDir[nb] - dir) / elen;
                 if (shrinkRate > 1e-6)
                     safeT = Math.Min(safeT, 0.55 * elen / shrinkRate);
@@ -189,9 +191,9 @@ public static class CageSolidifier
                 int qi = rayCandidates[ci];
                 var q = outer.Quads[qi];
                 if (q[0] == v || q[1] == v || q[2] == v || q[3] == v) continue;
-                if (QuadMeshQuality.RayTriHit(p, uDir, outer.Vertices[q[0]], outer.Vertices[q[1]], outer.Vertices[q[2]], out double h1) && h1 > 1e-4)
+                if (QuadMeshQuality.RayTriHit(p, uDir, outer.Vertices[q[0]], outer.Vertices[q[1]], outer.Vertices[q[2]], out double h1) && h1 > rayEps)
                     safeT = Math.Min(safeT, (h1 / dirLen) * 0.35);
-                if (QuadMeshQuality.RayTriHit(p, uDir, outer.Vertices[q[0]], outer.Vertices[q[2]], outer.Vertices[q[3]], out double h2) && h2 > 1e-4)
+                if (QuadMeshQuality.RayTriHit(p, uDir, outer.Vertices[q[0]], outer.Vertices[q[2]], outer.Vertices[q[3]], out double h2) && h2 > rayEps)
                     safeT = Math.Min(safeT, (h2 / dirLen) * 0.35);
             }
 
@@ -529,10 +531,11 @@ public static class CageSolidifier
                     double w = outerFoldVerts.Contains(v) ? 0.55 : 0.25;
                     nextOuter[v] = solid.Vertices[v] * (1.0 - w) + (avg / ring.Length) * w;
                 }
+                double pushOutStep = Math.Min(0.20, thicknessMm * 0.15);
                 foreach (int v in ooPushOutVerts)
                 {
                     var cur = nextOuter.TryGetValue(v, out var p) ? p : solid.Vertices[v];
-                    nextOuter[v] = cur + outer.VertexNormal(v) * 0.20;
+                    nextOuter[v] = cur + outer.VertexNormal(v) * pushOutStep;
                 }
                 foreach (var (v, pos) in nextOuter)
                 {

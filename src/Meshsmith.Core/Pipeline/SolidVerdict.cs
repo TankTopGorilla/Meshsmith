@@ -38,9 +38,13 @@ public static class SolidVerdict
         bool bodyValid, ArtifactCheck artifact, bool closed, int freeEdges, bool requireClosedSolid)
     {
         if (artifact.Status == ArtifactStatus.Mismatch) return (false, null);
+
+        if (requireClosedSolid && (!closed || (artifact.Status == ArtifactStatus.Verified && artifact.Solids <= 0)))
+            return (false, null);
+
         if (artifact.Status == ArtifactStatus.Skipped)
             return closed ? (bodyValid, null)
-                          : (bodyValid || !requireClosedSolid, null);
+                          : (!requireClosedSolid, null);
 
         // The file was read back and matched.
         if (closed)

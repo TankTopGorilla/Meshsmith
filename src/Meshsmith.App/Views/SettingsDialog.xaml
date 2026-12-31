@@ -1,7 +1,7 @@
 <Window x:Class="Meshsmith.App.Views.SettingsDialog"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Settings" Width="470" SizeToContent="Height" ResizeMode="NoResize"
+        Title="Settings" Width="500" SizeToContent="Height" ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
         Background="{StaticResource Bg1}" FontFamily="{StaticResource UiFont}"
         Foreground="{StaticResource TextPrimary}" TextOptions.TextFormattingMode="Display">
@@ -27,18 +27,51 @@
                FontSize="11" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="25,3,0,0" />
 
     <TextBlock Style="{StaticResource SectionLabel}" Text="INPUT UNITS" Margin="0,20,0,8" />
-    <UniformGrid Columns="3">
+    <UniformGrid Columns="5">
       <RadioButton Style="{StaticResource SegmentRadio}" GroupName="InputUnits" Content="Auto"
-                   IsChecked="{Binding IsUnitsAuto}" Margin="0,0,4,0"
+                   IsChecked="{Binding IsUnitsAuto}" Margin="0,0,3,0"
                    AutomationProperties.Name="Automatic input units from file format" />
-      <RadioButton Style="{StaticResource SegmentRadio}" GroupName="InputUnits" Content="Millimetres (×1)"
-                   IsChecked="{Binding IsUnitsMillimetres}" Margin="2,0,2,0"
+      <RadioButton Style="{StaticResource SegmentRadio}" GroupName="InputUnits" Content="mm (×1)"
+                   IsChecked="{Binding IsUnitsMillimetres}" Margin="1.5,0"
                    AutomationProperties.Name="Treat input numbers as millimetres" />
-      <RadioButton Style="{StaticResource SegmentRadio}" GroupName="InputUnits" Content="Metres (×1000)"
-                   IsChecked="{Binding IsUnitsMetres}" Margin="4,0,0,0"
+      <RadioButton Style="{StaticResource SegmentRadio}" GroupName="InputUnits" Content="cm (×10)"
+                   IsChecked="{Binding IsUnitsCentimetres}" Margin="1.5,0"
+                   AutomationProperties.Name="Treat input numbers as centimetres" />
+      <RadioButton Style="{StaticResource SegmentRadio}" GroupName="InputUnits" Content="m (×1000)"
+                   IsChecked="{Binding IsUnitsMetres}" Margin="1.5,0"
                    AutomationProperties.Name="Treat input numbers as metres" />
+      <RadioButton Style="{StaticResource SegmentRadio}" GroupName="InputUnits" Content="in (×25.4)"
+                   IsChecked="{Binding IsUnitsInches}" Margin="3,0,0,0"
+                   AutomationProperties.Name="Treat input numbers as inches" />
     </UniformGrid>
-    <TextBlock Text="Auto follows the format spec (glTF metres ×1000; STL/OBJ/PLY/FBX millimetres). Switch to Metres if an FBX/STL arrives 1000× too small."
+    <TextBlock Text="Auto follows the format spec (glTF metres ×1000; STL/OBJ/PLY/FBX millimetres). Switch to in, cm, or m if a scan or CAD mesh arrives in non-mm coordinates."
+               FontSize="11" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="0,5,0,0" />
+
+    <TextBlock Style="{StaticResource SectionLabel}" Text="STEP SCHEMA" Margin="0,18,0,8" />
+    <UniformGrid Columns="2">
+      <RadioButton Style="{StaticResource SegmentRadio}" GroupName="StepSchema" Content="AP242 (recommended)"
+                   IsChecked="{Binding IsStepAp242}" Margin="0,0,4,0"
+                   AutomationProperties.Name="STEP AP242 schema (recommended)" />
+      <RadioButton Style="{StaticResource SegmentRadio}" GroupName="StepSchema" Content="AP214 (legacy)"
+                   IsChecked="{Binding IsStepAp214}" Margin="4,0,0,0"
+                   AutomationProperties.Name="STEP AP214 legacy schema" />
+    </UniformGrid>
+    <TextBlock Text="AP242DIS is the modern CAD interchange default (SolidWorks, Fusion, NX, CATIA, Inventor). Use AP214CD only for legacy importers."
+               FontSize="11" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="0,5,0,0" />
+
+    <TextBlock Style="{StaticResource SectionLabel}" Text="SCAN-AWARE PRISMATIC" Margin="0,18,0,8" />
+    <UniformGrid Columns="3">
+      <RadioButton Style="{StaticResource SegmentRadio}" GroupName="ScanAwarePrismatic" Content="Auto (recommended)"
+                   IsChecked="{Binding IsScanAwareAuto}" Margin="0,0,3,0" Padding="3,0" FontSize="10.5"
+                   AutomationProperties.Name="Automatic scan-aware Prismatic mode" />
+      <RadioButton Style="{StaticResource SegmentRadio}" GroupName="ScanAwarePrismatic" Content="Always On"
+                   IsChecked="{Binding IsScanAwareOn}" Margin="1.5,0" Padding="3,0" FontSize="10.5"
+                   AutomationProperties.Name="Always enable scan-aware Prismatic mode" />
+      <RadioButton Style="{StaticResource SegmentRadio}" GroupName="ScanAwarePrismatic" Content="Off"
+                   IsChecked="{Binding IsScanAwareOff}" Margin="3,0,0,0" Padding="3,0" FontSize="10.5"
+                   AutomationProperties.Name="Disable scan-aware Prismatic mode" />
+    </UniformGrid>
+    <TextBlock Text="Auto applies bilateral normal smoothing and noise-scaled analytic fitting only on noisy 3D scans while keeping clean CAD meshes untouched."
                FontSize="11" Foreground="{StaticResource TextMuted}" TextWrapping="Wrap" Margin="0,5,0,0" />
 
     <TextBlock Style="{StaticResource SectionLabel}" Text="OUTPUT" Margin="0,20,0,8" />

@@ -88,7 +88,10 @@ public sealed class TriangleGrid
         var bounds = ComputeIndexedTriangleBounds(mesh);
         var size = bounds.Max - bounds.Min;
         double maxDim = Math.Max(size.X, Math.Max(size.Y, size.Z));
-        double cell = Math.Max(maxDim / 32.0, 1e-9);
+        double divisions = mesh.TriangleCount > 10_000
+            ? Math.Clamp(Math.Ceiling(Math.Pow(mesh.TriangleCount, 1.0 / 3.0) * 1.1), 32.0, 96.0)
+            : 32.0;
+        double cell = Math.Max(maxDim / divisions, 1e-9);
         int nx = Math.Max(1, (int)Math.Ceiling(size.X / cell));
         int ny = Math.Max(1, (int)Math.Ceiling(size.Y / cell));
         int nz = Math.Max(1, (int)Math.Ceiling(size.Z / cell));
@@ -113,11 +116,27 @@ public sealed class TriangleGrid
         return new GridState(bounds, cell, nx, ny, nz, cells);
     }
 
-    public double DistanceToSurface(Vec3 p)
-    {
-        if (_mesh.TriangleCount == 0) return double.MaxValue;
+    public double DistanceToSurface(Vec3 p) =>
+        TryClosestPoint(p, out _, out double distance, out _) ? distance : double.MaxValue;
 
-        double best = double.MaxValue;
+    /// <summary>
+    /// Finds the closest point on the indexed mesh surface to <paramref name="p"/>, returning its
+    /// Euclidean distance and owning triangle index. Returns <c>false</c> when the grid is empty or
+    /// <paramref name="p"/> contains non-finite coordinates.
+    /// </summary>
+    public bool TryClosestPoint(Vec3 p, out Vec3 closestPoint, out double distance, out int triangleIndex)
+    {
+        closestPoint = Vec3.Zero;
+        distance = double.MaxValue;
+        triangleIndex = -1;
+
+        if (_mesh.TriangleCount == 0 || !p.IsFinite)
+            return false;
+
+        double bestSq = double.PositiveInfinity;
+        var bestPoint = Vec3.Zero;
+        int bestTri = -1;
+
         var start = Index(p);
         int maxRing = Math.Max(
             Math.Max(start.x, _nx - 1 - start.x),
@@ -130,15 +149,29 @@ public sealed class TriangleGrid
             if (cell is null) return;
             for (int i = 0; i < cell.Count; i++)
             {
-                var (a, b, c) = _mesh.Tri(cell[i]);
-                double d = PointTriangleDistance(p, a, b, c);
-                if (d < best) best = d;
+                int t = cell[i];
+                var (a, b, c) = _mesh.Tri(t);
+                var cp = ClosestPointOnTriangle(p, a, b, c);
+                var diff = p - cp;
+                double dSq = Vec3.Dot(diff, diff);
+                if (dSq < bestSq)
+                {
+                    bestSq = dSq;
+                    bestPoint = cp;
+                    bestTri = t;
+                }
             }
         }
 
         // Ring 0: the starting cell itself.
         ScanCell(start.x, start.y, start.z);
-        if (best == 0.0) return 0.0;
+        if (bestSq == 0.0 && bestTri >= 0)
+        {
+            closestPoint = bestPoint;
+            distance = 0.0;
+            triangleIndex = bestTri;
+            return true;
+        }
 
         // Expanding hollow Chebyshev shells: visit only cells with
         // |dx| == ring || |dy| == ring || |dz| == ring (O(ring^2) per ring, O(ring^3) total).
@@ -207,9 +240,57 @@ public sealed class TriangleGrid
             }
 
             // No unvisited cell in ring + 1 or beyond can be closer than ring * _cell.
-            if (best <= ring * _cell) return best;
+            if (bestTri >= 0 && Math.Sqrt(bestSq) <= ring * _cell)
+            {
+                closestPoint = bestPoint;
+                distance = Math.Sqrt(bestSq);
+                triangleIndex = bestTri;
+                return true;
+            }
         }
-        return best;
+
+        if (bestTri < 0 || !double.IsFinite(bestSq))
+            return false;
+
+        closestPoint = bestPoint;
+        distance = Math.Sqrt(bestSq);
+        triangleIndex = bestTri;
+        return true;
+    }
+
+    /// <summary>
+    /// Signed Euclidean distance from <paramref name="p"/> to the mesh surface: positive along
+    /// <paramref name="surfaceNormal"/> (or the closest mesh triangle's outward normal when
+    /// <paramref name="surfaceNormal"/> is invalid or near-zero), negative opposite to it, and
+    /// <c>0.0</c> on empty grids or non-finite inputs.
+    /// </summary>
+    public double SignedDistanceToSurface(Vec3 p, Vec3 surfaceNormal)
+    {
+        if (!p.IsFinite || !TryClosestPoint(p, out var closestPoint, out double distance, out int triangleIndex))
+            return 0.0;
+
+        if (!double.IsFinite(distance) || distance == 0.0)
+            return 0.0;
+
+        Vec3 n;
+        if (surfaceNormal.IsFinite && surfaceNormal.Length > 1e-9)
+        {
+            n = surfaceNormal;
+        }
+        else
+        {
+            var (a, b, c) = _mesh.Tri(triangleIndex);
+            n = Vec3.Cross(b - a, c - a);
+            if (!n.IsFinite)
+                return distance;
+        }
+
+        var delta = p - closestPoint;
+        double dot = Vec3.Dot(delta, n);
+        if (!double.IsFinite(dot))
+            return distance;
+
+        return dot < 0.0 ? -distance : distance;
     }
 
     private (int x, int y, int z) Index(Vec3 p) => IndexOf(p, _bounds.Min, _cell, _nx, _ny, _nz);
@@ -217,51 +298,72 @@ public sealed class TriangleGrid
     private static (int x, int y, int z) IndexOf(Vec3 p, Vec3 min, double cell, int nx, int ny, int nz)
     {
         var d = p - min;
-        return (Clamp((int)(d.X / cell), nx), Clamp((int)(d.Y / cell), ny), Clamp((int)(d.Z / cell), nz));
+        return (ClampIndex(d.X / cell, nx), ClampIndex(d.Y / cell, ny), ClampIndex(d.Z / cell, nz));
     }
 
-    private static int Clamp(int v, int n) => Math.Clamp(v, 0, n - 1);
+    private static int ClampIndex(double v, int n)
+    {
+        if (v <= 0.0 || double.IsNaN(v)) return 0;
+        if (v >= n - 1) return n - 1;
+        return (int)v;
+    }
     private static Vec3 Min(Vec3 a, Vec3 b) => new(Math.Min(a.X, b.X), Math.Min(a.Y, b.Y), Math.Min(a.Z, b.Z));
     private static Vec3 Max(Vec3 a, Vec3 b) => new(Math.Max(a.X, b.X), Math.Max(a.Y, b.Y), Math.Max(a.Z, b.Z));
 
-    public static double PointTriangleDistance(Vec3 p, Vec3 a, Vec3 b, Vec3 c)
+    public static Vec3 ClosestPointOnTriangle(Vec3 p, Vec3 a, Vec3 b, Vec3 c)
     {
         // Christer Ericson, Real-Time Collision Detection, sect. 5.1.5
         var ab = b - a; var ac = c - a; var ap = p - a;
         double d1 = Vec3.Dot(ab, ap), d2 = Vec3.Dot(ac, ap);
-        if (d1 <= 0 && d2 <= 0) return (p - a).Length;
+        if (d1 <= 0 && d2 <= 0) return a;
 
         var bp = p - b;
         double d3 = Vec3.Dot(ab, bp), d4 = Vec3.Dot(ac, bp);
-        if (d3 >= 0 && d4 <= d3) return (p - b).Length;
+        if (d3 >= 0 && d4 <= d3) return b;
 
         double vc = d1 * d4 - d3 * d2;
         if (vc <= 0 && d1 >= 0 && d3 <= 0)
         {
-            double v = d1 / (d1 - d3);
-            return (p - (a + ab * v)).Length;
+            double denomAb = d1 - d3;
+            double v = denomAb > 0 ? d1 / denomAb : 0.0;
+            return a + ab * v;
         }
 
         var cp = p - c;
         double d5 = Vec3.Dot(ab, cp), d6 = Vec3.Dot(ac, cp);
-        if (d6 >= 0 && d5 <= d6) return (p - c).Length;
+        if (d6 >= 0 && d5 <= d6) return c;
 
         double vb = d5 * d2 - d1 * d6;
         if (vb <= 0 && d2 >= 0 && d6 <= 0)
         {
-            double w = d2 / (d2 - d6);
-            return (p - (a + ac * w)).Length;
+            double denomAc = d2 - d6;
+            double w = denomAc > 0 ? d2 / denomAc : 0.0;
+            return a + ac * w;
         }
 
         double va = d3 * d6 - d5 * d4;
         if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0)
         {
-            double w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-            return (p - (b + (c - b) * w)).Length;
+            double denomBc = (d4 - d3) + (d5 - d6);
+            double w = denomBc > 0 ? (d4 - d3) / denomBc : 0.0;
+            return b + (c - b) * w;
         }
 
-        double denom = 1.0 / (va + vb + vc);
+        double denomSum = va + vb + vc;
+        if (denomSum <= 0 || !double.IsFinite(denomSum))
+        {
+            double da = (p - a).Length;
+            double db = (p - b).Length;
+            double dc = (p - c).Length;
+            if (da <= db && da <= dc) return a;
+            return db <= dc ? b : c;
+        }
+
+        double denom = 1.0 / denomSum;
         double vv = vb * denom, ww = vc * denom;
-        return (p - (a + ab * vv + ac * ww)).Length;
+        return a + ab * vv + ac * ww;
     }
+
+    public static double PointTriangleDistance(Vec3 p, Vec3 a, Vec3 b, Vec3 c) =>
+        (p - ClosestPointOnTriangle(p, a, b, c)).Length;
 }

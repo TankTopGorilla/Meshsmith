@@ -1,4 +1,6 @@
+using Meshsmith.Core.Export;
 using Meshsmith.Core.Freeform;
+using Meshsmith.Core.Import;
 using Meshsmith.Core.Pipeline;
 
 namespace Meshsmith.App.Services;
@@ -22,9 +24,20 @@ public sealed record ConversionSettings(bool Repair = true, bool VerifyArtifacts
                                         bool AutoAlign = false,
                                         InputUnitMode InputUnits = InputUnitMode.Auto,
                                         bool WriteIges = true,
-                                        SymmetryMode Symmetry = SymmetryMode.AutoTopology)
+                                        SymmetryMode Symmetry = SymmetryMode.AutoTopology,
+                                        StepSchema StepSchema = StepSchema.Ap242,
+                                        AlignmentMode Alignment = AlignmentMode.None,
+                                        bool PreserveMountingHoles = true,
+                                        bool? ScanAwarePrismatic = null,
+                                        double CreaseAngleDeg = 35.0,
+                                        bool AdaptiveRefinement = true,
+                                        double[]? DatumNormalOverride = null,
+                                        IReadOnlyList<double[]>? LockedHoleCenters = null)
 {
     public static ConversionSettings Default { get; } = new();
+
+    public AlignmentMode ResolvedAlignment =>
+        Alignment != AlignmentMode.None ? Alignment : (AutoAlign ? AlignmentMode.Pca : AlignmentMode.None);
 }
 
 public interface IConversionService
@@ -38,22 +51,40 @@ public sealed class ConversionService : IConversionService
 {
     public Task<ConversionResult> ConvertAsync(string stlPath, ConversionSettings settings,
                                                IProgress<ConversionProgress> progress,
-                                               CancellationToken cancellationToken) =>
+                                               CancellationToken cancellationToken)
+    {
+        var resolvedAlignment = settings.ResolvedAlignment;
         // The token goes into the pipeline itself, not just into Task.Run: Task.Run only decides
         // whether the work starts, while the pipeline checks it between stages and per region.
-        Task.Run(() => ConversionPipeline.Run(stlPath, new ConversionOptions
+        return Task.Run(() => ConversionPipeline.Run(stlPath, new ConversionOptions
         {
             RepairMesh = settings.Repair,
             VerifyArtifacts = settings.VerifyArtifacts,
             WriteIges = settings.WriteIges,
             TreatNumbersAsMillimetres = settings.InputUnits.ToTreatAsMillimetres(),
+            InputUnits = settings.InputUnits,
+            StepSchema = settings.StepSchema,
+            Alignment = resolvedAlignment,
+            DatumNormalOverride = settings.DatumNormalOverride,
+            LockedHoleCenters = settings.LockedHoleCenters,
             ToleranceOverride = settings.ToleranceOverride,
             Mode = settings.Mode,
+            ScanAwarePrismatic = settings.ScanAwarePrismatic,
             Freeform = new FreeformOptions(
                 Detail: settings.FreeformDetail,
+                CreaseAngleDeg: double.IsFinite(settings.CreaseAngleDeg)
+                    ? Math.Clamp(settings.CreaseAngleDeg, 0.0, 180.0)
+                    : 35.0,
                 ThickenMm: settings.ThickenMm,
-                AutoAlign: settings.AutoAlign,
-                Symmetry: settings.Symmetry),
+                AutoAlign: resolvedAlignment == AlignmentMode.Pca,
+                Symmetry: settings.Symmetry,
+                PreserveMountingHoles: settings.PreserveMountingHoles,
+                Alignment: resolvedAlignment,
+                StepSchema: settings.StepSchema,
+                AdaptiveRefinement: settings.AdaptiveRefinement,
+                DatumNormalOverride: settings.DatumNormalOverride,
+                LockedHoleCenters: settings.LockedHoleCenters),
             Progress = (stage, fraction) => progress.Report(new ConversionProgress(stage, fraction))
         }, cancellationToken), cancellationToken);
+    }
 }

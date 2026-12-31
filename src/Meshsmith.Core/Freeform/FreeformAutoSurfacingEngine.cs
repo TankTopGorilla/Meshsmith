@@ -1,5 +1,7 @@
 using Meshsmith.Core.Brep;
+using Meshsmith.Core.Fit;
 using Meshsmith.Core.Mesh;
+using Meshsmith.Core.Pipeline;
 using OCC.Core.BOPAlgo;
 using OCC.Core.BRepBuilderAPI;
 using OCC.Core.TopoDS;
@@ -42,7 +44,8 @@ public sealed class FreeformAutoSurfacingEngine
         bool repairMesh = true,
         bool verifyArtifacts = true,
         int verifyFaceLimit = 4000,
-        string? previewPath = null)
+        string? previewPath = null,
+        Action<TopoDS_Shape, ScanCleanReport>? onShapeReady = null)
     {
         options ??= new FreeformOptions();
         cancellationToken.ThrowIfCancellationRequested();
@@ -58,9 +61,28 @@ public sealed class FreeformAutoSurfacingEngine
                 MaxHolePerimeterMm: options.MaxHolePerimeterMm,
                 DenoiseIterations: options.DenoiseIterations,
                 CreaseAngleDeg: options.CreaseAngleDeg,
-                AutoAlign: options.AutoAlign);
+                AutoAlign: options.AutoAlign,
+                PreserveMountingHoles: options.PreserveMountingHoles,
+                Alignment: options.ResolvedAlignment,
+                DatumNormalOverride: options.DatumNormalOverride,
+                LockedHoleCenters: options.LockedHoleCenters);
 
             (cleaned, cleanReport) = ScanCleaner.Clean(weldedMesh, cleanOpts, cancellationToken);
+        }
+        else if (options.ResolvedAlignment != AlignmentMode.None && weldedMesh.TriangleCount > 0)
+        {
+            var (alignedMesh, alignRes) = DatumAligner.Align(
+                weldedMesh, options.ResolvedAlignment, cancellationToken,
+                datumNormalOverride: options.DatumNormalOverride);
+            cleaned = alignedMesh;
+            bool isAligned = alignRes.AppliedMode != AlignmentMode.None;
+            cleanReport = new ScanCleanReport(
+                weldedMesh.TriangleCount, cleaned.TriangleCount,
+                0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+                isAligned,
+                isAligned ? alignRes.Matrix4x4 : null,
+                MountingHolesPreserved: 0,
+                AlignmentDescription: isAligned ? alignRes.Description : null);
         }
         else
         {
@@ -159,33 +181,57 @@ public sealed class FreeformAutoSurfacingEngine
         }
 
         // 8. Sew into valid B-Rep (single or compound multi-solid / surface model), export STEP/IGES,
-        // round-trip verify, measure two-way deviation, and write worker preview.
+        // round-trip verify, measure two-way deviation, and write worker preview inside NativeLoader.OcctGate.
         progress?.Report(("exporting", 0.0));
-        var assembled = FreeformBrepAssembler.AssembleExportAndVerify(
-            allFaces,
-            expectSolid: expectSolid,
-            outputPath: outputPath,
-            referenceMesh: cleaned,
-            referenceIndex: fullIndex,
-            measureOnlyAgainstReferenceMesh: !syntheticInnerWall,
-            secondaryIgesPath: secondaryIgesPath,
-            cancellationToken: cancellationToken,
-            verifyArtifacts: verifyArtifacts,
-            verifyFaceLimit: verifyFaceLimit);
-
-        if (!string.IsNullOrWhiteSpace(previewPath))
+        FreeformBrepAssembler.AssemblyOutput assembled;
+        lock (NativeLoader.OcctGate)
         {
-            try
+            assembled = FreeformBrepAssembler.AssembleExportAndVerify(
+                allFaces,
+                expectSolid: expectSolid,
+                outputPath: outputPath,
+                referenceMesh: cleaned,
+                referenceIndex: fullIndex,
+                measureOnlyAgainstReferenceMesh: !syntheticInnerWall,
+                secondaryIgesPath: secondaryIgesPath,
+                cancellationToken: cancellationToken,
+                verifyArtifacts: verifyArtifacts,
+                verifyFaceLimit: verifyFaceLimit,
+                stepSchema: options.StepSchema);
+        }
+
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(previewPath))
             {
-                Meshsmith.Core.Export.PreviewMeshWriter.WriteFromShape(assembled.Shape, previewPath, cleaned.Diagonal, cancellationToken);
+                try
+                {
+                    lock (NativeLoader.OcctGate)
+                    {
+                        Meshsmith.Core.Export.PreviewMeshWriter.WriteFromShape(assembled.Shape, previewPath, cleaned.Diagonal, cancellationToken);
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // Preview generation is best-effort and must never fail a completed conversion.
+                }
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+
+            progress?.Report(("exporting", 1.0));
+
+            if (onShapeReady is not null)
             {
-                // Preview generation is best-effort and must never fail a completed conversion.
+                cancellationToken.ThrowIfCancellationRequested();
+                lock (NativeLoader.OcctGate)
+                {
+                    onShapeReady(assembled.Shape, cleanReport);
+                }
             }
         }
-        GC.KeepAlive(assembled.Shape);
-        progress?.Report(("exporting", 1.0));
+        finally
+        {
+            GC.KeepAlive(assembled.Shape);
+        }
 
         return new FreeformResult(
             QuadCount: totalQuads,
@@ -236,12 +282,28 @@ public sealed class FreeformAutoSurfacingEngine
             highAngleDeg: options.HardCreaseAngleDeg,
             lowAngleDeg: Math.Max(20.0, options.HardCreaseAngleDeg - 14.0));
 
+        // 2c. Genus- & feature-aware automatic quad budget scaling (ONLY when caller did not pin TargetQuads,
+        //     strictly for closed high-genus mechanical solids g >= 2 so calibrated thin-wall and open
+        //     automotive bumper presets keep exact face count, zero BOP self-intersections, and fast runtime).
+        int effectiveTargetQuads = targetQuads;
+        if (options.TargetQuads is null && !isThinWall && !remeshHasOpenEdges)
+        {
+            double ridgeLenMm = GenusAwareQuadBudget.EstimateFeatureRidgeLengthMm(remeshTarget, options.HardCreaseAngleDeg);
+            var budget = GenusAwareQuadBudget.Compute(
+                remeshTarget,
+                boundaryLoopCount: extractedBoundaries.Loops.Count,
+                featureRidgeLengthMm: ridgeLenMm,
+                baseTargetQuads: targetQuads);
+            if (budget.EstimatedGenus >= 2)
+                effectiveTargetQuads = budget.RecommendedTargetQuads;
+        }
+
         // 3. Coarse-to-fine 0-EV deterministic field-aligned quad remeshing (symmetry-aware when enabled):
-        //    remesh at ~targetQuads * 0.36 (1080 for Medium) for low EV count while preserving thin flanges
+        //    remesh at ~effectiveTargetQuads * 0.40 for low EV count while preserving thin flanges
         //    and open scan borders, shrinkwrap coarse cage, then apply 1-level Catmull-Clark pure-quad split
         //    (0 new EVs, 4x resolution, eliminates 1x1 scraps) before fine shrinkwrap.
         progress?.Report(("remeshing", 0.0));
-        int coarseTarget = Math.Max(80, (int)Math.Round(targetQuads * 0.40));
+        int coarseTarget = Math.Max(80, (int)Math.Round(effectiveTargetQuads * 0.40));
         var qrOpts = new QuadRemeshOptions(
             TargetQuadCount: coarseTarget,
             CreaseAngleDeg: options.CreaseAngleDeg,
@@ -258,8 +320,16 @@ public sealed class FreeformAutoSurfacingEngine
             symmetryPlane = SymmetryDetector.TryDetectPlane(remeshTarget, remeshIndex);
             if (symmetryPlane is not null)
             {
-                var symRemesh = SymmetryDetector.TryRemeshSymmetrically(
-                    remeshTarget, symmetryPlane, _remesher, qrOpts, cancellationToken);
+                SymmetryRemeshResult? symRemesh = null;
+                try
+                {
+                    symRemesh = SymmetryDetector.TryRemeshSymmetrically(
+                        remeshTarget, symmetryPlane, _remesher, qrOpts, cancellationToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    symRemesh = null;
+                }
                 if (symRemesh is not null && (remeshHasOpenEdges || symRemesh.Cage.OpenEdgeCount == 0))
                 {
                     baseCage = symRemesh.Cage;
@@ -384,6 +454,23 @@ public sealed class FreeformAutoSurfacingEngine
             featureRidges: triRidges,
             strictMirrorVertexOf: strictSym ? mirrorVertexOf : null,
             symmetryPlane: strictSym ? symmetryPlane : null);
+
+        // 5b. Gently tighten circular mounting-hole boundary loops (and sharp creases on closed
+        //     mechanical bodies) onto extracted FeatureCreaseDetector / BoundaryContourCleaner curves
+        //     with strict symmetry and foldback guards (skipped when thickening open bumper shells
+        //     or on thin-walled automotive shells to preserve zero-BOP-self-intersection rims).
+        if (!isThinWall && !(remeshHasOpenEdges && options.ThickenMm is > 0))
+        {
+            TightenCreaseAndMountingHoleProjection(
+                baseCage,
+                hardCreases,
+                remeshHasOpenEdges ? null : triRidges,
+                fairedBoundaries,
+                remeshIndex,
+                strictSym ? mirrorVertexOf : null,
+                strictSym ? symmetryPlane : null,
+                cancellationToken);
+        }
 
         // Post-fit outer hygiene: relax outer overlaps & folded Bezier quads non-destructively FIRST
         // so salvageable quads stay intact (preserving exact bilateral symmetry), and prune ONLY truly
@@ -515,7 +602,7 @@ public sealed class FreeformAutoSurfacingEngine
             ? Math.Min(appliedThickness.Value * 0.90, 3.0)
             : null;
 
-        var nurbsBuild = FairNurbsSurfaceFitter.BuildFairFaces(
+        var fairGrids = FairNurbsSurfaceFitter.BuildFairPatchGrids(
             finalCage,
             evaluator,
             patches,
@@ -527,24 +614,51 @@ public sealed class FreeformAutoSurfacingEngine
             oppositeWallSelector: oppositeWallSelector,
             minOppositeWallClearanceMm: minOppositeWallClearance,
             quadGroupIds: quadGroupIds,
-            onProgress: progress is null ? null : frac => progress.Report(("surfacing", 0.08 + 0.80 * frac)));
+            onProgress: progress is null ? null : frac => progress.Report(("surfacing", 0.08 + 0.56 * frac)));
+        progress?.Report(("surfacing", 0.64));
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // 7b. Deviation-driven adaptive local patch refinement on outlier macro-patches (BEFORE final OCCT assembly)
+        if (options.AdaptiveRefinement && options.AdaptiveRefineMaxPasses > 0 && refitSelector is not null)
+        {
+            AdaptivePatchRefiner.RefineOutlierPatches(
+                fairGrids,
+                refitSelector,
+                targetToleranceMm: AdaptivePatchRefiner.DefaultTargetToleranceMm(componentMesh.Diagonal),
+                maxPasses: options.AdaptiveRefineMaxPasses,
+                maxRefitShiftMm: maxRefitShift,
+                fairnessWeight: 0.005,
+                oppositeWallSelector: oppositeWallSelector,
+                minOppositeWallClearanceMm: minOppositeWallClearance,
+                cancellationToken: cancellationToken);
+        }
+        progress?.Report(("surfacing", 0.72));
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var nurbsBuild = FairNurbsSurfaceFitter.MaterializeFaces(
+            fairGrids,
+            cancellationToken: cancellationToken,
+            onProgress: progress is null ? null : frac => progress.Report(("surfacing", 0.72 + 0.16 * frac)));
         progress?.Report(("surfacing", 0.88));
         cancellationToken.ThrowIfCancellationRequested();
 
         var componentFaces = nurbsBuild.Faces;
         if (options.PromotePlanarFaces && componentFaces.Count > 0)
         {
-            var (promotedFaces, promotedCount, origFreeFromPreSew) = PlanarPatchPromoter.TryPromotePlanarFacesWithSewInfo(
-                componentFaces,
-                cancellationToken: cancellationToken,
-                onProgress: progress is null ? null : frac => progress.Report(("surfacing", 0.88 + 0.08 * frac)));
-            if (promotedCount > 0)
+            lock (NativeLoader.OcctGate)
             {
-                progress?.Report(("surfacing", 0.96));
-                int origFree = origFreeFromPreSew
-                    ?? FreeformBrepAssembler.CountFreeEdgesAfterSew(componentFaces, 1e-3, cancellationToken);
-                if (CanKeepPromotedPlanes(promotedFaces, expectSolid, origFree, cancellationToken))
-                    componentFaces = promotedFaces;
+                var (promotedFaces, promotedCount, origFreeFromPreSew) = PlanarPatchPromoter.TryPromotePlanarFacesWithSewInfo(
+                    componentFaces,
+                    cancellationToken: cancellationToken,
+                    onProgress: progress is null ? null : frac => progress.Report(("surfacing", 0.88 + 0.08 * frac)));
+                if (promotedCount > 0)
+                {
+                    progress?.Report(("surfacing", 0.96));
+                    int origFree = origFreeFromPreSew
+                        ?? FreeformBrepAssembler.CountFreeEdgesAfterSew(componentFaces, 1e-3, cancellationToken);
+                    if (CanKeepPromotedPlanes(promotedFaces, expectSolid, origFree, cancellationToken))
+                        componentFaces = promotedFaces;
+                }
             }
         }
         progress?.Report(("surfacing", 1.0));
@@ -960,7 +1074,253 @@ public sealed class FreeformAutoSurfacingEngine
         return groups;
     }
 
+    private static void TightenCreaseAndMountingHoleProjection(
+        QuadMesh qm,
+        HashSet<(int, int)> hardCreases,
+        FeatureRidgeGraph? triRidges,
+        BoundaryLoopSet? fairedBoundaries,
+        SpatialSurfaceIndex targetIndex,
+        int[]? strictMirrorVertexOf,
+        DetectedSymmetryPlane? symmetryPlane,
+        CancellationToken cancellationToken)
+    {
+        int nv = qm.Vertices.Length;
+        int nq = qm.Quads.Length;
+        if (nv == 0 || nq == 0) return;
+
+        bool hasRidges = triRidges is { SegmentCount: > 0 } && hardCreases.Count > 0;
+        BoundaryLoopSet? mountingHoleSet = null;
+        if (fairedBoundaries is { Loops.Count: > 0 } && qm.OpenEdgeCount > 0)
+        {
+            var mhLoops = new List<FairedBoundaryLoop>();
+            for (int i = 0; i < fairedBoundaries.Loops.Count; i++)
+            {
+                var loop = fairedBoundaries.Loops[i];
+                if (loop.Points.Length >= 8 && loop.PerimeterMm <= 120.0)
+                {
+                    var cls = HoleClassifier.Classify(loop.Points);
+                    if (cls.Kind == HoleKind.MountingHole && cls.Circularity >= 0.85)
+                        mhLoops.Add(loop);
+                }
+            }
+            if (mhLoops.Count > 0)
+                mountingHoleSet = new BoundaryLoopSet(mhLoops);
+        }
+
+        if (!hasRidges && mountingHoleSet is null) return;
+
+        var creaseDegree = new int[nv];
+        if (hasRidges)
+        {
+            foreach (var (u, v) in hardCreases)
+            {
+                if ((uint)u < (uint)nv) creaseDegree[u]++;
+                if ((uint)v < (uint)nv) creaseDegree[v]++;
+            }
+        }
+
+        var localEdge = new double[nv];
+        for (int v = 0; v < nv; v++)
+        {
+            var ring = qm.RingP[v];
+            if (ring.Length == 0) { localEdge[v] = 1.0; continue; }
+            double sum = 0.0;
+            for (int k = 0; k < ring.Length; k++)
+                sum += (qm.Vertices[ring[k]] - qm.Vertices[v]).Length;
+            localEdge[v] = Math.Max(sum / ring.Length, 0.05);
+        }
+
+        bool useStrictSym = strictMirrorVertexOf is not null
+                            && symmetryPlane is not null
+                            && strictMirrorVertexOf.Length == nv
+                            && symmetryPlane.Normal.Length > 1e-9
+                            && symmetryPlane.Normal.IsFinite
+                            && double.IsFinite(symmetryPlane.Offset);
+        var symN = useStrictSym ? symmetryPlane!.Normal.Normalized() : Geometry.Vec3.Zero;
+        double symOff = useStrictSym ? symmetryPlane!.Offset / symmetryPlane.Normal.Length : 0.0;
+
+        double foldCosLimit = Math.Cos(135.0 * Math.PI / 180.0);
+        var desired = new Geometry.Vec3[nv];
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Array.Clear(desired);
+            var eval = new CatmullClarkBezierEvaluator(qm, hardCreases);
+            bool anyMove = false;
+
+            for (int v = 0; v < nv; v++)
+            {
+                if (!qm.VertexUsed[v]) continue;
+                var lim = eval.LimitPosition(v);
+                Geometry.Vec3 targetPt;
+                bool matched = false;
+
+                if (qm.IsBoundaryVertex[v] && mountingHoleSet is not null)
+                {
+                    double snapR = Math.Min(localEdge[v] * 0.90, 8.0);
+                    if (mountingHoleSet.TryProject(lim, snapR, out var mhPt, out _, out _))
+                    {
+                        targetPt = mhPt;
+                        matched = true;
+                    }
+                    else continue;
+                }
+                else if (!qm.IsBoundaryVertex[v] && hasRidges && creaseDegree[v] == 2)
+                {
+                    double ridgeR = Math.Min(localEdge[v] * 0.55, 8.0);
+                    if (triRidges!.TryProjectToRidge(lim, ridgeR, out var ridgePt, out _))
+                    {
+                        var surfPt = targetIndex.ClosestPoint(lim).Point;
+                        targetPt = ridgePt * 0.85 + surfPt * 0.15;
+                        matched = true;
+                    }
+                    else continue;
+                }
+                else
+                {
+                    continue;
+                }
+
+                if (!matched) continue;
+                var step = (targetPt - lim) * 0.55;
+                double maxS = Math.Max(localEdge[v] * 0.25, 1e-4);
+                double sl = step.Length;
+                if (sl > maxS) step *= maxS / sl;
+                if (sl > 1e-6)
+                {
+                    desired[v] = step;
+                    anyMove = true;
+                }
+            }
+
+            if (!anyMove) break;
+
+            if (useStrictSym)
+            {
+                for (int v = 0; v < nv; v++)
+                {
+                    if (!qm.VertexUsed[v]) continue;
+                    int mv = strictMirrorVertexOf![v];
+                    if (mv < 0 || mv >= nv || !qm.VertexUsed[mv]) continue;
+                    if (mv == v)
+                    {
+                        var pt = qm.Vertices[v] + desired[v];
+                        double sd = Geometry.Vec3.Dot(symN, pt) - symOff;
+                        desired[v] = (pt - symN * sd) - qm.Vertices[v];
+                    }
+                    else if (v < mv)
+                    {
+                        var pV = qm.Vertices[v] + desired[v];
+                        var pM = qm.Vertices[mv] + desired[mv];
+                        var rM = pM - symN * (2.0 * (Geometry.Vec3.Dot(symN, pM) - symOff));
+                        var pVSym = (pV + rM) * 0.5;
+                        var pMSym = pVSym - symN * (2.0 * (Geometry.Vec3.Dot(symN, pVSym) - symOff));
+                        desired[v] = pVSym - qm.Vertices[v];
+                        desired[mv] = pMSym - qm.Vertices[mv];
+                    }
+                }
+            }
+
+            var origVerts = (Geometry.Vec3[])qm.Vertices.Clone();
+            var beforeScore = new double[nq];
+            var beforeMinEdge = new double[nq];
+            for (int qi = 0; qi < nq; qi++)
+            {
+                beforeScore[qi] = QuadMeshQuality.QuadScore(qm, qi);
+                var q = qm.Quads[qi];
+                double me = double.MaxValue;
+                for (int e = 0; e < 4; e++)
+                {
+                    double l = (origVerts[q[(e + 1) & 3]] - origVerts[q[e]]).Length;
+                    if (l < me) me = l;
+                }
+                beforeMinEdge[qi] = me;
+            }
+
+            var vertScale = new double[nv];
+            Array.Fill(vertScale, 1.0);
+            for (int v = 0; v < nv; v++)
+                if (qm.VertexUsed[v]) qm.Vertices[v] = origVerts[v] + desired[v];
+
+            for (int bt = 0; bt < 5; bt++)
+            {
+                var badVerts = new HashSet<int>();
+                for (int qi = 0; qi < nq; qi++)
+                {
+                    var q = qm.Quads[qi];
+                    double minAccept = Math.Min(beforeScore[qi] - 0.01, 0.05);
+                    bool bad = QuadMeshQuality.QuadScore(qm, qi) < minAccept;
+                    if (!bad)
+                    {
+                        double edgeFloor = Math.Max(1e-4, beforeMinEdge[qi] * 0.85);
+                        for (int e = 0; e < 4; e++)
+                        {
+                            if ((qm.Vertices[q[(e + 1) & 3]] - qm.Vertices[q[e]]).Length < edgeFloor)
+                            {
+                                bad = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!bad)
+                    {
+                        var nqNow = QuadMeshQuality.QuadNormal(qm.Vertices, q);
+                        var nqOrig = QuadMeshQuality.QuadNormal(origVerts, q);
+                        for (int e = 0; e < 4; e++)
+                        {
+                            if (!qm.TryGetTwin(qi, e, out int tq, out _)) continue;
+                            double cosNow = Geometry.Vec3.Dot(nqNow, QuadMeshQuality.QuadNormal(qm.Vertices, qm.Quads[tq]));
+                            if (cosNow < foldCosLimit)
+                            {
+                                double cosOrig = Geometry.Vec3.Dot(nqOrig, QuadMeshQuality.QuadNormal(origVerts, qm.Quads[tq]));
+                                if (cosNow < cosOrig - 0.05) { bad = true; break; }
+                            }
+                        }
+                    }
+                    if (bad)
+                    {
+                        for (int c = 0; c < 4; c++) badVerts.Add(q[c]);
+                    }
+                }
+
+                if (badVerts.Count == 0) break;
+
+                if (useStrictSym)
+                {
+                    var mirrorBad = new List<int>(badVerts.Count);
+                    foreach (int v in badVerts)
+                    {
+                        int mv = strictMirrorVertexOf![v];
+                        if (mv >= 0 && mv < nv && !badVerts.Contains(mv))
+                            mirrorBad.Add(mv);
+                    }
+                    foreach (int mv in mirrorBad) badVerts.Add(mv);
+                }
+
+                foreach (int v in badVerts)
+                {
+                    vertScale[v] = bt == 4 ? 0.0 : vertScale[v] * 0.5;
+                    qm.Vertices[v] = origVerts[v] + desired[v] * vertScale[v];
+                }
+            }
+        }
+    }
+
     private static bool CanKeepPromotedPlanes(
+        IReadOnlyList<TopoDS_Face> promotedFaces,
+        bool expectSolid,
+        int expectedFreeEdges,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (NativeLoader.OcctGate)
+        {
+            return CanKeepPromotedPlanesCore(promotedFaces, expectSolid, expectedFreeEdges, cancellationToken);
+        }
+    }
+
+    private static bool CanKeepPromotedPlanesCore(
         IReadOnlyList<TopoDS_Face> promotedFaces,
         bool expectSolid,
         int expectedFreeEdges,

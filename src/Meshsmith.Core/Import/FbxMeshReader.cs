@@ -77,11 +77,12 @@ public sealed class FbxMeshReader : IMeshReader
         if (scene is null)
             throw new MeshFormatException($"'{name}' could not be read as FBX", "unreadable FBX");
 
-        bool asMillimetres = options.TreatNumbersAsMillimetres != false;
-        double scale = asMillimetres ? 1.0 : 1000.0;
+        var resolved = (options ?? new MeshReadOptions()).ResolveScale(formatDefaultIsMetres: false);
+        double scale = resolved.ScaleToMillimetres;
 
         var points = new List<Vec3>();
         int nodes = 0;
+        int skippedNonFiniteTris = 0;
 
         void Walk(Node node, NMatrix parent)
         {
@@ -99,9 +100,17 @@ public sealed class FbxMeshReader : IMeshReader
                     // because a face the post-processor missed is geometry, not a reason to fail.
                     for (int i = 2; i < face.IndexCount; i++)
                     {
-                        points.Add(Emit(mesh.Vertices[face.Indices[0]], world, scale));
-                        points.Add(Emit(mesh.Vertices[face.Indices[i - 1]], world, scale));
-                        points.Add(Emit(mesh.Vertices[face.Indices[i]], world, scale));
+                        var p0 = Emit(mesh.Vertices[face.Indices[0]], world, scale);
+                        var p1 = Emit(mesh.Vertices[face.Indices[i - 1]], world, scale);
+                        var p2 = Emit(mesh.Vertices[face.Indices[i]], world, scale);
+                        if (!p0.IsFinite || !p1.IsFinite || !p2.IsFinite)
+                        {
+                            skippedNonFiniteTris++;
+                            continue;
+                        }
+                        points.Add(p0);
+                        points.Add(p1);
+                        points.Add(p2);
                     }
                 }
             }
@@ -113,25 +122,47 @@ public sealed class FbxMeshReader : IMeshReader
 
         if (points.Count == 0)
             throw new MeshFormatException(
-                $"'{name}' holds no triangle geometry ({nodes} node(s), {scene.MeshCount} mesh(es))",
+                $"'{name}' holds no valid finite triangle geometry ({nodes} node(s), {scene.MeshCount} mesh(es)" +
+                (skippedNonFiniteTris > 0 ? $", skipped {skippedNonFiniteTris} non-finite triangle(s)" : "") +
+                ")",
                 "no triangle geometry");
+
+        string unitNote = resolved.ResolvedMode switch
+        {
+            InputUnitMode.Millimetres => "FBX · unit not declared · treated as millimetres",
+            InputUnitMode.Centimetres => "FBX · centimetres (user override) · ×10",
+            InputUnitMode.Metres => "FBX · assumed metres · ×1000",
+            InputUnitMode.Inches => "FBX · inches (user override) · ×25.4",
+            _ => $"FBX · custom scale · ×{MeshReadOptions.FormatCustomScaleToken(scale)}"
+        };
+
+        string warning = resolved.ResolvedMode switch
+        {
+            InputUnitMode.Millimetres =>
+                "FBX declares no usable unit (UnitScaleFactor=1.0); assuming millimetres — " +
+                "switch the unit setting if the part is 1000× off",
+            InputUnitMode.Centimetres =>
+                "FBX declares no usable unit (UnitScaleFactor=1.0); taken as centimetres — ×10 applied",
+            InputUnitMode.Metres =>
+                "FBX declares no usable unit (UnitScaleFactor=1.0); taken as metres — ×1000 applied",
+            InputUnitMode.Inches =>
+                "FBX declares no usable unit (UnitScaleFactor=1.0); taken as inches — ×25.4 applied",
+            _ =>
+                $"FBX declares no usable unit (UnitScaleFactor=1.0); custom scale ×{MeshReadOptions.FormatCustomScaleToken(scale)} applied"
+        };
+
+        var warnings = new List<string> { warning };
+        if (skippedNonFiniteTris > 0)
+            warnings.Add($"FBX skipped {skippedNonFiniteTris} triangle(s) with non-finite coordinates");
 
         byteProgress?.Report(1.0);
         return new MeshReadResult
         {
             Soup = new TriangleSoup { Points = points.ToArray() },
             Format = Format,
-            UnitNote = asMillimetres
-                ? "FBX · unit not declared · treated as millimetres"
-                : "FBX · assumed metres · ×1000",
+            UnitNote = unitNote,
             AppliedScale = scale,
-            Warnings =
-            {
-                asMillimetres
-                    ? "FBX declares no usable unit (UnitScaleFactor=1.0); assuming millimetres — " +
-                      "switch the unit setting if the part is 1000× off"
-                    : "FBX declares no usable unit (UnitScaleFactor=1.0); taken as metres — ×1000 applied"
-            }
+            Warnings = warnings
         };
     }
 

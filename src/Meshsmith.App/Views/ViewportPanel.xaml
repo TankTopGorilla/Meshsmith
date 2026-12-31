@@ -83,6 +83,67 @@
                       ToolTip="Show surface mean curvature map">
           <Path Data="{StaticResource IconCurvatureMap}" Style="{StaticResource ButtonIcon}" Width="14" Height="14" />
         </ToggleButton>
+        <ToggleButton Style="{StaticResource IconToggle}" IsChecked="{Binding ShowDeviationMap, Mode=TwoWay}"
+                      IsEnabled="{Binding CanShowDeviationMap}"
+                      ToolTipService.ShowOnDisabled="True"
+                      AutomationProperties.Name="Deviation heatmap"
+                      ToolTip="Show signed ±mm deviation heatmap">
+          <Path Data="{StaticResource IconDeviationMap}" Style="{StaticResource ButtonIcon}" Width="14" Height="14" />
+        </ToggleButton>
+        <ToggleButton Style="{StaticResource IconToggle}" IsChecked="{Binding ShowZebraStripes, Mode=TwoWay}"
+                      IsEnabled="{Binding HasResult}"
+                      AutomationProperties.Name="Zebra reflection stripes"
+                      ToolTip="Show Class-A zebra reflection stripes">
+          <Path Data="{StaticResource IconZebra}" Style="{StaticResource ButtonIcon}" Width="14" Height="14" />
+        </ToggleButton>
+      </StackPanel>
+    </Border>
+
+    <!-- signed ±mm deviation legend -->
+    <Border x:Name="DeviationLegend" Style="{StaticResource FloatingBar}"
+            HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,14,14,0"
+            Padding="10,8" IsHitTestVisible="False"
+            Visibility="{Binding ShowDeviationLegend, Converter={StaticResource BoolToVis}}">
+      <StackPanel>
+        <TextBlock Text="DEVIATION  ·  ±MM" FontSize="9.5" FontWeight="SemiBold"
+                   Foreground="{StaticResource TextMuted}" Margin="0,0,0,6" />
+        <Grid Height="132">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="12" />
+            <ColumnDefinition Width="8" />
+            <ColumnDefinition Width="Auto" />
+          </Grid.ColumnDefinitions>
+          <Border Grid.Column="0" CornerRadius="3" BorderBrush="{StaticResource LineStrong}" BorderThickness="1"
+                  Background="{StaticResource DeviationLegendGradient}" />
+          <Grid Grid.Column="2">
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="*" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="*" />
+              <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <TextBlock Grid.Row="0" Text="{Binding DeviationLegendMaxText}" FontSize="10"
+                       Foreground="{StaticResource TextPrimary}" Typography.NumeralAlignment="Tabular"
+                       VerticalAlignment="Top" />
+            <TextBlock Grid.Row="1" Text="{Binding DeviationLegendHalfMaxText}" FontSize="10"
+                       Foreground="{StaticResource TextSecondary}" Typography.NumeralAlignment="Tabular"
+                       VerticalAlignment="Center" />
+            <TextBlock Grid.Row="2" Text="{Binding DeviationLegendZeroText}" FontSize="10"
+                       Foreground="{StaticResource TextPrimary}" Typography.NumeralAlignment="Tabular"
+                       VerticalAlignment="Center" />
+            <TextBlock Grid.Row="3" Text="{Binding DeviationLegendHalfMinText}" FontSize="10"
+                       Foreground="{StaticResource TextSecondary}" Typography.NumeralAlignment="Tabular"
+                       VerticalAlignment="Center" />
+            <TextBlock Grid.Row="4" Text="{Binding DeviationLegendMinText}" FontSize="10"
+                       Foreground="{StaticResource TextPrimary}" Typography.NumeralAlignment="Tabular"
+                       VerticalAlignment="Bottom" />
+          </Grid>
+        </Grid>
+        <TextBlock Text="{Binding DeviationLegendWithinTolText}" FontSize="10"
+                   Foreground="{StaticResource TextSecondary}" Typography.NumeralAlignment="Tabular"
+                   Margin="0,6,0,0"
+                   Visibility="{Binding HasDeviationLegendWithinTol, Converter={StaticResource BoolToVis}}" />
       </StackPanel>
     </Border>
 

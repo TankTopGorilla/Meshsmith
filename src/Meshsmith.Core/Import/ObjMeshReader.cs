@@ -23,15 +23,22 @@ public sealed class ObjMeshReader : IMeshReader
         token.ThrowIfCancellationRequested();
         byteProgress?.Report(0.0);
 
-        double scale = options.TreatNumbersAsMillimetres == false ? 1000.0 : 1.0;
-        string unitNote = scale == 1000.0
-            ? "OBJ · metres (user override) · ×1000"
-            : "OBJ · millimetres (assumed)";
+        var resolved = (options ?? new MeshReadOptions()).ResolveScale(formatDefaultIsMetres: false);
+        double scale = resolved.ScaleToMillimetres;
+        string unitNote = resolved.ResolvedMode switch
+        {
+            InputUnitMode.Millimetres => "OBJ · millimetres (assumed)",
+            InputUnitMode.Centimetres => "OBJ · centimetres (user override) · ×10",
+            InputUnitMode.Metres => "OBJ · metres (user override) · ×1000",
+            InputUnitMode.Inches => "OBJ · inches (user override) · ×25.4",
+            _ => $"OBJ · custom scale · ×{MeshReadOptions.FormatCustomScaleToken(scale)}"
+        };
 
         var verts = new List<Vec3>(4096);
         var pts = new List<Vec3>(12288);
         var warnings = new List<string>();
         int skippedFaces = 0;
+        int skippedNonFiniteTris = 0;
 
         long totalBytes = 0;
         try { totalBytes = new FileInfo(path).Length; } catch { }
@@ -61,7 +68,14 @@ public sealed class ObjMeshReader : IMeshReader
                     double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double y) &&
                     double.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out double z))
                 {
-                    verts.Add(new Vec3(x * scale, y * scale, z * scale));
+                    var scaled = new Vec3(x * scale, y * scale, z * scale);
+                    verts.Add(scaled.IsFinite ? scaled : new Vec3(double.NaN, double.NaN, double.NaN));
+                }
+                else
+                {
+                    // Preserve 1-based / negative vertex index slots even when a vertex line holds
+                    // non-standard tokens such as "inf" or "-nan", so subsequent face refs do not shift.
+                    verts.Add(new Vec3(double.NaN, double.NaN, double.NaN));
                 }
             }
             else if (span[0] == 'f' && (span[1] == ' ' || span[1] == '\t'))
@@ -93,22 +107,35 @@ public sealed class ObjMeshReader : IMeshReader
 
                 if (!ok) { skippedFaces++; continue; }
 
-                // Fan-triangulate polygons (tris, quads, n-gons)
+                // Fan-triangulate polygons (tris, quads, n-gons), skipping triangles that touch non-finite vertices.
                 var v0 = verts[faceBuf[0]];
                 for (int k = 1; k + 1 < vCount; k++)
                 {
+                    var v1 = verts[faceBuf[k]];
+                    var v2 = verts[faceBuf[k + 1]];
+                    if (!v0.IsFinite || !v1.IsFinite || !v2.IsFinite)
+                    {
+                        skippedNonFiniteTris++;
+                        continue;
+                    }
                     pts.Add(v0);
-                    pts.Add(verts[faceBuf[k]]);
-                    pts.Add(verts[faceBuf[k + 1]]);
+                    pts.Add(v1);
+                    pts.Add(v2);
                 }
             }
         }
 
         if (pts.Count == 0)
-            throw new MeshFormatException($"OBJ file '{Path.GetFileName(path)}' contains no triangle geometry.", "no triangle geometry");
+            throw new MeshFormatException(
+                skippedNonFiniteTris > 0
+                    ? $"OBJ file '{Path.GetFileName(path)}' contains no valid finite triangle geometry ({skippedNonFiniteTris} non-finite triangle(s) skipped)."
+                    : $"OBJ file '{Path.GetFileName(path)}' contains no triangle geometry.",
+                "no triangle geometry");
 
         if (skippedFaces > 0)
             warnings.Add($"OBJ skipped {skippedFaces} malformed face record(s)");
+        if (skippedNonFiniteTris > 0)
+            warnings.Add($"OBJ skipped {skippedNonFiniteTris} triangle(s) with non-finite coordinates");
 
         byteProgress?.Report(1.0);
         return new MeshReadResult

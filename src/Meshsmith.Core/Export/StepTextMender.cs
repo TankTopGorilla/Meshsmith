@@ -784,6 +784,22 @@ public static class StepTextMender
             if (MatchKeyword(text, i, "DATA"))
             {
                 int after = SkipTrivia(text, i + 4);
+                // ISO 10303-21 Edition 3 (AP242) permits optional DATA(...) section parameters before ';'.
+                if (after < n && text[after] == '(')
+                {
+                    int depth = 1;
+                    after++;
+                    while (after < n && depth > 0)
+                    {
+                        char ch = text[after];
+                        if (ch == '\'') { after = SkipStepString(text, after); continue; }
+                        if (ch == '/' && after + 1 < n && text[after + 1] == '*') { after = SkipBlockComment(text, after); continue; }
+                        if (ch == '(') depth++;
+                        else if (ch == ')') depth--;
+                        after++;
+                    }
+                    after = SkipTrivia(text, after);
+                }
                 if (after < n && text[after] == ';')
                 {
                     dataBodyStart = after + 1;

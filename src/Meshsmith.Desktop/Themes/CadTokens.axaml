@@ -1,0 +1,73 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+  <!-- Core Dark CAD Surface Tokens -->
+  <Color x:Key="ViewportCanvasColor">#0F1117</Color>
+  <Color x:Key="PanelBgColor">#161B22</Color>
+  <Color x:Key="RaisedSurfaceColor">#1E242E</Color>
+  <Color x:Key="InputSurfaceColor">#12161E</Color>
+  <Color x:Key="HairlineBorderColor">#30363D</Color>
+  <Color x:Key="AccentColor">#2563EB</Color>
+  <Color x:Key="AccentHoverColor">#3B82F6</Color>
+  <Color x:Key="AccentPressedColor">#1D4ED8</Color>
+  <Color x:Key="TextPrimaryColor">#E6EDF3</Color>
+  <Color x:Key="TextSecondaryColor">#8B949E</Color>
+
+  <!-- Semantic Badges -->
+  <Color x:Key="SuccessColor">#22C55E</Color>
+  <Color x:Key="SuccessBgColor">#143321</Color>
+  <Color x:Key="WarningColor">#F59E0B</Color>
+  <Color x:Key="WarningBgColor">#36260A</Color>
+  <Color x:Key="DangerColor">#EF4444</Color>
+  <Color x:Key="DangerBgColor">#3B1418</Color>
+  <Color x:Key="InfoColor">#38BDF8</Color>
+  <Color x:Key="InfoBgColor">#0E2A3A</Color>
+
+  <!-- Surface Category Colors (exact match with CadSoftwareRenderer.cs) -->
+  <Color x:Key="SurfacePlaneColor">#60A5FA</Color>
+  <Color x:Key="SurfaceCylinderColor">#34D399</Color>
+  <Color x:Key="SurfaceConeColor">#FBBF24</Color>
+  <Color x:Key="SurfaceTorusColor">#A78BFA</Color>
+  <Color x:Key="SurfaceSphereColor">#F472B6</Color>
+  <Color x:Key="SurfaceNurbsColor">#22D3EE</Color>
+  <Color x:Key="SurfaceFacetedColor">#94A3B8</Color>
+
+  <!-- Brushes -->
+  <SolidColorBrush x:Key="ViewportCanvasBrush" Color="{StaticResource ViewportCanvasColor}" />
+  <SolidColorBrush x:Key="PanelBgBrush" Color="{StaticResource PanelBgColor}" />
+  <SolidColorBrush x:Key="RaisedSurfaceBrush" Color="{StaticResource RaisedSurfaceColor}" />
+  <SolidColorBrush x:Key="InputSurfaceBrush" Color="{StaticResource InputSurfaceColor}" />
+  <SolidColorBrush x:Key="HairlineBorderBrush" Color="{StaticResource HairlineBorderColor}" />
+  <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource AccentColor}" />
+  <SolidColorBrush x:Key="AccentHoverBrush" Color="{StaticResource AccentHoverColor}" />
+  <SolidColorBrush x:Key="AccentPressedBrush" Color="{StaticResource AccentPressedColor}" />
+  <SolidColorBrush x:Key="TextPrimaryBrush" Color="{StaticResource TextPrimaryColor}" />
+  <SolidColorBrush x:Key="TextSecondaryBrush" Color="{StaticResource TextSecondaryColor}" />
+
+  <SolidColorBrush x:Key="SuccessBrush" Color="{StaticResource SuccessColor}" />
+  <SolidColorBrush x:Key="SuccessBgBrush" Color="{StaticResource SuccessBgColor}" />
+  <SolidColorBrush x:Key="WarningBrush" Color="{StaticResource WarningColor}" />
+  <SolidColorBrush x:Key="WarningBgBrush" Color="{StaticResource WarningBgColor}" />
+  <SolidColorBrush x:Key="DangerBrush" Color="{StaticResource DangerColor}" />
+  <SolidColorBrush x:Key="DangerBgBrush" Color="{StaticResource DangerBgColor}" />
+  <SolidColorBrush x:Key="InfoBrush" Color="{StaticResource InfoColor}" />
+  <SolidColorBrush x:Key="InfoBgBrush" Color="{StaticResource InfoBgColor}" />
+
+  <SolidColorBrush x:Key="SurfacePlaneBrush" Color="{StaticResource SurfacePlaneColor}" />
+  <SolidColorBrush x:Key="SurfaceCylinderBrush" Color="{StaticResource SurfaceCylinderColor}" />
+  <SolidColorBrush x:Key="SurfaceConeBrush" Color="{StaticResource SurfaceConeColor}" />
+  <SolidColorBrush x:Key="SurfaceTorusBrush" Color="{StaticResource SurfaceTorusColor}" />
+  <SolidColorBrush x:Key="SurfaceSphereBrush" Color="{StaticResource SurfaceSphereColor}" />
+  <SolidColorBrush x:Key="SurfaceNurbsBrush" Color="{StaticResource SurfaceNurbsColor}" />
+  <SolidColorBrush x:Key="SurfaceFacetedBrush" Color="{StaticResource SurfaceFacetedColor}" />
+
+  <!-- 5-stop ±mm Deviation Heatmap Legend Gradient (+max red -> -max blue) -->
+  <LinearGradientBrush x:Key="DeviationLegendGradient" StartPoint="0%,0%" EndPoint="0%,100%">
+    <GradientStop Color="#EF4444" Offset="0.00" />
+    <GradientStop Color="#F59E0B" Offset="0.25" />
+    <GradientStop Color="#22C55E" Offset="0.50" />
+    <GradientStop Color="#06B6D4" Offset="0.75" />
+    <GradientStop Color="#2563EB" Offset="1.00" />
+  </LinearGradientBrush>
+
+</ResourceDictionary>

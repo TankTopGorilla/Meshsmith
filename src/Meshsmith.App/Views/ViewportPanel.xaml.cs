@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Media3D;
 using Meshsmith.App.ViewModels;
@@ -16,6 +17,8 @@ public partial class ViewportPanel : UserControl
     private Model3DGroup? _sourceGroup;
     private Model3DGroup? _resultGroup;
     private Model3DGroup? _curvatureGroup;
+    private Model3DGroup? _deviationGroup;
+    private Model3DGroup? _zebraGroup;
     private LinesVisual3D? _edgesVisual;
     private LinesVisual3D? _isoVisual;
     private Point3DCollection? _isoPoints;
@@ -26,7 +29,10 @@ public partial class ViewportPanel : UserControl
     private bool _showEdges = true;
     private bool _showIsoCurves;
     private bool _showCurvatureMap;
+    private bool _showDeviationMap;
+    private bool _showZebraStripes;
     private Task _activePreviewTask = Task.CompletedTask;
+    private Point? _pointerDownPos;
 
     /// <summary>The padded model frame used by the last ReplaceScene, so Fit reframes the part
     /// rather than the (much larger) ground grid. Null when no model is loaded.</summary>
@@ -39,6 +45,8 @@ public partial class ViewportPanel : UserControl
     {
         InitializeComponent();
         DataContextChanged += OnDataContextChanged;
+        Viewport.PreviewMouseLeftButtonDown += OnViewportMouseLeftButtonDown;
+        Viewport.PreviewMouseLeftButtonUp += OnViewportMouseLeftButtonUp;
         DropTarget.Attach(this);
     }
 
@@ -69,6 +77,8 @@ public partial class ViewportPanel : UserControl
             _showEdges = _viewModel.ShowEdges;
             _showIsoCurves = _viewModel.ShowIsoCurves;
             _showCurvatureMap = _viewModel.ShowCurvatureMap;
+            _showDeviationMap = _viewModel.ShowDeviationMap;
+            _showZebraStripes = _viewModel.ShowZebraStripes;
             ApplyDisplayedModel();
         }
     }
@@ -76,27 +86,44 @@ public partial class ViewportPanel : UserControl
     private void OnViewModelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (_viewModel is null) return;
-        if (e.PropertyName is nameof(MainViewModel.ShowGrid) or "") SetGridVisible(_viewModel.ShowGrid);
-        if (e.PropertyName is nameof(MainViewModel.ShowSourceMesh) or "")
+        bool all = string.IsNullOrEmpty(e.PropertyName);
+        bool modelChanged = false;
+
+        if (all || e.PropertyName == nameof(MainViewModel.ShowGrid))
+            SetGridVisible(_viewModel.ShowGrid);
+        if (all || e.PropertyName == nameof(MainViewModel.ShowSourceMesh))
         {
             _showSourceMesh = _viewModel.ShowSourceMesh;
-            ApplyDisplayedModel();
+            modelChanged = true;
         }
-        if (e.PropertyName is nameof(MainViewModel.ShowEdges) or "")
+        if (all || e.PropertyName == nameof(MainViewModel.ShowEdges))
         {
             _showEdges = _viewModel.ShowEdges;
             SyncEdgesAttachment();
         }
-        if (e.PropertyName is nameof(MainViewModel.ShowIsoCurves) or "")
+        if (all || e.PropertyName == nameof(MainViewModel.ShowIsoCurves))
         {
             _showIsoCurves = _viewModel.ShowIsoCurves;
             SyncIsoAttachment();
         }
-        if (e.PropertyName is nameof(MainViewModel.ShowCurvatureMap) or "")
+        if (all || e.PropertyName == nameof(MainViewModel.ShowCurvatureMap))
         {
             _showCurvatureMap = _viewModel.ShowCurvatureMap;
-            ApplyDisplayedModel();
+            modelChanged = true;
         }
+        if (all || e.PropertyName == nameof(MainViewModel.ShowDeviationMap))
+        {
+            _showDeviationMap = _viewModel.ShowDeviationMap;
+            modelChanged = true;
+        }
+        if (all || e.PropertyName == nameof(MainViewModel.ShowZebraStripes))
+        {
+            _showZebraStripes = _viewModel.ShowZebraStripes;
+            modelChanged = true;
+        }
+
+        if (modelChanged)
+            ApplyDisplayedModel();
     }
 
     private void OnSourceLoaded(object? sender, string path)
@@ -110,6 +137,9 @@ public partial class ViewportPanel : UserControl
         var cachedPreview = _viewModel?.LastSourcePreview;
         _resultGroup = null;
         _curvatureGroup = null;
+        _deviationGroup = null;
+        _zebraGroup = null;
+        _viewModel?.UpdatePreviewMetrology(0, null);
         RemoveEdges();
         RemoveIso();
 
@@ -155,13 +185,24 @@ public partial class ViewportPanel : UserControl
                 emptyEdges.Freeze();
                 var emptyIso = new Point3DCollection();
                 emptyIso.Freeze();
-                scene = new StepPreviewScene(fallback, emptyEdges, emptyIso, null);
+                scene = new StepPreviewScene(
+                    fallback,
+                    emptyEdges,
+                    emptyIso,
+                    CurvatureSurface: null,
+                    DeviationSurface: null,
+                    ZebraSurface: null,
+                    DeviationScaleMm: 0,
+                    DeviationSummary: null);
             }
 
             if (generation != _showGeneration) return;
 
             _resultGroup = scene.Surface;
             _curvatureGroup = scene.CurvatureSurface;
+            _deviationGroup = scene.DeviationSurface;
+            _zebraGroup = scene.ZebraSurface;
+            _viewModel?.UpdatePreviewMetrology(scene.DeviationScaleMm, scene.DeviationSummary);
             SetEdgesGeometry(scene.Edges);
             SetIsoGeometry(scene.IsoEdges);
 
@@ -174,6 +215,13 @@ public partial class ViewportPanel : UserControl
         catch (Exception ex)
         {
             if (generation != _showGeneration) return;
+            _resultGroup = null;
+            _curvatureGroup = null;
+            _deviationGroup = null;
+            _zebraGroup = null;
+            _viewModel?.UpdatePreviewMetrology(0, null);
+            RemoveEdges();
+            RemoveIso();
             RenderErrorText.Text = "Preview failed: " + ex.Message;
             RenderError.Visibility = Visibility.Visible;
         }
@@ -187,6 +235,9 @@ public partial class ViewportPanel : UserControl
         _sourceGroup = null;
         _resultGroup = null;
         _curvatureGroup = null;
+        _deviationGroup = null;
+        _zebraGroup = null;
+        _viewModel?.UpdatePreviewMetrology(0, null);
         RemoveEdges();
         RemoveIso();
         if (_sceneVisual is not null)
@@ -202,12 +253,17 @@ public partial class ViewportPanel : UserControl
     {
         if (_showSourceMesh || _resultGroup is null)
             return _sourceGroup;
+        if (_showDeviationMap && _deviationGroup is not null)
+            return _deviationGroup;
+        if (_showZebraStripes && _zebraGroup is not null)
+            return _zebraGroup;
         if (_showCurvatureMap && _curvatureGroup is not null)
             return _curvatureGroup;
         return _resultGroup;
     }
 
-    /// <summary>Swaps between source mesh, converted B-Rep, and curvature map without moving the camera.</summary>
+    /// <summary>Swaps between source mesh, converted B-Rep, curvature map, deviation heatmap, and
+    /// zebra reflection stripes without moving the camera.</summary>
     private void ApplyDisplayedModel()
     {
         var active = ResolveActiveModel();
@@ -392,5 +448,112 @@ public partial class ViewportPanel : UserControl
     {
         if (_modelFrame is { } frame) Viewport.ZoomExtents(frame, 0);
         else Viewport.ZoomExtents(220);
+    }
+
+    public static bool IsMainViewportHitSource(object? originalSource, object? mainViewport) =>
+        mainViewport is not null && ReferenceEquals(originalSource, mainViewport);
+
+    private void OnViewportMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left || !IsMainViewportHitSource(e.OriginalSource, Viewport.Viewport))
+        {
+            _pointerDownPos = null;
+            return;
+        }
+
+        _pointerDownPos = e.GetPosition(Viewport);
+    }
+
+    private void OnViewportMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left || _pointerDownPos is not { } downPos)
+            return;
+
+        _pointerDownPos = null;
+        if (!IsMainViewportHitSource(e.OriginalSource, Viewport.Viewport))
+            return;
+
+        if (_viewModel is null || !_viewModel.HasResult || _showSourceMesh || _resultGroup is null || _sceneVisual is null)
+            return;
+
+        Point upPos = e.GetPosition(Viewport);
+        double dx = upPos.X - downPos.X;
+        double dy = upPos.Y - downPos.Y;
+        if (dx * dx + dy * dy > 25.0)
+            return; // orbit drag, not a face pick click
+
+        RayMeshGeometry3DHitTestResult? closestHit = null;
+        double closestDistance = double.MaxValue;
+
+        VisualTreeHelper.HitTest(
+            Viewport.Viewport,
+            null,
+            result =>
+            {
+                if (result is RayMeshGeometry3DHitTestResult meshHit
+                    && ReferenceEquals(meshHit.VisualHit, _sceneVisual)
+                    && meshHit.DistanceToRayOrigin < closestDistance)
+                {
+                    closestDistance = meshHit.DistanceToRayOrigin;
+                    closestHit = meshHit;
+                }
+                return HitTestResultBehavior.Continue;
+            },
+            new PointHitTestParameters(upPos));
+
+        if (closestHit is not { MeshHit: MeshGeometry3D mesh })
+            return;
+
+        if (!TryComputeHitNormal(mesh, closestHit, out var normal))
+            return;
+
+        var pt = closestHit.PointHit;
+        _viewModel.SelectPickedSurface(normal, new[] { pt.X, pt.Y, pt.Z });
+    }
+
+    private static bool TryComputeHitNormal(
+        MeshGeometry3D mesh,
+        RayMeshGeometry3DHitTestResult hit,
+        out double[] normal)
+    {
+        normal = Array.Empty<double>();
+        int i1 = hit.VertexIndex1;
+        int i2 = hit.VertexIndex2;
+        int i3 = hit.VertexIndex3;
+        if (i1 < 0 || i2 < 0 || i3 < 0) return false;
+
+        if (mesh.Normals is { Count: > 0 } normals
+            && i1 < normals.Count && i2 < normals.Count && i3 < normals.Count)
+        {
+            var n1 = normals[i1];
+            var n2 = normals[i2];
+            var n3 = normals[i3];
+            double nx = n1.X * hit.VertexWeight1 + n2.X * hit.VertexWeight2 + n3.X * hit.VertexWeight3;
+            double ny = n1.Y * hit.VertexWeight1 + n2.Y * hit.VertexWeight2 + n3.Y * hit.VertexWeight3;
+            double nz = n1.Z * hit.VertexWeight1 + n2.Z * hit.VertexWeight2 + n3.Z * hit.VertexWeight3;
+            double len = Math.Sqrt(nx * nx + ny * ny + nz * nz);
+            if (double.IsFinite(len) && len > 1e-12)
+            {
+                normal = new[] { nx / len, ny / len, nz / len };
+                return true;
+            }
+        }
+
+        if (mesh.Positions is { Count: > 0 } positions
+            && i1 < positions.Count && i2 < positions.Count && i3 < positions.Count)
+        {
+            var p1 = positions[i1];
+            var p2 = positions[i2];
+            var p3 = positions[i3];
+            var cross = Vector3D.CrossProduct(p2 - p1, p3 - p1);
+            double len = cross.Length;
+            if (double.IsFinite(len) && len > 1e-12)
+            {
+                normal = new[] { cross.X / len, cross.Y / len, cross.Z / len };
+                return true;
+            }
+        }
+
+        return false;
     }
 }

@@ -1,5 +1,7 @@
+using Meshsmith.Core.Fit;
 using Meshsmith.Core.Geometry;
 using Meshsmith.Core.Mesh;
+using Meshsmith.Core.Pipeline;
 
 namespace Meshsmith.Core.Freeform;
 
@@ -58,7 +60,10 @@ public static class ScanCleaner
         }
 
         double diag = input.Diagonal;
-        double areaEps = Math.Max(1e-12 * diag * diag, 1e-18);
+        double areaEps = double.IsFinite(diag) && diag > 0.0
+            ? Math.Max(1e-12 * diag * diag, 1e-18)
+            : 1e-18;
+        if (!double.IsFinite(areaEps)) areaEps = 1e-18;
 
         var verts = new List<Vec3>(input.Vertices.Length);
         verts.AddRange(input.Vertices);
@@ -87,7 +92,7 @@ public static class ScanCleaner
                 continue;
             }
             double area = Vec3.Cross(vb - va, vc - va).Length * 0.5;
-            if (area <= areaEps)
+            if (!double.IsFinite(area) || area <= areaEps)
             {
                 degenerateDropped++;
                 continue;
@@ -124,13 +129,25 @@ public static class ScanCleaner
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        // 6. Selective perimeter-length-based pinhole filling
+        // 6. Selective scale-relative perimeter-length-based pinhole filling with HoleClassifier guard
         int holesFilled = 0;
         int openLoopsPreserved = 0;
+        int mountingHolesPreserved = 0;
         if (options.MaxHolePerimeterMm > 0 && options.MaxHoleEdges >= 3)
         {
-            FillSmallHoles(tris, verts, options.MaxHolePerimeterMm, options.MaxHoleEdges,
-                out holesFilled, out openLoopsPreserved, cancellationToken);
+            // Clamp hole perimeter relative to mesh diagonal so small / wrong-unit meshes (e.g. inch-scale
+            // diag ~6 mm) never get major cavities blindly filled. Keep explicit > 18 mm caller overrides on
+            // normal mm-scale meshes (>= 100 mm diagonal) bounded at 0.20 * diag for backwards compatibility.
+            double diagCap = (options.MaxHolePerimeterMm > 18.0 && diag >= 100.0)
+                ? 0.20 * diag
+                : 0.08 * diag;
+            double effectiveMaxHolePerimeterMm = diag > 0.0
+                ? Math.Min(options.MaxHolePerimeterMm, diagCap)
+                : options.MaxHolePerimeterMm;
+
+            FillSmallHoles(tris, verts, effectiveMaxHolePerimeterMm, options.MaxHoleEdges,
+                options.PreserveMountingHoles, options.LockedHoleCenters, diag,
+                out holesFilled, out openLoopsPreserved, out mountingHolesPreserved, cancellationToken);
         }
         else
         {
@@ -152,13 +169,27 @@ public static class ScanCleaner
         // 8. Compact unused vertices before optional alignment
         var cleaned = Compact(tris, verts);
 
-        // 9. Optional canonical PCA alignment
+        // 9. Optional canonical PCA or engineering 3-2-1 datum alignment
         double[]? alignMat = null;
         bool aligned = false;
-        if (options.AutoAlign && cleaned.TriangleCount > 0)
+        string? alignDesc = null;
+        if (cleaned.TriangleCount > 0)
         {
-            (cleaned, alignMat) = CanonicalAlign(cleaned);
-            aligned = true;
+            if (options.ResolvedAlignment == AlignmentMode.Pca)
+            {
+                (cleaned, alignMat) = CanonicalAlign(cleaned);
+                aligned = true;
+            }
+            else if (options.ResolvedAlignment == AlignmentMode.Datum321)
+            {
+                var (datumAligned, datumRes) = DatumAligner.Align(
+                    cleaned, AlignmentMode.Datum321, cancellationToken,
+                    datumNormalOverride: options.DatumNormalOverride);
+                cleaned = datumAligned;
+                aligned = datumRes.AppliedMode != AlignmentMode.None;
+                alignMat = aligned ? datumRes.Matrix4x4 : null;
+                alignDesc = aligned ? datumRes.Description : null;
+            }
         }
 
         var report = new ScanCleanReport(
@@ -177,7 +208,9 @@ public static class ScanCleaner
             OpenEdgesRemaining: openEdgesRemaining,
             DenoiseIterationsApplied: denoiseApplied,
             Aligned: aligned,
-            AlignmentMatrix4x4: alignMat);
+            AlignmentMatrix4x4: alignMat,
+            MountingHolesPreserved: mountingHolesPreserved,
+            AlignmentDescription: alignDesc);
 
         return (cleaned, report);
     }
@@ -595,10 +628,26 @@ public static class ScanCleaner
 
     private static void FillSmallHoles(
         List<Tri> tris, List<Vec3> verts, double maxHolePerimeterMm, int maxHoleEdges,
-        out int holesFilled, out int openLoopsPreserved, CancellationToken ct)
+        bool preserveMountingHoles, IReadOnlyList<double[]>? lockedHoleCenters, double meshDiag,
+        out int holesFilled, out int openLoopsPreserved, out int mountingHolesPreserved, CancellationToken ct)
     {
         holesFilled = 0;
         openLoopsPreserved = 0;
+        mountingHolesPreserved = 0;
+
+        List<Vec3>? lockedCenters = null;
+        if (lockedHoleCenters is { Count: > 0 })
+        {
+            for (int i = 0; i < lockedHoleCenters.Count; i++)
+            {
+                var c = lockedHoleCenters[i];
+                if (c is { Length: 3 } && double.IsFinite(c[0]) && double.IsFinite(c[1]) && double.IsFinite(c[2]))
+                {
+                    lockedCenters ??= new List<Vec3>(lockedHoleCenters.Count);
+                    lockedCenters.Add(new Vec3(c[0], c[1], c[2]));
+                }
+            }
+        }
 
         var edgeUse = new Dictionary<EdgeId, int>(tris.Count * 2);
         var existingFaces = new HashSet<(int, int, int)>(tris.Count);
@@ -701,39 +750,54 @@ public static class ScanCleaner
 
                 if (closed && simple && loop.Count >= 3 && loop.Count <= maxHoleEdges && perimeter <= maxHolePerimeterMm)
                 {
-                    if (perimeter >= 10.0 && maxHolePerimeterMm <= 85.0 && IsFunctionalMountingHole(loop, verts))
+                    var loopPts = new Vec3[loop.Count];
+                    for (int i = 0; i < loop.Count; i++)
+                        loopPts[i] = verts[loop[i]];
+
+                    if (IsLoopLockedByUser(loopPts, lockedCenters, meshDiag))
                     {
+                        mountingHolesPreserved++;
                         openLoopsPreserved++;
-                    }
-                    else if (loop.Count == 3)
-                    {
-                        var s3 = Sorted3(loop[0], loop[1], loop[2]);
-                        if (!existingFaces.Contains(s3))
-                        {
-                            tris.Add(new Tri(loop[0], loop[2], loop[1]));
-                            existingFaces.Add(s3);
-                            holesFilled++;
-                        }
-                        else
-                        {
-                            openLoopsPreserved++;
-                        }
                     }
                     else
                     {
-                        var centroid = Vec3.Zero;
-                        foreach (int v in loop) centroid += verts[v];
-                        centroid /= loop.Count;
-
-                        int centreIdx = verts.Count;
-                        verts.Add(centroid);
-                        for (int i = 0; i < loop.Count; i++)
+                        var classification = HoleClassifier.Classify(loopPts);
+                        if (!HoleClassifier.ShouldFill(classification, preserveMountingHoles))
                         {
-                            int u = loop[i];
-                            int v = loop[(i + 1) % loop.Count];
-                            tris.Add(new Tri(v, u, centreIdx));
+                            if (classification.Kind == HoleKind.MountingHole)
+                                mountingHolesPreserved++;
+                            openLoopsPreserved++;
                         }
-                        holesFilled++;
+                        else if (loop.Count == 3)
+                        {
+                            var s3 = Sorted3(loop[0], loop[1], loop[2]);
+                            if (!existingFaces.Contains(s3))
+                            {
+                                tris.Add(new Tri(loop[0], loop[2], loop[1]));
+                                existingFaces.Add(s3);
+                                holesFilled++;
+                            }
+                            else
+                            {
+                                openLoopsPreserved++;
+                            }
+                        }
+                        else
+                        {
+                            var centroid = Vec3.Zero;
+                            foreach (int v in loop) centroid += verts[v];
+                            centroid /= loop.Count;
+
+                            int centreIdx = verts.Count;
+                            verts.Add(centroid);
+                            for (int i = 0; i < loop.Count; i++)
+                            {
+                                int u = loop[i];
+                                int v = loop[(i + 1) % loop.Count];
+                                tris.Add(new Tri(v, u, centreIdx));
+                            }
+                            holesFilled++;
+                        }
                     }
                 }
                 else
@@ -742,6 +806,50 @@ public static class ScanCleaner
                 }
             }
         }
+    }
+
+    private static bool IsLoopLockedByUser(Vec3[] loopPts, List<Vec3>? lockedCenters, double meshDiag)
+    {
+        if (lockedCenters is null || lockedCenters.Count == 0 || loopPts.Length == 0)
+            return false;
+
+        var centroid = Vec3.Zero;
+        var mn = new Vec3(double.MaxValue, double.MaxValue, double.MaxValue);
+        var mx = new Vec3(double.MinValue, double.MinValue, double.MinValue);
+        for (int i = 0; i < loopPts.Length; i++)
+        {
+            var p = loopPts[i];
+            centroid += p;
+            mn = new Vec3(Math.Min(mn.X, p.X), Math.Min(mn.Y, p.Y), Math.Min(mn.Z, p.Z));
+            mx = new Vec3(Math.Max(mx.X, p.X), Math.Max(mx.Y, p.Y), Math.Max(mx.Z, p.Z));
+        }
+        centroid /= loopPts.Length;
+
+        double maxRad = 0.0;
+        for (int i = 0; i < loopPts.Length; i++)
+        {
+            double r = (loopPts[i] - centroid).Length;
+            if (r > maxRad) maxRad = r;
+        }
+        double loopDiameter = Math.Max((mx - mn).Length, maxRad * 2.0);
+        double safeDiag = double.IsFinite(meshDiag) && meshDiag > 0.0 ? meshDiag : 0.0;
+        double lockRadius = Math.Max(loopDiameter, 0.03 * safeDiag);
+        double lockRadius2 = lockRadius * lockRadius;
+
+        for (int li = 0; li < lockedCenters.Count; li++)
+        {
+            var lc = lockedCenters[li];
+            var dc = centroid - lc;
+            if (Vec3.Dot(dc, dc) <= lockRadius2)
+                return true;
+            for (int i = 0; i < loopPts.Length; i++)
+            {
+                var dp = loopPts[i] - lc;
+                if (Vec3.Dot(dp, dp) <= lockRadius2)
+                    return true;
+            }
+        }
+        return false;
     }
 
     /// <summary>

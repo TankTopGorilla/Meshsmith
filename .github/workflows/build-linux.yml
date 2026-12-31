@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-linux-x64:
-    name: Linux x64 (Headless CAD Suite)
+    name: Linux x64 (Cross-Platform Desktop + MCP + Headless CAD Suite)
     runs-on: ubuntu-latest
 
     steps:
@@ -23,14 +23,15 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Install native C++ build toolchain
+      - name: Install native C++ build toolchain & GUI runtime dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential \
             cmake \
             file \
-            binutils
+            binutils \
+            libfontconfig1
 
       - name: Build native meshsmith-quadremesh (Instant Meshes headless CLI)
         run: ./scripts/linux/build-quadremesh.sh
@@ -38,7 +39,7 @@ jobs:
       - name: Build self-contained assimp v4.1.0 (FBX-only, zero libminizip)
         run: ./scripts/linux/build-assimp.sh
 
-      - name: Build headless .NET projects (Release)
+      - name: Build cross-platform .NET projects (Release)
         run: |
           set -euo pipefail
           CREATED_REF_PLACEHOLDER=0
@@ -51,13 +52,16 @@ jobs:
           dotnet build src/Meshsmith.Core/Meshsmith.Core.csproj -c Release
           dotnet build src/Meshsmith.Cli/Meshsmith.Cli.csproj -c Release
           dotnet build src/Meshsmith.Worker/Meshsmith.Worker.csproj -c Release
+          dotnet build src/Meshsmith.Mcp/Meshsmith.Mcp.csproj -c Release
+          dotnet build src/Meshsmith.Desktop/Meshsmith.Desktop.csproj -c Release
           dotnet build tests/Meshsmith.Core.Tests/Meshsmith.Core.Tests.csproj -c Release
+          dotnet build tests/Meshsmith.Desktop.Tests/Meshsmith.Desktop.Tests.csproj -c Release
           if [[ "${CREATED_REF_PLACEHOLDER}" -eq 1 ]]; then
             rm -f fixtures/reference_sample.step \
                   tests/Meshsmith.Core.Tests/bin/Release/net8.0/fixtures/reference_sample.step
           fi
 
-      - name: Stage self-contained libassimp.so for Core tests
+      - name: Stage self-contained libassimp.so for Linux test runs
         run: |
           install -m 0755 native/assimp/linux-x64/libassimp.so \
             tests/Meshsmith.Core.Tests/bin/Release/net8.0/libassimp.so
@@ -69,10 +73,17 @@ jobs:
             --no-build \
             --verbosity normal
 
+      - name: Run Meshsmith.Desktop.Tests (Release)
+        run: |
+          dotnet test tests/Meshsmith.Desktop.Tests/Meshsmith.Desktop.Tests.csproj \
+            -c Release \
+            --no-build \
+            --verbosity normal
+
       - name: Package unified linux-x64 bundle and tarball
         run: ./scripts/linux/package.sh
 
-      - name: Audit packaged bundle (ELF, ldd, CLR metadata, zero System.Net/TxLib/minizip)
+      - name: Audit packaged bundle (ELF, ldd, CLR metadata, zero System.Net/Occt.NET/TxLib/minizip)
         run: |
           set -euo pipefail
           BUNDLE="${PWD}/dist/Meshsmith-linux-x64"
@@ -90,7 +101,7 @@ jobs:
               echo "${ldd_out}" >&2
               exit 1
             fi
-          done < <(find "${BUNDLE}" -type f \( -name '*.so' -o -name '*.so.*' -o -name 'Meshsmith.Cli' -o -name 'Meshsmith.Worker' -o -name 'meshsmith-quadremesh' \) -print0)
+          done < <(find "${BUNDLE}" -type f \( -name '*.so' -o -name '*.so.*' -o -name 'Meshsmith.Cli' -o -name 'Meshsmith.Worker' -o -name 'Meshsmith.Mcp' -o -name 'Meshsmith.Desktop' -o -name 'meshsmith-quadremesh' \) -print0)
 
           echo "==> Checking libassimp.so has zero libminizip dependency"
           if readelf -d "${BUNDLE}/libassimp.so" | grep -qi "minizip"; then
@@ -105,14 +116,32 @@ jobs:
               --no-build \
               --filter "FullyQualifiedName~LinuxPackagingTests"
 
+          echo "==> Auditing packaged Meshsmith.Mcp.dll and Meshsmith.Desktop.dll (zero System.Net / Occt.NET)"
+          python3 - "${BUNDLE}" <<'PY'
+          import pathlib, sys
+
+          bundle = pathlib.Path(sys.argv[1])
+          for name in ("Meshsmith.Core.dll", "Meshsmith.Cli.dll", "Meshsmith.Worker.dll", "Meshsmith.Mcp.dll", "Meshsmith.Desktop.dll"):
+              p = bundle / name
+              if not p.is_file():
+                  sys.exit(f"error: missing expected assembly in Linux bundle: {name}")
+              raw = p.read_bytes()
+              if b"System.Net" in raw:
+                  sys.exit(f"error: unexpected System.Net reference in {name}")
+              if b"Occt.NET" in raw or b"occt.net" in raw.lower():
+                  sys.exit(f"error: forbidden Occt.NET reference in {name}")
+          print("Packaged Core/Cli/Worker/Mcp/Desktop zero-System.Net & zero-Occt.NET audit passed.")
+          PY
+
           echo "==> Verifying SHA-256 checksum"
           (cd dist && sha256sum -c Meshsmith-linux-x64.tar.gz.sha256)
 
-      - name: Run live Linux CLI & Worker smoke tests
+      - name: Run live Linux CLI, Worker, and MCP stdio smoke tests
         run: |
           set -euo pipefail
           CLI="./dist/Meshsmith-linux-x64/Meshsmith.Cli"
           WORKER="./dist/Meshsmith-linux-x64/Meshsmith.Worker"
+          MCP="./dist/Meshsmith-linux-x64/Meshsmith.Mcp"
           QUAD="./dist/Meshsmith-linux-x64/quadremesh/meshsmith-quadremesh"
 
           "${CLI}" convert fixtures/cylinder_r20_h30.stl -o /tmp/smoke-cyl.step | tee /tmp/smoke-cyl.log
@@ -140,6 +169,17 @@ jobs:
             echo "error: expected Meshsmith.Worker exit code 4 on missing args, got ${worker_rc}" >&2
             exit 1
           fi
+
+          printf '%s\n%s\n%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci-linux","version":"1.0"}}}' \
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
+            | "${MCP}" > /tmp/smoke-mcp.jsonl
+          grep -q '"meshsmith_profile_mesh"' /tmp/smoke-mcp.jsonl
+          grep -q '"meshsmith_convert_mesh"' /tmp/smoke-mcp.jsonl
+          grep -q '"meshsmith_extract_features"' /tmp/smoke-mcp.jsonl
+          grep -q '"meshsmith_export_sections"' /tmp/smoke-mcp.jsonl
+          grep -q '"meshsmith_probe_step"' /tmp/smoke-mcp.jsonl
 
       - name: Upload Linux x64 release archive artifact
         uses: actions/upload-artifact@v4

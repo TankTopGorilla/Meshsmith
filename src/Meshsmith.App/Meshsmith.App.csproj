@@ -16,9 +16,9 @@
     <AssemblyTitle>Mesh to solid conversion for CAD</AssemblyTitle>
     <Description>Mesh to solid conversion for CAD</Description>
     <Copyright>© 2026 Berke Altay</Copyright>
-    <Version>0.2.0</Version>
-    <AssemblyVersion>0.2.0.0</AssemblyVersion>
-    <FileVersion>0.2.0.0</FileVersion>
+    <Version>0.3.0</Version>
+    <AssemblyVersion>0.3.0.0</AssemblyVersion>
+    <FileVersion>0.3.0.0</FileVersion>
     <!-- Keep ProductVersion clean instead of appending the commit sha. -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <ApplicationIcon>app.ico</ApplicationIcon>
@@ -42,23 +42,43 @@
   <!-- The conversion worker is a separate process by design; it is copied beside the binary that
        spawns it so the two share one native runtime folder instead of shipping the natives twice. -->
   <Target Name="CopyConversionWorker" AfterTargets="Build">
+    <PropertyGroup>
+      <_WorkerRidDir Condition="'$(RuntimeIdentifier)' != ''">../Meshsmith.Worker/bin/$(Configuration)/net8.0/$(RuntimeIdentifier)/</_WorkerRidDir>
+      <_WorkerAgnosticDir>../Meshsmith.Worker/bin/$(Configuration)/net8.0/</_WorkerAgnosticDir>
+      <_WorkerSourceDir Condition="'$(RuntimeIdentifier)' != '' and Exists('$(_WorkerRidDir)Meshsmith.Worker.dll')">$(_WorkerRidDir)</_WorkerSourceDir>
+      <_WorkerSourceDir Condition="'$(_WorkerSourceDir)' == ''">$(_WorkerAgnosticDir)</_WorkerSourceDir>
+    </PropertyGroup>
     <ItemGroup>
-      <WorkerPayload Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker.exe" />
-      <WorkerPayload Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker.dll" />
-      <WorkerPayload Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker.runtimeconfig.json" />
-      <WorkerPayload Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker.deps.json" />
+      <WorkerPayload Include="$(_WorkerSourceDir)Meshsmith.Worker.exe"
+                     Condition="Exists('$(_WorkerSourceDir)Meshsmith.Worker.exe')" />
+      <WorkerPayload Include="$(_WorkerSourceDir)Meshsmith.Worker.dll" />
+      <WorkerPayload Include="$(_WorkerSourceDir)Meshsmith.Worker.runtimeconfig.json" />
+      <WorkerPayload Include="$(_WorkerSourceDir)Meshsmith.Worker.deps.json" />
     </ItemGroup>
     <Copy SourceFiles="@(WorkerPayload)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
   </Target>
 
   <!-- Publish has its own item list: the worker payload is not part of it automatically,
        so copy it into $(PublishDir) explicitly (NetOcc native runtimes publish automatically). -->
-  <Target Name="PublishConversionWorker" AfterTargets="Publish">
+  <Target Name="PublishConversionWorker" AfterTargets="Publish" Condition="'$(SkipWorkerPublishCopy)' != 'true'">
+    <PropertyGroup>
+      <_WorkerRidDir Condition="'$(RuntimeIdentifier)' != ''">../Meshsmith.Worker/bin/$(Configuration)/net8.0/$(RuntimeIdentifier)/</_WorkerRidDir>
+      <_WorkerAgnosticDir>../Meshsmith.Worker/bin/$(Configuration)/net8.0/</_WorkerAgnosticDir>
+    </PropertyGroup>
+    <MSBuild Condition="'$(RuntimeIdentifier)' != '' and !Exists('$(_WorkerRidDir)Meshsmith.Worker.dll')"
+             Projects="../Meshsmith.Worker/Meshsmith.Worker.csproj"
+             Targets="Build"
+             Properties="Configuration=$(Configuration);RuntimeIdentifier=$(RuntimeIdentifier);SelfContained=false" />
+    <PropertyGroup>
+      <_WorkerSourceDir Condition="'$(RuntimeIdentifier)' != '' and Exists('$(_WorkerRidDir)Meshsmith.Worker.dll')">$(_WorkerRidDir)</_WorkerSourceDir>
+      <_WorkerSourceDir Condition="'$(_WorkerSourceDir)' == ''">$(_WorkerAgnosticDir)</_WorkerSourceDir>
+    </PropertyGroup>
     <ItemGroup>
-      <WorkerPublish Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker.exe" />
-      <WorkerPublish Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker.dll" />
-      <WorkerPublish Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker.deps.json" />
-      <WorkerPublish Include="../Meshsmith.Worker/bin/$(Configuration)/net8.0/Meshsmith.Worker.runtimeconfig.json" />
+      <WorkerPublish Include="$(_WorkerSourceDir)Meshsmith.Worker.exe"
+                     Condition="Exists('$(_WorkerSourceDir)Meshsmith.Worker.exe')" />
+      <WorkerPublish Include="$(_WorkerSourceDir)Meshsmith.Worker.dll" />
+      <WorkerPublish Include="$(_WorkerSourceDir)Meshsmith.Worker.deps.json" />
+      <WorkerPublish Include="$(_WorkerSourceDir)Meshsmith.Worker.runtimeconfig.json" />
     </ItemGroup>
     <Copy SourceFiles="@(WorkerPublish)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
   </Target>

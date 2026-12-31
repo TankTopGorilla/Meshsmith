@@ -1,4 +1,5 @@
 using Meshsmith.Core.Export;
+using Meshsmith.Core.Pipeline;
 
 namespace Meshsmith.Core.Freeform;
 
@@ -28,8 +29,18 @@ public sealed record FreeformOptions(
     bool AlignToBoundaries = true,
     bool IntrinsicRemesh = false,
     SymmetryMode Symmetry = SymmetryMode.AutoTopology,
-    bool PromotePlanarFaces = true)
+    bool PromotePlanarFaces = true,
+    bool PreserveMountingHoles = true,
+    AlignmentMode Alignment = AlignmentMode.None,
+    StepSchema StepSchema = StepSchema.Ap242,
+    bool AdaptiveRefinement = true,
+    int AdaptiveRefineMaxPasses = 1,
+    double[]? DatumNormalOverride = null,
+    IReadOnlyList<double[]>? LockedHoleCenters = null)
 {
+    public AlignmentMode ResolvedAlignment =>
+        Alignment != AlignmentMode.None ? Alignment : (AutoAlign ? AlignmentMode.Pca : AlignmentMode.None);
+
     public int ResolvedTargetQuads => TargetQuads ?? Detail switch
     {
         FreeformDetailPreset.Coarse => 1400,

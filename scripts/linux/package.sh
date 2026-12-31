@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Packages the unified Linux (linux-x64) headless CAD suite:
-#   Meshsmith.Cli + Meshsmith.Worker + Meshsmith.Core + NetOcc linux-x64 natives
+# Packages the unified Linux (linux-x64) cross-platform CAD suite:
+#   Meshsmith.Desktop (Avalonia 11.3.10) + Meshsmith.Mcp + Meshsmith.Cli + Meshsmith.Worker
+#   + Meshsmith.Core + NetOcc linux-x64 natives
 #   + optional native overlays (quadremesh/meshsmith-quadremesh & libassimp.so)
 #   + LICENSE, THIRD-PARTY-NOTICES.txt, quadremesh/LICENSE-InstantMeshes.txt, README-linux.txt
 # Produces:
@@ -59,6 +60,8 @@ trap 'rm -rf "${STAGE_ROOT}"' EXIT
 
 STAGE_CLI="${STAGE_ROOT}/cli"
 STAGE_WORKER="${STAGE_ROOT}/worker"
+STAGE_MCP="${STAGE_ROOT}/mcp"
+STAGE_DESKTOP="${STAGE_ROOT}/desktop"
 
 echo "==> Publishing Meshsmith.Cli (${CONFIGURATION}, ${RID}, framework-dependent)"
 dotnet publish "${REPO_ROOT}/src/Meshsmith.Cli/Meshsmith.Cli.csproj" \
@@ -74,6 +77,21 @@ dotnet publish "${REPO_ROOT}/src/Meshsmith.Worker/Meshsmith.Worker.csproj" \
   --no-self-contained \
   -o "${STAGE_WORKER}"
 
+echo "==> Publishing Meshsmith.Mcp (${CONFIGURATION}, ${RID}, framework-dependent)"
+dotnet publish "${REPO_ROOT}/src/Meshsmith.Mcp/Meshsmith.Mcp.csproj" \
+  -c "${CONFIGURATION}" \
+  -r "${RID}" \
+  --no-self-contained \
+  -o "${STAGE_MCP}"
+
+echo "==> Publishing Meshsmith.Desktop (${CONFIGURATION}, ${RID}, framework-dependent)"
+dotnet publish "${REPO_ROOT}/src/Meshsmith.Desktop/Meshsmith.Desktop.csproj" \
+  -c "${CONFIGURATION}" \
+  -r "${RID}" \
+  --no-self-contained \
+  -p:SkipWorkerPublishCopy=true \
+  -o "${STAGE_DESKTOP}"
+
 echo "==> Assembling unified bundle at ${OUT_DIR}"
 rm -rf "${OUT_DIR}"
 mkdir -p "${OUT_DIR}"
@@ -81,20 +99,33 @@ mkdir -p "${OUT_DIR}"
 # Copy CLI payload first (managed assemblies, NetOcc .so natives, quadremesh assets).
 cp -a "${STAGE_CLI}/." "${OUT_DIR}/"
 
-# Merge Worker entrypoints and any unique Worker files without duplicating shared .so natives.
-for f in Meshsmith.Worker Meshsmith.Worker.dll Meshsmith.Worker.deps.json Meshsmith.Worker.runtimeconfig.json; do
-  if [[ -f "${STAGE_WORKER}/${f}" ]]; then
-    cp -a "${STAGE_WORKER}/${f}" "${OUT_DIR}/${f}"
-  fi
-done
+merge_stage() {
+  local stage_dir="$1"
+  local app_name="$2"
+  for f in "${app_name}" "${app_name}.dll" "${app_name}.deps.json" "${app_name}.runtimeconfig.json"; do
+    if [[ ! -f "${stage_dir}/${f}" ]]; then
+      echo "error: expected published ${app_name} artifact ${stage_dir}/${f}" >&2
+      exit 1
+    fi
+    cp -a "${stage_dir}/${f}" "${OUT_DIR}/${f}"
+  done
 
-while IFS= read -r -d '' src_file; do
-  rel="${src_file#${STAGE_WORKER}/}"
-  if [[ ! -e "${OUT_DIR}/${rel}" ]]; then
-    mkdir -p "$(dirname "${OUT_DIR}/${rel}")"
-    cp -a "${src_file}" "${OUT_DIR}/${rel}"
-  fi
-done < <(find "${STAGE_WORKER}" -type f -print0)
+  while IFS= read -r -d '' src_file; do
+    rel="${src_file#${stage_dir}/}"
+    case "${rel}" in
+      *.pdb) continue ;;
+    esac
+    if [[ ! -e "${OUT_DIR}/${rel}" ]]; then
+      mkdir -p "$(dirname "${OUT_DIR}/${rel}")"
+      cp -a "${src_file}" "${OUT_DIR}/${rel}"
+    fi
+  done < <(find "${stage_dir}" -type f -print0)
+}
+
+# Merge Worker, MCP server, and Avalonia Desktop entrypoints + unique assets without duplicating shared OCCT .so natives.
+merge_stage "${STAGE_WORKER}" "Meshsmith.Worker"
+merge_stage "${STAGE_MCP}" "Meshsmith.Mcp"
+merge_stage "${STAGE_DESKTOP}" "Meshsmith.Desktop"
 
 # Overlay native quad remesher binary if built on disk.
 QUAD_SRC="${REPO_ROOT}/native/quadremesh/${RID}/meshsmith-quadremesh"
@@ -115,11 +146,13 @@ fi
 
 # Strip debug symbols (.pdb), foreign OS binaries/runtime folders, and empty dirs.
 find "${OUT_DIR}" -type f \( -name '*.pdb' -o -name '*.exe' -o -name '*.dylib' \) -delete
-rm -rf "${OUT_DIR}/runtimes/win"* "${OUT_DIR}/runtimes/osx"*
+if [[ -d "${OUT_DIR}/runtimes" ]]; then
+  find "${OUT_DIR}/runtimes" -mindepth 1 -maxdepth 1 ! -name "${RID}" -exec rm -rf {} +
+fi
 find "${OUT_DIR}" -depth -type d -empty -delete
 
 # Ensure executable permissions on ELF binaries.
-chmod +x "${OUT_DIR}/Meshsmith.Cli" "${OUT_DIR}/Meshsmith.Worker"
+chmod +x "${OUT_DIR}/Meshsmith.Cli" "${OUT_DIR}/Meshsmith.Worker" "${OUT_DIR}/Meshsmith.Mcp" "${OUT_DIR}/Meshsmith.Desktop"
 if [[ -f "${OUT_DIR}/quadremesh/meshsmith-quadremesh" ]]; then
   chmod +x "${OUT_DIR}/quadremesh/meshsmith-quadremesh"
 fi
@@ -127,7 +160,7 @@ fi
 # Copy LICENSE.
 cp -f "${REPO_ROOT}/LICENSE" "${OUT_DIR}/LICENSE"
 
-# Generate THIRD-PARTY-NOTICES.txt including NetOcc / OCCT notices.
+# Generate THIRD-PARTY-NOTICES.txt including NetOcc / OCCT & Avalonia notices.
 NUGET_ROOT="${NUGET_PACKAGES:-${HOME}/.nuget/packages}"
 NETOCC_NOTICES="$(find "${NUGET_ROOT}/netocc.runtime.${RID}" -maxdepth 2 -name 'THIRD-PARTY-NOTICES.txt' 2>/dev/null | sort | tail -n 1 || true)"
 OCCT_LICENSE="$(find "${NUGET_ROOT}/netocc" -maxdepth 2 -name 'OCCT-LICENSE.txt' 2>/dev/null | sort | tail -n 1 || true)"
@@ -147,6 +180,9 @@ Component Summary
     libraries, shipped as separate unmodified replaceable .so libraries);
     NetOcc wrappers and NetOccRuntime: MIT License.
     Upstream: https://github.com/Open-Cascade-SAS/OCCT
+- Avalonia UI 11.3.10, SkiaSharp 2.88.9 & HarfBuzzSharp 8.3.1.1
+    License: MIT License (HarfBuzz: Old MIT License)
+    Upstream: https://github.com/AvaloniaUI/Avalonia
 - Instant Meshes (headless CLI: quadremesh/meshsmith-quadremesh)
     License: BSD 3-Clause License (full text in quadremesh/LICENSE-InstantMeshes.txt)
     Upstream: https://github.com/wjakob/instant-meshes
@@ -203,25 +239,25 @@ cat > "${OUT_DIR}/README-linux.txt" <<'EOF'
 Meshsmith for Linux (linux-x64)
 ===============================
 
-Offline Mesh -> Editable CAD (STEP AP214 / IGES 5.3) Converter.
+Offline Mesh -> Editable CAD (STEP AP242 / AP214 / IGES 5.3 / 2D DXF & SVG) Converter.
 Zero cloud, zero telemetry, zero network dependencies.
 
 What Is Included
 ----------------
-This Linux package ships the complete headless CAD suite:
+This Linux package ships the full cross-platform desktop + headless CAD suite:
+  - Meshsmith.Desktop         Cross-platform Avalonia 11.3.10 Desktop GUI with
+                              interactive software-rendered 3D CAD viewport
+                              (Solid, Source Mesh, Edges, Iso-Curves, Curvature,
+                              +-mm Deviation Heatmap, 12-Band Zebra Stripes)
+  - Meshsmith.Mcp             Local zero-network stdio MCP server (JSON-RPC 2.0)
+                              exposing 5 CAD tools for CadQuery/Build123d/FreeCAD/AI
   - Meshsmith.Cli             Headless CLI converter & STEP/IGES probe
   - Meshsmith.Worker          Crash-isolated worker process (Unix-domain NamedPipe IPC)
-  - Meshsmith.Core.dll        Prismatic analytic fitting & Freeform NURBS B-Rep engine
+  - Meshsmith.Core.dll        Prismatic, Hybrid, and Class-A G2 Freeform NURBS engine
+                              supporting .stl, .obj, .ply, .glb, .gltf, .fbx, and .3mf
   - libNetOcc*.so / libTK*    Open CASCADE Technology (OCCT 8.0.1) linux-x64 natives
   - libassimp.so              FBX mesh importer native library (Assimp 4.1.0)
   - quadremesh/               Offline Instant Meshes quad remesher + BSD-3-Clause license
-
-Note on Desktop GUI
--------------------
-Meshsmith.App is a Windows-only WPF desktop application and is intentionally NOT
-included in this Linux distribution. Linux ships the full headless CAD engine
-(Meshsmith.Cli and Meshsmith.Worker). A future native Linux desktop UI would be
-built on a true cross-platform framework such as Avalonia rather than faking WPF.
 
 System Requirements
 -------------------
@@ -232,10 +268,10 @@ System Requirements
        Ubuntu/Debian:  sudo apt-get install -y dotnet-runtime-8.0
        User-space:     curl -fsSL https://dot.net/v1/dotnet-install.sh | \
                          bash -s -- --channel 8.0 --runtime dotnet
-  3. Core shared libraries (installed by default on standard distros):
-       libstdc++6, zlib1g, libx11-6, libxcb1
+  3. Core shared libraries (installed by default on standard desktop distros):
+       libstdc++6, zlib1g, libfontconfig1, libx11-6, libxcb1
   4. Globalization (minimal containers / WSL without libicu):
-       Install libicu (e.g. libicu74), OR run with:
+       Install libicu (e.g. libicu74), OR run headless CLI with:
          DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 ./Meshsmith.Cli ...
   5. FBX support:
        Release archives built on native Linux CI embed a self-contained Assimp 4.1.0
@@ -246,35 +282,39 @@ System Requirements
 
 Quick Start
 -----------
-  chmod +x ./Meshsmith.Cli ./Meshsmith.Worker
+  chmod +x ./Meshsmith.Desktop ./Meshsmith.Mcp ./Meshsmith.Cli ./Meshsmith.Worker
   [ -f ./quadremesh/meshsmith-quadremesh ] && chmod +x ./quadremesh/meshsmith-quadremesh
 
-  # Convert a prismatic mechanical STL to STEP AP214 (+ IGES)
-  ./Meshsmith.Cli convert part.stl -o part.step
+  # Launch the native Linux Avalonia Desktop GUI
+  ./Meshsmith.Desktop
 
-  # Convert a 3D scan / organic mesh to bicubic NURBS STEP (skip IGES)
+  # Convert a prismatic mechanical STL or 3MF to STEP AP242 (+ IGES)
+  ./Meshsmith.Cli convert part.stl -o part.step
+  ./Meshsmith.Cli convert assembly.3mf -o assembly.step
+
+  # Convert a 3D scan / organic mesh to Class-A G2 bicubic NURBS STEP (skip IGES)
   ./Meshsmith.Cli convert scan.stl --mode freeform --detail medium --no-iges -o scan.step
 
-  # Auto-detect mode with wall thickening for an open scan
-  ./Meshsmith.Cli convert open_scan.obj --mode auto --thicken 3.0 --align -o solid.step
-
-  # Convert glTF / GLB / FBX / OBJ / PLY
-  ./Meshsmith.Cli convert model.glb -o model.step
+  # Auto-detect mode (Prismatic / Hybrid / Freeform) with 3-2-1 datum alignment
+  ./Meshsmith.Cli convert bracket.obj --mode auto --align-mode datum -o bracket.step
 
   # Inspect an exported STEP or IGES file
   ./Meshsmith.Cli probe part.step
 
+  # Run the local offline stdio MCP server (connect from Claude/Cursor/IDEs)
+  ./Meshsmith.Mcp --help
+
 License & Notices
 -----------------
   - LICENSE                               Meshsmith license (MIT + Commons Clause v1.0)
-  - THIRD-PARTY-NOTICES.txt               NetOcc / OCCT (LGPL 2.1 + OCCT Exception) & deps
+  - THIRD-PARTY-NOTICES.txt               NetOcc / OCCT (LGPL 2.1 + OCCT Exception), Avalonia & deps
   - quadremesh/LICENSE-InstantMeshes.txt  Instant Meshes (BSD 3-Clause)
 EOF
 
 echo "==> Auditing Linux bundle invariants"
 
 # 1. Verify required executables and docs exist.
-for req in Meshsmith.Cli Meshsmith.Worker Meshsmith.Core.dll LICENSE THIRD-PARTY-NOTICES.txt README-linux.txt quadremesh/LICENSE-InstantMeshes.txt; do
+for req in Meshsmith.Cli Meshsmith.Worker Meshsmith.Mcp Meshsmith.Desktop Meshsmith.Core.dll LICENSE THIRD-PARTY-NOTICES.txt README-linux.txt quadremesh/LICENSE-InstantMeshes.txt; do
   if [[ ! -f "${OUT_DIR}/${req}" ]]; then
     echo "error: required file missing from bundle: ${req}" >&2
     exit 1
@@ -282,7 +322,7 @@ for req in Meshsmith.Cli Meshsmith.Worker Meshsmith.Core.dll LICENSE THIRD-PARTY
 done
 
 # 2. Verify ELF x86-64 on executables.
-for exe in "${OUT_DIR}/Meshsmith.Cli" "${OUT_DIR}/Meshsmith.Worker"; do
+for exe in "${OUT_DIR}/Meshsmith.Cli" "${OUT_DIR}/Meshsmith.Worker" "${OUT_DIR}/Meshsmith.Mcp" "${OUT_DIR}/Meshsmith.Desktop"; do
   finfo="$(file "${exe}")"
   if [[ "${finfo}" != *"ELF 64-bit"* ]] || [[ "${finfo}" != *"x86-64"* ]]; then
     echo "error: expected ELF 64-bit x86-64 executable for ${exe}, got: ${finfo}" >&2
@@ -330,7 +370,7 @@ if [[ "${MISSING_LDD}" -ne 0 ]]; then
   exit 1
 fi
 
-# 4. Verify 0 .exe, 0 .dylib, 0 .pdb, 0 TxLib, and 0 native Windows DLLs (all .dll must be CLR).
+# 4. Verify 0 .exe, 0 .dylib, 0 .pdb, 0 TxLib, 0 Occt.NET, and 0 native Windows DLLs (all .dll must be CLR).
 python3 - "${OUT_DIR}" <<'PY'
 import os
 import struct
@@ -339,6 +379,7 @@ import sys
 root = sys.argv[1]
 bad_ext = []
 txlib = []
+occtnet = []
 native_dlls = []
 managed_dlls = 0
 
@@ -380,6 +421,8 @@ for dirpath, _, filenames in os.walk(root):
             bad_ext.append(rel)
         if "txlib" in low:
             txlib.append(rel)
+        if "occt.net" in low:
+            occtnet.append(rel)
         if low.endswith(".dll"):
             if is_clr_assembly(full):
                 managed_dlls += 1
@@ -391,6 +434,8 @@ if bad_ext:
     errors.append(f"forbidden files (.exe/.dylib/.pdb): {bad_ext}")
 if txlib:
     errors.append(f"forbidden TxLib files: {txlib}")
+if occtnet:
+    errors.append(f"forbidden Occt.NET files: {occtnet}")
 if native_dlls:
     errors.append(f"native Windows DLLs found in Linux bundle: {native_dlls}")
 if managed_dlls == 0:
@@ -401,7 +446,7 @@ if errors:
         print(f"error: {e}", file=sys.stderr)
     sys.exit(1)
 
-print(f"    audit ok: {managed_dlls} managed .NET DLLs, 0 native Windows DLLs, 0 .exe/.dylib/.pdb/TxLib")
+print(f"    audit ok: {managed_dlls} managed .NET DLLs, 0 native Windows DLLs, 0 .exe/.dylib/.pdb/TxLib/Occt.NET")
 PY
 
 echo "    audit ok: ${SO_COUNT} ELF x86-64 .so libraries, 0 missing ldd deps"
