@@ -88,6 +88,7 @@ cmake -S "${ASSIMP_SRC}" \
       -DBUILD_SHARED_LIBS=ON \
       -DASSIMP_BUILD_ALL_IMPORTERS_BY_DEFAULT=OFF \
       -DASSIMP_BUILD_FBX_IMPORTER=ON \
+      -DASSIMP_NO_EXPORT=ON \
       -DASSIMP_BUILD_ZLIB=ON \
       -DASSIMP_BUILD_TESTS=OFF \
       -DASSIMP_BUILD_ASSIMP_TOOLS=OFF \
@@ -141,10 +142,14 @@ if grep -qi "minizip" <<<"${DYNAMIC_NEEDED}"; then
   exit 1
 fi
 
-LDD_OUT="$(ldd "${OUT_PATH}")"
+LDD_OUT="$(ldd -r "${OUT_PATH}" 2>&1)"
 echo "${LDD_OUT}" | sed 's/^/    ldd: /'
 if grep -q "not found" <<<"${LDD_OUT}"; then
   echo "error: missing shared library dependency in ${OUT_PATH}" >&2
+  exit 1
+fi
+if grep -q "undefined symbol" <<<"${LDD_OUT}"; then
+  echo "error: unresolved dynamic symbol in ${OUT_PATH}" >&2
   exit 1
 fi
 if grep -qi "minizip" <<<"${LDD_OUT}"; then

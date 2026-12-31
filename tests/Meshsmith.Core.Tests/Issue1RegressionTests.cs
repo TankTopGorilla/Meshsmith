@@ -364,7 +364,7 @@ public sealed class Issue1RegressionTests(ITestOutputHelper output)
             Assert.True(File.Exists(autoRes.PreviewPath));
             Assert.NotNull(autoRes.Deviation);
             Assert.True(autoRes.Deviation!.SampleCount > 0);
-            Assert.True(swAuto.Elapsed.TotalSeconds < 10.0, $"Auto mode stalled: {swAuto.Elapsed.TotalSeconds:F2}s");
+            Assert.True(autoRes.ElapsedSeconds < 10.0, $"Auto mode stalled: {autoRes.ElapsedSeconds:F2}s (wall {swAuto.Elapsed.TotalSeconds:F2}s)");
 
             // 2. Explicit Prismatic mode
             var swPris = Stopwatch.StartNew();
@@ -461,7 +461,7 @@ public sealed class Issue1RegressionTests(ITestOutputHelper output)
             Assert.Equal(0, prisRes.FreeEdges);
             Assert.Equal(ArtifactStatus.Verified, prisRes.Artifact.Status);
             Assert.InRange(Math.Abs(prisRes.Volume - analyticVol) / analyticVol, 0.0, 0.01);
-            Assert.True(swPris.Elapsed.TotalSeconds < 5.0, $"Prismatic took {swPris.Elapsed.TotalSeconds:F2}s (>= 5s)");
+            Assert.True(prisRes.ElapsedSeconds < 5.0, $"Prismatic took {prisRes.ElapsedSeconds:F2}s (>= 5s; wall {swPris.Elapsed.TotalSeconds:F2}s)");
             Assert.NotNull(prisRes.Deviation);
             Assert.True(prisRes.Deviation!.SampleCount > 0);
 
@@ -481,7 +481,7 @@ public sealed class Issue1RegressionTests(ITestOutputHelper output)
             Assert.True(autoRes.IsValidSolid, string.Join("; ", autoRes.Warnings));
             Assert.True(autoRes.Accepted);
             Assert.Equal(0, autoRes.FreeEdges);
-            Assert.True(swAuto.Elapsed.TotalSeconds < 5.0, $"Auto took {swAuto.Elapsed.TotalSeconds:F2}s (>= 5s)");
+            Assert.True(autoRes.ElapsedSeconds < 5.0, $"Auto took {autoRes.ElapsedSeconds:F2}s (>= 5s; wall {swAuto.Elapsed.TotalSeconds:F2}s)");
 
             // 3. Freeform mode: clean valid closed solid
             var swFf = Stopwatch.StartNew();

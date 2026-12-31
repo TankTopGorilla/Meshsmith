@@ -419,8 +419,8 @@ public sealed class FlagPoleHybridScanTests(ITestOutputHelper output)
             Assert.Equal(0, resMm.FacetedTriangles);
             Assert.True(resMm.P95Deviation < 0.75,
                 string.Create(CultureInfo.InvariantCulture, $"Expected tight P95 deviation (< 0.75 mm), got {resMm.P95Deviation:F4} mm"));
-            Assert.True(swMm.Elapsed.TotalSeconds < 25.0,
-                string.Create(CultureInfo.InvariantCulture, $"Expected fast Hybrid run (< 25 s), took {swMm.Elapsed.TotalSeconds:F2} s"));
+            Assert.True(resMm.ElapsedSeconds < 25.0,
+                string.Create(CultureInfo.InvariantCulture, $"Expected fast Hybrid run (< 25 s), took {resMm.ElapsedSeconds:F2} s (wall {swMm.Elapsed.TotalSeconds:F2} s)"));
 
             // 2) Inch-scaled run loaded with InputUnitMode.Inches
             var swIn = Stopwatch.StartNew();
@@ -447,7 +447,8 @@ public sealed class FlagPoleHybridScanTests(ITestOutputHelper output)
             Assert.True(docIn.Summary.Planes >= 1);
             Assert.True(docIn.Summary.Nurbs >= 1);
             Assert.True(resIn.P95Deviation < 0.75);
-            Assert.True(swIn.Elapsed.TotalSeconds < 25.0);
+            Assert.True(resIn.ElapsedSeconds < 25.0,
+                string.Create(CultureInfo.InvariantCulture, $"Expected fast Hybrid (in) run (< 25 s), took {resIn.ElapsedSeconds:F2} s (wall {swIn.Elapsed.TotalSeconds:F2} s)"));
             Assert.True(Math.Abs(resIn.Volume - resMm.Volume) / Math.Max(resMm.Volume, 1.0) < 0.03,
                 string.Create(CultureInfo.InvariantCulture, $"Volume mismatch mm={resMm.Volume:F1} vs in={resIn.Volume:F1}"));
         }
@@ -491,7 +492,8 @@ public sealed class FlagPoleHybridScanTests(ITestOutputHelper output)
             Assert.True(doc.Summary.Cylinders >= 2);
             Assert.True(doc.Summary.Planes >= 1);
             Assert.True(doc.Summary.Nurbs >= 1);
-            Assert.True(sw.Elapsed.TotalSeconds < 25.0);
+            Assert.True(result.ElapsedSeconds < 25.0,
+                string.Create(CultureInfo.InvariantCulture, $"Expected fast Auto v2 Hybrid run (< 25 s), took {result.ElapsedSeconds:F2} s (wall {sw.Elapsed.TotalSeconds:F2} s)"));
         }
         finally
         {

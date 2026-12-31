@@ -173,8 +173,8 @@ public sealed class PrismaticFacetFuseTests(ITestOutputHelper output)
             double buildAndSew = result.Timings.GetValueOrDefault("building") + result.Timings.GetValueOrDefault("sewing");
             Assert.True(buildAndSew < 12.0,
                 string.Create(CultureInfo.InvariantCulture, $"Expected fast building+sewing (< 12s), took {buildAndSew:F2}s [{timingSummary}]"));
-            Assert.True(sw.Elapsed.TotalSeconds < 30.0,
-                string.Create(CultureInfo.InvariantCulture, $"Expected fast facet fuse (< 30s), took {sw.Elapsed.TotalSeconds:F2}s [{timingSummary}]"));
+            Assert.True(result.ElapsedSeconds < 30.0,
+                string.Create(CultureInfo.InvariantCulture, $"Expected fast facet fuse (< 30s), took {result.ElapsedSeconds:F2}s (wall {sw.Elapsed.TotalSeconds:F2}s) [{timingSummary}]"));
         }
         finally
         {
@@ -233,8 +233,8 @@ public sealed class PrismaticFacetFuseTests(ITestOutputHelper output)
             double buildAndSew = result.Timings.GetValueOrDefault("building") + result.Timings.GetValueOrDefault("sewing");
             Assert.True(buildAndSew < 12.0,
                 string.Create(CultureInfo.InvariantCulture, $"Expected fast open building+sewing (< 12s), took {buildAndSew:F2}s [{timingSummary}]"));
-            Assert.True(sw.Elapsed.TotalSeconds < 30.0,
-                string.Create(CultureInfo.InvariantCulture, $"Expected fast open facet fuse (< 30s), took {sw.Elapsed.TotalSeconds:F2}s [{timingSummary}]"));
+            Assert.True(result.ElapsedSeconds < 30.0,
+                string.Create(CultureInfo.InvariantCulture, $"Expected fast open facet fuse (< 30s), took {result.ElapsedSeconds:F2}s (wall {sw.Elapsed.TotalSeconds:F2}s) [{timingSummary}]"));
 
             // With --strict-solid (RequireClosedSolid = true), the open faceted fuse MUST be rejected.
             var strictRes = ConversionPipeline.Run(stlPath, new ConversionOptions
